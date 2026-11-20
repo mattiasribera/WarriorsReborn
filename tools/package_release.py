@@ -14,6 +14,8 @@ Zip layout (WarriorsReborn-vX.Y.Z-windows-x64.zip):
         characters-hd/  empty but for its README.txt: the launcher's optional character models
         licenses/     license texts of the port and the third-party software
         mods/         the example Lua mods (each folder's mod.ini, .lua and .col files only)
+        x64/          WarriorsRender64.exe and its own 64-bit SDL2.dll: the 64-bit renderer
+                      (--render-process helper), when the runtime has it (runtime/tools/render64/r64_helper.c)
 
 Entries are written in a fixed order with a fixed date (SOURCE_DATE_EPOCH, else the date of the
 last commit), so the same inputs always give the same zip.
@@ -62,6 +64,13 @@ PROGRAMS = {
     "warriors-launcher.exe": "launcher/build/warriors-launcher.exe",
     "phonon.dll": "runtime/build/steam-audio/windows-x86/phonon.dll",  # make -C runtime steam-audio
 }
+# The 64-bit render helper (runtime/tools/render64, make -C runtime render64-windows): the game starts
+# x64\WarriorsRender64.exe for --render-process helper; it loads the 64-bit SDL2.dll next to it, because a
+# 64-bit program cannot load the game's 32-bit one of the same name. Packed when the runtime has its source.
+RENDER64_SOURCE = "runtime/tools/render64/r64_helper.c"
+RENDER64_FILES = ["SDL2.dll", "WarriorsRender64.exe"]  # x64/, in zip order
+RENDER64_HELPER = "runtime/build/win/x64/WarriorsRender64.exe"
+PE_MACHINE_X64 = 0x8664
 # Files of the example mods that go into the zip: mods/<folder>/<file> with these extensions, and a
 # mod's own assets in mods/<folder>/own/ (our own meshes and sounds, never the game's). Meshes and
 # texture layers made from the game are built by the game on each player's PC (assets.ini), so the
@@ -208,7 +217,7 @@ TheWarriors.exe        the game program
 xbrun-core.dll         the port's runtime
 SDL2.dll               SDL {sdl} (window, sound, controllers)
 phonon.dll             Steam Audio {steam_audio} (3D sound through walls, headphones)
-mods\\                  example Lua mods, all off until you turn them on
+{render64}mods\\                  example Lua mods, all off until you turn them on
                        (launcher, Mods page; see MODDING.md)
 MODDING.md             how mods work and what each example mod does
 ARGUMENTS.md           every option of the game program
@@ -280,7 +289,17 @@ def characters_hd_readme():
     return CHARACTERS_HD_README.replace("\n", "\r\n").encode("ascii")
 
 
-def readme_text(version, changelog):
+README_RENDER64 = """x64\\                   the 64-bit renderer: WarriorsRender64.exe and its own
+                       64-bit SDL2.dll, used only when it is turned on (launcher,
+                       Options, advanced: 64-bit renderer (experimental))
+"""
+
+
+def has_render64(repo):
+    return os.path.isfile(os.path.join(repo, RENDER64_SOURCE))
+
+
+def readme_text(version, changelog, render64=False):
     """README.txt for the zip, with CRLF line ends (opened in Notepad by most players)."""
     title = "WarriorsReborn v%s (beta) - The Warriors native PC port" % version
     news_title = "New in v%s" % version
@@ -291,7 +310,8 @@ def readme_text(version, changelog):
                                   news_rule="-" * len(news_title), news=news, sdl=SDL2_VERSION,
                                   imgui=IMGUI_VERSION, inter=INTER_VERSION,
                                   vulkan=VULKAN_HEADERS_VERSION, zig=ZIG_VERSION,
-                                  steam_audio=STEAM_AUDIO_VERSION)
+                                  steam_audio=STEAM_AUDIO_VERSION,
+                                  render64=README_RENDER64 if render64 else "")
     return text.replace("\n", "\r\n").encode("ascii")
 
 
@@ -358,6 +378,23 @@ def read_pe(path, what):
     return data
 
 
+def pe_machine(data):
+    """The COFF machine field of a PE image, or None without a PE header."""
+    if len(data) < 0x40:
+        return None
+    pe = int.from_bytes(data[0x3C:0x40], "little")
+    if data[pe:pe + 4] != b"PE\0\0" or len(data) < pe + 6:
+        return None
+    return int.from_bytes(data[pe + 4:pe + 6], "little")
+
+
+def read_pe_x64(path, what):
+    data = read_pe(path, what)
+    if pe_machine(data) != PE_MACHINE_X64:
+        raise ReleaseError("%s: %s is not a 64-bit (x64) Windows program" % (what, path))
+    return data
+
+
 def zig_lib_dir():
     try:
         out = subprocess.run(["zig", "env"], capture_output=True, text=True, check=True).stdout
@@ -420,7 +457,7 @@ def package(repo, version, sdl2_devel, zig_lib, vulkan_headers, out_dir, date_ep
         "THIRD_PARTY_NOTICES.txt": read_file(os.path.join(repo, "THIRD_PARTY_NOTICES.md"),
                                              "THIRD_PARTY_NOTICES.md"),
         "README.txt": (read_file(readme, "--readme") if readme
-                       else readme_text(version, changelog)),
+                       else readme_text(version, changelog, has_render64(repo))),
         "SDL2.dll": read_pe(os.path.join(sdl2_devel, "i686-w64-mingw32/bin/SDL2.dll"), "SDL2.dll"),
     }
     for name, rel in PROGRAMS.items():
@@ -437,6 +474,13 @@ def package(repo, version, sdl2_devel, zig_lib, vulkan_headers, out_dir, date_ep
     entries.append((top + "licenses/", None, False))
     for name in sorted(licenses):
         entries.append((top + "licenses/" + name, licenses[name], False))
+    if has_render64(repo):
+        x64 = {"SDL2.dll": read_pe_x64(os.path.join(sdl2_devel, "x86_64-w64-mingw32/bin/SDL2.dll"), "x64 SDL2.dll"),
+               "WarriorsRender64.exe": read_pe_x64(os.path.join(repo, RENDER64_HELPER),
+                                                   "WarriorsRender64.exe (make -C runtime render64-windows)")}
+        entries.append((top + "x64/", None, False))
+        for name in RENDER64_FILES:
+            entries.append((top + "x64/" + name, x64[name], True))
     mods = mod_files(repo)
     if mods:
         entries.append((top + "mods/", None, False))

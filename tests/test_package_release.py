@@ -39,6 +39,13 @@ Older text.
 FAKE_PE = b"MZ" + b"\0" * 62
 
 
+def fake_pe(machine, tag):
+    """A PE header with its machine field (0x14c x86, 0x8664 x64), then tag."""
+    head = bytearray(b"MZ" + b"\0" * 62)
+    head[0x3C:0x40] = (64).to_bytes(4, "little")
+    return bytes(head) + b"PE\0\0" + machine.to_bytes(2, "little") + b"\0" * 18 + tag
+
+
 def write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
@@ -236,6 +243,47 @@ class PackageTest(unittest.TestCase):
         write(os.path.join(self.repo, "launcher/build/warriors-launcher.exe"), b"#!/bin/sh\n")
         with self.assertRaises(pr.ReleaseError):
             self.package(os.path.join(self.base, "dist"))
+
+    def add_render64(self):
+        """The runtime has the 64-bit render helper (runtime/tools/render64/r64_helper.c), built."""
+        write(os.path.join(self.repo, "runtime/tools/render64/r64_helper.c"), "int main(void) { return 0; }\n")
+        write(os.path.join(self.repo, "runtime/build/win/x64/WarriorsRender64.exe"), fake_pe(0x8664, b"helper"))
+        write(os.path.join(self.sdl, "x86_64-w64-mingw32/bin/SDL2.dll"), fake_pe(0x8664, b"sdl64"))
+
+    def test_render64_helper_goes_to_x64(self):
+        self.add_render64()
+        zpath, _ = self.package(os.path.join(self.base, "dist"))
+        top = "WarriorsReborn-v1.2.3/"
+        with zipfile.ZipFile(zpath) as z:
+            names = z.namelist()
+            x64 = [n for n in names if n.startswith(top + "x64/")]
+            self.assertEqual(x64, [top + "x64/", top + "x64/SDL2.dll", top + "x64/WarriorsRender64.exe"])
+            self.assertEqual(z.read(top + "x64/WarriorsRender64.exe"), fake_pe(0x8664, b"helper"))
+            self.assertEqual(z.read(top + "x64/SDL2.dll"), fake_pe(0x8664, b"sdl64"))
+            self.assertEqual(z.read(top + "SDL2.dll"), FAKE_PE + b"sdl")  # the game's 32-bit one stays at the top
+            self.assertEqual(z.getinfo(top + "x64/WarriorsRender64.exe").external_attr >> 16 & 0o777, 0o755)
+            readme = z.read(top + "README.txt").decode("ascii")
+            self.assertIn("x64\\", readme)
+            self.assertIn("WarriorsRender64.exe", readme)
+
+    def test_no_x64_folder_without_the_helper(self):
+        zpath, _ = self.package(os.path.join(self.base, "dist"))
+        with zipfile.ZipFile(zpath) as z:
+            self.assertEqual([n for n in z.namelist() if "/x64/" in n], [])
+            self.assertNotIn("WarriorsRender64", z.read("WarriorsReborn-v1.2.3/README.txt").decode("ascii"))
+
+    def test_render64_helper_must_be_built(self):
+        self.add_render64()
+        os.remove(os.path.join(self.repo, "runtime/build/win/x64/WarriorsRender64.exe"))
+        with self.assertRaises(pr.ReleaseError):
+            self.package(os.path.join(self.base, "dist"))
+
+    def test_render64_sdl2_must_be_64_bit(self):
+        self.add_render64()
+        write(os.path.join(self.sdl, "x86_64-w64-mingw32/bin/SDL2.dll"), fake_pe(0x14C, b"sdl32"))
+        with self.assertRaises(pr.ReleaseError) as e:
+            self.package(os.path.join(self.base, "dist"))
+        self.assertIn("x64", str(e.exception))
 
     def test_command_line(self):
         out = os.path.join(self.base, "cli")
