@@ -5,7 +5,9 @@ Checks every tracked file (``git ls-files``; falls back to walking the tree outs
 checkout) for:
 
 * forbidden paths: game-data or private working directories (extracted/, iso/, hdd/, odd/, ...);
-* forbidden extensions: disc images, executables, game archives, media, saves, dumps, images;
+* forbidden extensions: disc images, executables, game archives, media, saves, dumps, images
+  (README screenshots are the one exception: .png/.jpg/.jpeg/.webp directly under
+  docs/screenshots/, each at most 800 KB);
 * files larger than 5 MB;
 * private markers in text: personal home paths, private IP addresses, e-mail addresses.
 
@@ -39,11 +41,16 @@ FORBIDDEN_EXT_RE = re.compile(r"\.wad\d+$", re.IGNORECASE)
 # Our own Lua mods (bundled examples): Lua scripts under mods/ are ours, never the game's scripts.
 ALLOWED_PREFIX_EXT = {("mods/", ".lua")}
 
+# README screenshots: these image types directly under this folder (not in subfolders), each capped.
+SCREENSHOT_DIR = "docs/screenshots/"
+SCREENSHOT_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+SCREENSHOT_MAX_BYTES = 800 * 1024
+
 # Files that are allowed despite their extension (own or third-party, licensed assets).
 ALLOWED_FILES = {
-    "assets/icon/wonder-wheel.ico",  # drawn by tools/icon/make_icon.py
     "assets/icon/wr-tile-1024.png",  # the WR icon's full-size renders (vector source assets/icon/wr.svg)
     "assets/icon/wr-bare-1024.png",
+    "assets/icon/wonder-wheel.ico",  # drawn by tools/icon/make_icon.py
 }
 
 # Patterns that identify a private machine or person. The guard file itself is exempt.
@@ -90,10 +97,15 @@ def check(root):
         if bad_dir:
             findings.append((rel, "forbidden directory '%s/'" % bad_dir))
         ext = os.path.splitext(rel)[1].lower()
-        allowed = rel in ALLOWED_FILES or any(rel.startswith(p) and ext == e for p, e in ALLOWED_PREFIX_EXT)
+        size = os.path.getsize(path)
+        screenshot = (rel.startswith(SCREENSHOT_DIR) and "/" not in rel[len(SCREENSHOT_DIR):]
+                      and ext in SCREENSHOT_EXT)
+        allowed = (rel in ALLOWED_FILES or screenshot
+                   or any(rel.startswith(p) and ext == e for p, e in ALLOWED_PREFIX_EXT))
         if not allowed and (ext in FORBIDDEN_EXT or FORBIDDEN_EXT_RE.search(rel)):
             findings.append((rel, "forbidden file type '%s'" % (ext or parts[-1])))
-        size = os.path.getsize(path)
+        if screenshot and size > SCREENSHOT_MAX_BYTES:
+            findings.append((rel, "screenshot is %d KB (limit 800 KB)" % -(-size // 1024)))
         if size > MAX_BYTES:
             findings.append((rel, "file is %.1f MB (limit 5 MB)" % (size / 1048576)))
         if rel == SELF or rel.startswith(PRIVATE_EXEMPT_PREFIXES) or size > MAX_BYTES:
