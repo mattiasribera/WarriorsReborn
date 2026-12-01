@@ -220,6 +220,31 @@ PYTHONPATH=tools python3 -m mesh_pack info extracted/characters-hd/<hash>.wmesh
 
 The `.wmesh` files are made from your copy of the game: keep them for yourself.
 
+### `model_extract/`
+Exports the game's static props and skinned characters from the `wad_extract.py` output to glTF
+2.0 (`.glb`, every alternative skin a material variant) for Blender or a glTF viewer. Python
+standard library only.
+
+```sh
+python3 tools/model_extract --list                 # asset census
+python3 tools/model_extract --chars --skins        # extracted/wad -> extracted/models
+```
+
+`--skins` adds the skin index (`skins/index.json`: each character's skins and their texture-pack
+hashes) and a local browse page; `char_remaster` reads the index. The output goes under
+`extracted/models/`: it is made from your copy of the game, keep it for yourself.
+
+### `char_remaster/`
+Builds the per-character material maps behind "Realistic lighting" and hair definition (`_n`,
+`_s` and `_h` companions in a `char-maps-all` pack next to the game) from `model_extract`'s
+characters and your colour textures. Needs numpy. Commands, inputs and run time: section 8 of
+[`docs/TEXTURE_PACKS.md`](../docs/TEXTURE_PACKS.md#8-character-material-maps-experimental).
+
+```sh
+cd tools
+python3 -m char_remaster batch --models ../extracted/models --pack PACK --pack-out CHAR_MAPS --jobs 4
+```
+
 ### `audio_extract/audio_extract.py`
 Writes every game sound as a WAV named by its cue name (`vags/...`), for listening or for making
 a sound pack (`--sound-pack DIR`, see the runtime README). Needs `runtime/build/xact_extract`

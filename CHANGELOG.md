@@ -77,6 +77,10 @@ stutters and crowd slowdowns.
 
 ### Tools
 
+- **Character maps generator**: `tools/model_extract` (characters and props from your own disc to
+  glTF) and `tools/char_remaster` (the `_n`, `_s` and `_h` maps of Realistic lighting and Hair
+  definition) are now public, so everyone can build the `char-maps-all` folder from their own copy
+  of the game. Steps in [docs/TEXTURE_PACKS.md](docs/TEXTURE_PACKS.md#8-character-material-maps-experimental).
 - `xbctl opt char-hair` and `xbctl opt rt-shadows` switch those options in a running game for
   A/B comparisons.
 - The Windows files carry version information 0.2.0.

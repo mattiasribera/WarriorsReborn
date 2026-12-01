@@ -72,7 +72,7 @@ jobs:
         # button icons (our own drawn shapes: tools/glyphs/make_ps_glyphs.py, the ps-* styles) are
         # public since v0.1.9; the console maker's and its pads' names and the private tools are not.
         run: |
-          if git grep -i -n -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|model_e[x]tract|ghidra_[s]cripts'; then
+          if git grep -i -n -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|ghidra_[s]cripts'; then
             echo "::error::forbidden names in the tracked files"
             exit 1
           fi
@@ -180,7 +180,7 @@ jobs:
         run: |
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/WarriorsReborn-$VERSION-x86_64.AppImage" --appimage-extract >/dev/null)
           root="$RUNNER_TEMP/squashfs-root"
-          if grep -r -a -i -l -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|model_e[x]tract|ghidra_[s]cripts' \
+          if grep -r -a -i -l -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|ghidra_[s]cripts' \
               "$root/AppRun" "$root/usr/bin" "$root/usr/lib/warriorsreborn" "$root/usr/share/warriorsreborn" \
               "$root/usr/share/doc"; then
             echo "::error::forbidden names in the AppImage"
@@ -192,7 +192,7 @@ jobs:
           mkdir "$RUNNER_TEMP/unzipped"
           unzip -q dist/*.zip -d "$RUNNER_TEMP/unzipped"
           # SDL2.dll is the pinned upstream build (SHA-256 checked above); its controller tables name pads.
-          if grep -r -a -i -l --exclude=SDL2.dll -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|model_e[x]tract|ghidra_[s]cripts' "$RUNNER_TEMP/unzipped"; then
+          if grep -r -a -i -l --exclude=SDL2.dll -E 'dual[s]hock|dual[s]ense|[s]ony|scene[q]a|scene_[v]ideos|ghidra_[s]cripts' "$RUNNER_TEMP/unzipped"; then
             echo "::error::forbidden names in the zip"
             exit 1
           fi

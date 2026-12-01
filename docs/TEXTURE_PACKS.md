@@ -375,28 +375,46 @@ like the textures, are derived from your copy of the game: keep them to yourself
 
 Realistic character lighting (`--char-pbr`, the launcher's "Realistic lighting") and hair
 definition (`--char-hair`) read per-character material maps from a texture pack, keyed by the
-skin's hash like any other pack texture. The launcher loads a `char-maps` folder next to the game
-for them and greys both options out without one. The maps are made from your own copy of the game
-(the character's mesh and its colour texture), so none ship with the port; the generator is not
-part of this repository yet. Each skin has up to three companions (`runtime/src/normal_maps.h`):
+skin's hash like any other pack texture. The launcher loads a `char-maps` (or `char-maps-all`)
+folder next to the game for them and greys both options out without one. The maps are made from
+your own copy of the game, so none ship with the port: you build them once with the tools below.
+
+`tools/char_remaster` builds next-gen material maps for one character skin from your own files:
+the character's `.glb` (`tools/model_extract --chars`) and its colour texture (best: the 2048
+texture pack). From the mesh's skinning and UV islands plus the texture's colours it labels every
+texel as skin, hair, eyes, lips (teeth and mouth included), leather, denim, cotton or metal, then
+writes two companions per skin (`runtime/src/normal_maps.h`):
 
 | File | Content |
 |---|---|
 | `<hash>_n.png` | detail normal map, OpenGL tangent space: pores, leather grain, denim twill, fabric weave, hair strands and the texture's own fine detail; no large bulges, flat at UV island borders |
-| `<hash>_s.png` | surface map, "pbr" layout: R roughness, G specular (F0 = 0.08 x G), B material id x 16, A hair anisotropy. The older layout (R intensity, G gloss) is still read |
-| `<hash>_h.png` | hair data (below) |
+| `<hash>_s.png` | surface map. `--contract pbr` (default, for the character PBR shader): R roughness, G specular (F0 = 0.08 x G), B material id x 16, A hair anisotropy. `--contract legacy`: today's R intensity, G gloss |
+| `<hash>_h.png` | hair data (below); not written with `--no-hair` |
 
-Material ids: skin, hair (2), eyes, lips (teeth and mouth included), leather, denim, cotton and
-metal. Load the folder with `--normal-maps` as a `--texture-pack` before any other pack that has
-the same hash's `_n` / `_s` (the relief pack): the first pack with a map wins. A folder whose `_s`
-maps use the pbr layout holds an empty `specular-pbr` marker file. The maps are derived from your
-copy of the game: keep them to yourself.
+```
+cd tools
+python3 -m char_remaster --glb ../extracted/models/characters/<model>.glb \
+    --albedo C:/Warriors/packs/texpack-v4/<hash>.png --out C:/Warriors/char-maps \
+    --masters C:/Warriors/char-maps-preview
+```
+
+Needs Python 3 with numpy (`pip install numpy`) and the PNG helper `runtime/build/pngraw` (built
+by `make -C runtime`; `--pngraw PATH`), or ImageMagick's `magick` (also for a `.dds` albedo). `--dds` adds BC7 `.dds` maps
+(bc7enc). `--masters` keeps the masters and previews (material overlay, normal, roughness).
+Load the output folder with `--normal-maps` as a `--texture-pack` before any other pack that has
+the same hash's `_n` / `_s` (the relief pack): the first pack with a map wins. With `--contract pbr`
+the output folder gets an empty `specular-pbr` marker file: its `_s` maps use the pbr layout. The
+maps are derived from your copy of the game: keep them to yourself.
 
 ### Hair data (`_h`)
 
-The hair data marks each skin's scalp hair, beard or stubble and eyebrows (caps, bandanas and
-helmets are not hair; a bald head has no scalp hair). The hair texels have material id 2 (hair) in
-`_s`, strand-aligned micro-normals in `_n`, anisotropy in `_s` A, and a fourth companion:
+The tool also finds each skin's hair precisely: scalp hair, beard or stubble and eyebrows, from the
+head's mesh (bind-pose position and normal of every texel; the eye lids' and lips' joints place the
+eyebrow band, the beard zone and the scalp) and the texture's colours (not skin, darker or of
+another tint; never a vivid colour, so caps, bandanas and helmets are not hair; small loose specks
+such as nostrils or a cheek smudge are dropped; flat unstranded paint is headwear). A bald head gets
+no scalp hair. The hair texels get material id 2 (hair) in `_s`, strand-aligned micro-normals in
+`_n`, anisotropy in `_s` A, and a fourth companion:
 
 | `_h` channel | Content |
 |---|---|
@@ -406,6 +424,39 @@ helmets are not hair; a bald head has no scalp hair). The hair texels have mater
 
 Texels without hair are (128, 128, 0, 0) and the gutter around the UV islands copies the nearest
 island texel, like the other companions.
+
+### Every character at once
+
+First get the character models out of your own disc image (once; `model_extract` takes about
+10-20 minutes and writes about 1 GB; everything stays on your machine, see `tools/README.md`):
+
+```
+python3 tools/xdvdfs_extract.py game.iso extract default.xbe extracted/default.xbe
+python3 tools/wad_extract.py game.iso extracted/default.xbe extracted/wad
+python3 tools/model_extract --chars --skins   # extracted/wad -> extracted/models
+```
+
+then build every skin's maps into the `char-maps-all` folder next to the game:
+
+```
+cd tools
+python3 -m char_remaster batch --models ../extracted/models --pack C:/Warriors/packs/texpack-v4 \
+    --pack-out C:/Warriors/char-maps-all [--size 2048] [--jobs 4] [--select HASH,MODEL,...]
+```
+
+builds `_n`, `_s` and `_h` for every character skin listed in `extracted/models/skins/index.json`
+(`tools/model_extract --chars --skins`; a skin worn by several models is built once, on its owner)
+whose albedo `<hash>.png` (or `.dds`) is in a `--pack` folder: the 2048 pack of section 3, or the
+texture dump of section 1 (it only holds the skins the game drew while dumping; `--pack` may repeat,
+the first folder with the hash wins). Smaller albedos are enlarged to `--size` (2048) first, so every
+skin gets 2048 maps. It is resumable: skins whose three maps are newer than their albedo, `.glb` and
+the tool are skipped (`--force` rebuilds). It checks the free disk space first (about 24 MB per
+skin, about 12 GB for all of them) and stops if the run would leave less than `--keep-free-gb`
+(30 GB); `--dry-run` only plans. `hair-summary.json` in the output folder lists per skin its model,
+hair share of the head (scalp, beard, brows, stubble), `has_hair` and warnings. `--masters DIR`
+keeps per-skin previews (hair mask, flow, materials). A full run over the ~500 skins takes several
+hours (about 3.5 h with 4 jobs on a 16-thread desktop); `--select` builds only the characters you
+name (a model name or a skin hash), a few minutes each.
 
 ## Legal
 
