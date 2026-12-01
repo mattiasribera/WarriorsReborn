@@ -148,8 +148,9 @@ class LauncherGuiTest(unittest.TestCase):
                 os.remove(log)
                 self.assertIn("fake xbrun ran\n", text)
                 self.assertIn("fake xbrun stderr\n", text)
-        self.assertEqual(printed[1:], [os.path.dirname(self.xbrun) + "/disc/default.xbe",
-                                       os.path.dirname(self.xbrun) + "/disc",
+        # Paths inside the game's folder are saved relative to it (#9) and passed as they are; xbrun
+        # runs in that folder.
+        self.assertEqual(printed[1:], ["disc/default.xbe", "disc",
                                        "--no-frame-lock", "--skip-intro", "--log-limit", "50", "--x y"])
 
     def test_capture_every_page(self):
