@@ -264,3 +264,8 @@ uint64_t gsk_hash_bytes(uint64_t h, const void *p, size_t n) {
     h = (h ^ t ^ (uint64_t)n << 56) * m;
     return h ^ (h >> 32);
 }
+
+int gsk_prev_source(const GskPrevOut *kept, int kept_written, int has_prev_pose, uint32_t nv, uint32_t sig) {
+    if (kept && kept_written && kept->nv == nv && kept->sig == sig) return GSK_PREV_KEPT;
+    return has_prev_pose ? GSK_PREV_RESKIN : GSK_PREV_NONE;
+}

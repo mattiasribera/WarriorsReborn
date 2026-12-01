@@ -1,11 +1,13 @@
 // Resources of TheWarriors.exe (the Windows loader): the asInvoker / PerMonitorV2 manifest,
-// the application icon (the original Wonder Wheel, assets/icon, drawn by tools/icon/make_icon.py)
+// the application icons (assets/icon: 1 = wr-tile.ico, the spray WR on a steel tile, for the .exe
+// file and shortcuts; 2 = wr-bare.ico, the WR alone, for the game window and the taskbar)
 // and the version. The version constants mirror RELEASE_VERSION of the Makefiles (0.1.9.1, tag v0.1.9.1).
 #define VER_NUM 0,1,9,1
 #define VER_STR "0.1.9.1"
 
 1 24 "platform/asinvoker.manifest"
-1 ICON "../../assets/icon/wonder-wheel.ico"
+1 ICON "../../assets/icon/wr-tile.ico"
+2 ICON "../../assets/icon/wr-bare.ico"
 
 1 VERSIONINFO
 FILEVERSION VER_NUM

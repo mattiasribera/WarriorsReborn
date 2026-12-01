@@ -144,6 +144,12 @@ static const SmSetting rows[] = {
     ON("skin", "false", SM_PASS, E, MP, "char_lighting", "skin", "skin_desc", "--skin"),
     ON("eyes", "false", SM_PASS, E, MP, "char_lighting", "eyes", "eyes_desc", "--eyes"),
     ON("cloth", "false", SM_PASS, E, MP, "char_lighting", "cloth", "cloth_desc", "--cloth"),
+    /* realistic lighting: its char-maps pack and --normal-maps are added at launch (launcher add_char_maps_pack) */
+    ROW("char_pbr", SM_BOOL, "false", "", SM_RESTART, E, MP, "char_lighting", "char_pbr", "char_pbr_desc", SM_ARG_ON, "--char-pbr", "",
+        "char_lighting"),
+    /* hair definition: the strand shading only (launcher profile.h CHAR_HAIR_SHELLS) */
+    ROW("char_hair", SM_BOOL, "false", "", SM_RESTART, E, MP, "char_lighting&char_pbr", "char_hair", "char_hair_desc", SM_ARG_ON, "--char-hair",
+        "--char-hair-shells 0", "char_lighting&char_pbr"),
     ON("world_lighting", "false", SM_PASS, E, MP, "", "world_lighting", "world_lighting_desc", "--world-lighting"),
     ON("normal_maps", "false", SM_RESTART, E, MP, "", "normal_maps", "normal_maps_desc", "--normal-maps"),
     /* shown under the relief only, but the command line passes them on their own */
@@ -155,6 +161,9 @@ static const SmSetting rows[] = {
     ROW("level_lights_cheap", SM_BOOL, "false", "", SM_PASS, E, MP, "level_lights", "level_lights_cheap", "level_lights_cheap_desc",
         SM_ARG_ON, "--level-lights-max", "12", "level_lights"),   /* profile.h LEVEL_LIGHTS_CHEAP_MAX */
     ON("lamp_shadows", "false", SM_PASS, E, MP, "", "lamp_shadows", "lamp_shadows_desc", "--lamp-shadows"),
+    /* ray-traced lamp shadows: the 64-bit helper only (runtime rt_shadows.h decides at start) */
+    ROW("rt_shadows", SM_BOOL, "false", "", SM_RESTART, E, SM_MENU, "lamp_shadows&render64", "rt_shadows", "rt_shadows_desc", SM_ARG_ON,
+        "--rt-shadows", "", "lamp_shadows&render64"),
     ON("world_shadows", "false", SM_PASS, E, MP, "", "world_shadows", "world_shadows_desc", "--world-shadows"),
     ROW("world_shadows_low", SM_BOOL, "false", "", SM_PASS, E, MP, "world_shadows", "world_shadows_low", "world_shadows_low_desc",
         SM_ARG_ON, "--world-shadows-size", "1024", "world_shadows"),
@@ -503,6 +512,23 @@ static int split_args(SmArgv *a, const char *s) {
     return rc;
 }
 
+/* push for each space-separated word of s (SM_ARG_ON's param: "--char-hair-shells 0"). */
+static int push_words(SmArgv *a, const char *s) {
+    char word[64];
+    while (*s) {
+        size_t n = strcspn(s, " ");
+        if (n) {
+            if (n >= sizeof word) return -1;
+            memcpy(word, s, n);
+            word[n] = 0;
+            if (push(a, word)) return -1;
+        }
+        s += n;
+        while (*s == ' ') s++;
+    }
+    return 0;
+}
+
 static int push_int(SmArgv *a, const char *flag, long v) {
     char buf[24];
     snprintf(buf, sizeof buf, "%ld", v);
@@ -527,7 +553,7 @@ static int emit(const SmValues *vals, int i, SmArgv *a) {
     case SM_ARG_HEAD: return 0;
     case SM_ARG_ON:
         if (strcmp(v, "true")) return 0;
-        return push(a, s->flag) || (*s->param && push(a, s->param));
+        return push(a, s->flag) || push_words(a, s->param);
     case SM_ARG_OFF: return strcmp(v, "false") ? 0 : push(a, s->flag);
     case SM_ARG_VALUE: return !*v || !strcmp(v, s->param) ? 0 : push(a, s->flag) || push(a, v);
     case SM_ARG_LISTED: return in_list(s->param, v) ? push(a, s->flag) || push(a, v) : 0;

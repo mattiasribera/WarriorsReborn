@@ -62,6 +62,36 @@ static int r64_vprintf_line(const char *fmt, ...) {
 /* ---- the parts of src/platform.h video.c needs (posix.c / win32.c are the i386 game's) ---- */
 #ifdef _WIN32
 void *plat_dlopen(const char *name) { return (void *)LoadLibraryA(name); }
+/* The game window's icon, as src/platform/win32.c: this helper carries none, so icon 2 (the WR) of
+ * TheWarriors.exe, one folder up (x64\WarriorsRender64.exe), loaded as data. */
+static BOOL CALLBACK r64_window_icon_set(HWND w, LPARAM icons) {
+    const HICON *ic = (const HICON *)icons;
+    if (ic[0]) SendMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)ic[0]);
+    if (ic[1]) SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)ic[1]);
+    return TRUE;
+}
+void plat_window_icon(void) {
+    static HICON icons[2];
+    static int tried;
+    if (!tried) {
+        wchar_t path[MAX_PATH + 32];
+        tried = 1;
+        DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+        wchar_t *slash = n && n < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+        for (int i = 0; slash && i < 2 && !icons[0]; i++) {
+            wcscpy(slash + 1, i ? L"TheWarriors.exe" : L"..\\TheWarriors.exe");
+            HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+            if (!m) continue;
+            icons[0] = (HICON)LoadImageW(m, MAKEINTRESOURCEW(2), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+            icons[1] = (HICON)LoadImageW(m, MAKEINTRESOURCEW(2), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            FreeLibrary(m);
+        }
+        r64_vprintf_line("[video] window icon: %s\n", icons[0] ? "WR (TheWarriors.exe icon 2)" : "none found in TheWarriors.exe");
+    }
+    if (icons[0]) EnumThreadWindows(GetCurrentThreadId(), r64_window_icon_set, (LPARAM)icons);
+}
 void *plat_dlsym(void *lib, const char *sym) { return (void *)GetProcAddress((HMODULE)lib, sym); }
 const char *plat_dlerror(void) {
     static char b[32];
@@ -89,6 +119,7 @@ int plat_cond_timedwait_mono(pthread_cond_t *c, pthread_mutex_t *m, const struct
 }
 #endif
 #else
+void plat_window_icon(void) {}
 void *plat_dlopen(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
 void *plat_dlsym(void *lib, const char *sym) { return dlsym(lib, sym); }
 const char *plat_dlerror(void) { const char *e = dlerror(); return e ? e : "unknown error"; }

@@ -97,6 +97,64 @@ int main(void) {
         CHECK(at == 1 && o[0] == 0 && o[1] == 1, "no halos: split after the last scene draw, order unchanged (%u)", at);
     }
 
+    /* Over draws: the halo's blending and depth state, any FVF or primitive. */
+    CHECK(bloom_over_draw(&halo), "a halo is an over draw");
+    d = halo; d.prim = 7;
+    CHECK(bloom_over_draw(&d), "the Rumble health ring (FVF 0x142 triangle fan) is an over draw");
+    d = halo; d.fvf = 0;
+    CHECK(bloom_over_draw(&d), "a vertex program with the halo's blending is an over draw");
+    d = halo; d.blend_dst = 0x1;
+    CHECK(!bloom_over_draw(&d), "additive: not an over draw");
+    d = halo; d.depth_write = 1;
+    CHECK(!bloom_over_draw(&d), "with depth write: not an over draw");
+    d = halo; d.depth_test = 0;
+    CHECK(!bloom_over_draw(&d), "without depth test: not an over draw");
+
+    /* Rumble: the discs (halos) then their health rings (over draws), the frame's last scene draws:
+     * the rings paint over the discs, so nothing moves (not even past the --taa resolve). */
+    {
+        const uint8_t k[] = {BLOOM_OP_CLEAR, BLOOM_OP_SOLID, BLOOM_OP_HALO, BLOOM_OP_HALO, BLOOM_OP_OVER, BLOOM_OP_OVER, BLOOM_OP_OTHER};
+        uint32_t o[7];
+        uint32_t at = bloom_order(k, 7, o);
+        int same = 1;
+        for (uint32_t i = 0; i < 7; i++) same &= o[i] == i;
+        CHECK(at == 6 && same, "halos under a later over draw stay in place, split after the rings (%u)", at);
+    }
+    /* A halo after the last over draw still moves past an additive draw. */
+    {
+        const uint8_t k[] = {BLOOM_OP_CLEAR, BLOOM_OP_SOLID, BLOOM_OP_OVER, BLOOM_OP_HALO, BLOOM_OP_SCENE, BLOOM_OP_HALO, BLOOM_OP_OTHER};
+        const uint32_t want[] = {0, 1, 2, 4, 3, 5, 6};
+        uint32_t o[7];
+        uint32_t at = bloom_order(k, 7, o);
+        CHECK(at == 4 && !memcmp(o, want, sizeof want), "a halo after the last over draw moves (%u: %u %u %u %u %u %u %u)", at, o[0],
+              o[1], o[2], o[3], o[4], o[5], o[6]);
+    }
+    {
+        const uint8_t k[] = {BLOOM_OP_SCENE, BLOOM_OP_OVER, BLOOM_OP_OTHER};
+        uint32_t o[3];
+        uint32_t at = bloom_order(k, 3, o);
+        CHECK(at == 2 && o[0] == 0 && o[1] == 1 && o[2] == 2, "no halos: over draws are scene draws, order unchanged (%u)", at);
+    }
+
+    /* Rumble: the discs (halo) and rings (over) come before the fighters (solid: depth write), whose
+     * feet paint over them; they stay in place, and so does a halo under a later over draw. */
+    {
+        const uint8_t k[] = {BLOOM_OP_CLEAR, BLOOM_OP_SOLID, BLOOM_OP_HALO, BLOOM_OP_OVER, BLOOM_OP_SOLID, BLOOM_OP_HALO,
+                             BLOOM_OP_SCENE, BLOOM_OP_OVER, BLOOM_OP_OTHER};
+        const uint32_t want[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+        uint32_t o[9];
+        uint32_t at = bloom_order(k, 9, o);
+        CHECK(at == 8 && !memcmp(o, want, sizeof want),
+              "halos before a depth-writing draw stay in place (%u: %u %u %u %u %u %u %u %u %u)", at, o[0], o[1], o[2], o[3], o[4],
+              o[5], o[6], o[7], o[8]);
+    }
+    {
+        const uint8_t k[] = {BLOOM_OP_HALO, BLOOM_OP_OVER, BLOOM_OP_SOLID};
+        uint32_t o[3];
+        uint32_t at = bloom_order(k, 3, o);
+        CHECK(at == 3 && o[0] == 0 && o[1] == 1 && o[2] == 2, "the split is after the last solid draw, nothing moves (%u)", at);
+    }
+
     printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
     return fails ? 1 : 0;
 }

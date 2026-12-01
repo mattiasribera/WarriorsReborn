@@ -418,10 +418,10 @@ static int sdl_open(int w, int h, const char *title) {
     SYM(RenderClear) SYM(RenderCopy) SYM(RenderPresent) SYM(PollEvent) SYM(DestroyTexture) SYM(DestroyRenderer)
     SYM(DestroyWindow)
 #undef SYM
+    *(void **)&sdl.SetHint = plat_dlsym(sdl.lib, "SDL_SetHint");
     if (sdl.Init(SDL_INIT_VIDEO)) { printf("[video] SDL_Init: %s\n", sdl.GetError()); return -1; }
     /* Scaled presentation: bilinear filtering and the frame's aspect ratio (letterboxed) when
      * the window (or fullscreen) is larger than the frame. */
-    *(void **)&sdl.SetHint = plat_dlsym(sdl.lib, "SDL_SetHint");
     *(void **)&sdl.RenderSetLogicalSize = plat_dlsym(sdl.lib, "SDL_RenderSetLogicalSize");
     if (sdl.SetHint) sdl.SetHint("SDL_RENDER_SCALE_QUALITY", "linear");
     if (sdl.SetHint) sdl.SetHint("SDL_MOUSE_RELATIVE_SCALING", "0");   /* mouse look speed independent of window size */
@@ -441,6 +441,7 @@ static int sdl_open(int w, int h, const char *title) {
         printf("[video] no Vulkan window (SDL2 without SDL_Vulkan_*)\n");
     }
     if (!sdl.win) sdl.win = sdl.CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, sdl.flags);
+    if (sdl.win) plat_window_icon();   /* the WR on the window and its taskbar button */
     if (sdl.win) sdl_refresh_match();   /* the decision; the exclusive switch waits for the first frame shown */
     if (!sdl.win || (!sdl.vulkan && sdl_make_renderer())) {
         printf("[video] SDL window/renderer: %s\n", sdl.GetError());
@@ -569,6 +570,7 @@ int video_vulkan_fallback(void) {
     sdl.vulkan = 0;
     sdl.DestroyWindow(sdl.win);
     sdl.win = sdl.CreateWindow("WarriorsReborn", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, sdl.w, sdl.h, sdl.flags);
+    if (sdl.win) plat_window_icon();
     if (sdl.win) sdl_refresh_match();
     if (sdl.win && !sdl_make_renderer()) return 0;
     printf("[video] SDL window/renderer: %s\n", sdl.GetError());

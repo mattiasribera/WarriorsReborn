@@ -92,6 +92,8 @@ static const BoolKey bool_keys[] = {
     {"skin", &Profile::skin},
     {"eyes", &Profile::eyes},
     {"cloth", &Profile::cloth},
+    {"char_pbr", &Profile::char_pbr},
+    {"char_hair", &Profile::char_hair},
     {"world_lighting", &Profile::world_lighting},
     {"normal_maps", &Profile::normal_maps},
     {"dry_highlights", &Profile::dry_highlights},
@@ -99,7 +101,7 @@ static const BoolKey bool_keys[] = {
     {"level_lights", &Profile::level_lights},
     {"level_lights_cheap", &Profile::level_lights_cheap},
     {"fire_light", &Profile::fire_light},
-    {"lamp_shadows", &Profile::lamp_shadows},
+    {"lamp_shadows", &Profile::lamp_shadows}, {"rt_shadows", &Profile::rt_shadows},
     {"world_shadows", &Profile::world_shadows},
     {"world_shadows_low", &Profile::world_shadows_low},
     {"light_shafts", &Profile::light_shafts},
@@ -172,6 +174,8 @@ static bool set_key(Profile &p, const std::string &key, const std::string &value
     if (key == "skin") p.skin_saved = true;
     if (key == "eyes") p.eyes_saved = true;
     if (key == "cloth") p.cloth_saved = true;
+    if (key == "char_pbr") p.char_pbr_saved = true;
+    if (key == "char_hair") p.char_hair_saved = true;
     if (key == "world_lighting") p.world_lighting_saved = true;
     if (key == "fire_light") p.fire_light_saved = true;
     if (key == "level_lights") p.level_lights_saved = true;
@@ -382,6 +386,9 @@ bool parse_ini(const std::string &text, ProfileFile &out, std::vector<std::strin
         /* eyes and cloth likewise. */
         if (!p.eyes_saved && high) p.eyes = true;
         if (!p.cloth_saved && high) p.cloth = true;
+        /* char_pbr and char_hair likewise, with character lighting's presets (Balanced too). */
+        if (!p.char_pbr_saved && (saved == Preset::Balanced || high)) p.char_pbr = true;
+        if (!p.char_hair_saved && (saved == Preset::Balanced || high)) p.char_hair = true;
         /* parallax likewise. */
         if (!p.parallax_saved && high) p.parallax = true;
         /* dynres likewise: the presets with temporal upscaling turn it on. */
@@ -621,6 +628,11 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
     /* realistic eyes and clothing materials (with their lighting): Quality only */
     p.eyes = gaming || igpu;
     p.cloth = gaming || igpu;
+    /* realistic lighting (--char-pbr with the char-maps pack) and hair definition (strand shading on the
+     * painted hair, no shells): with character lighting's presets, Quality and Balanced; not on
+     * integrated graphics (launch leaves both out without the maps folder: add_relief_pack) */
+    p.char_pbr = gaming || balanced;
+    p.char_hair = gaming || balanced;
     /* damp night streets without rain: the wet ground's pass at half size in dry night frames,
      * Quality only */
     p.damp_streets = gaming;
@@ -715,7 +727,7 @@ Preset detect_preset(const Profile &p) {
             p.soft_particles == want.soft_particles &&
             p.sharp_fonts == want.sharp_fonts &&
             p.filmic == want.filmic && p.auto_exposure == want.auto_exposure && p.cutscene_dof == want.cutscene_dof && p.sky_hd == want.sky_hd && p.sharp_faces == want.sharp_faces &&
-            p.rain_puddles == want.rain_puddles && p.wet_light_streaks == want.wet_light_streaks && p.materials == want.materials && p.damp_streets == want.damp_streets && p.neon_reflections == want.neon_reflections && p.reflections == want.reflections && p.normal_maps == want.normal_maps && p.dry_highlights == want.dry_highlights && p.hair == want.hair && p.skin == want.skin && p.eyes == want.eyes && p.cloth == want.cloth && p.parallax == want.parallax && p.contact_shadows == want.contact_shadows && p.fsr == want.fsr && p.taa_upscale == want.taa_upscale && p.upscaler == want.upscaler && p.dynres == want.dynres && p.vrs == want.vrs &&
+            p.rain_puddles == want.rain_puddles && p.wet_light_streaks == want.wet_light_streaks && p.materials == want.materials && p.damp_streets == want.damp_streets && p.neon_reflections == want.neon_reflections && p.reflections == want.reflections && p.normal_maps == want.normal_maps && p.dry_highlights == want.dry_highlights && p.hair == want.hair && p.skin == want.skin && p.eyes == want.eyes && p.cloth == want.cloth && p.char_pbr == want.char_pbr && p.char_hair == want.char_hair && p.parallax == want.parallax && p.contact_shadows == want.contact_shadows && p.fsr == want.fsr && p.taa_upscale == want.taa_upscale && p.upscaler == want.upscaler && p.dynres == want.dynres && p.vrs == want.vrs &&
             /* only Balanced and Integrated cover them: Performance and Quality match any draw distance and pools */
             ((preset != Preset::Balanced && preset != Preset::Integrated) ||
              (p.draw_distance == want.draw_distance && p.fx_scale == want.fx_scale)) &&
@@ -878,6 +890,8 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--skin" || a == "--no-skin") q.skin = a == "--skin";
         else if (a == "--eyes" || a == "--no-eyes") q.eyes = a == "--eyes";
         else if (a == "--cloth" || a == "--no-cloth") q.cloth = a == "--cloth";
+        /* a typed --char-hair stays typed: alone it means the runtime's shells, char_hair has none */
+        else if (a == "--char-pbr" || a == "--no-char-pbr") q.char_pbr = a == "--char-pbr";
         else if (a == "--world-lighting" || a == "--no-world-lighting") q.world_lighting = a == "--world-lighting";
         else if (a == "--normal-maps" || a == "--no-normal-maps") q.normal_maps = a == "--normal-maps";
         else if (a == "--dry-highlights" || a == "--no-dry-highlights") q.dry_highlights = a == "--dry-highlights";
@@ -886,6 +900,7 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--level-lights" || a == "--no-level-lights") q.level_lights = a == "--level-lights";
         else if (a == "--level-lights-max" && next && *next == LEVEL_LIGHTS_CHEAP_MAX) q.level_lights_cheap = true, value = true;
         else if (a == "--lamp-shadows" || a == "--no-lamp-shadows") q.lamp_shadows = a == "--lamp-shadows";
+        else if (a == "--rt-shadows" || a == "--no-rt-shadows") q.rt_shadows = a == "--rt-shadows";
         else if (a == "--world-shadows" || a == "--no-world-shadows") q.world_shadows = a == "--world-shadows";
         else if (a == "--world-shadows-size" && next && (*next == "1024" || *next == "2048")) q.world_shadows_low = *next == "1024", value = true;
         else if (a == "--light-shafts" || a == "--no-light-shafts") q.light_shafts = a == "--light-shafts";

@@ -90,6 +90,32 @@ static void test_geometry(void) {
     CHECK(abs(B(side) - 128) < 16 && A(side) > 240, "and on the side too (du %d, dv %d)", B(side) - 128, A(side) - 128);
 }
 
+/* --char-hair (char_hair.h): the strands run from the crown down and back (char_hair_strand_dir);
+ * off (the default) the mask is exactly --hair's. */
+static void test_flow_crown(void) {
+    static uint32_t m0[MW * MH], m1[MW * MH], m2[MW * MH];
+    HairMesh hm = mesh();
+    float ref[3] = {0, 0, 0};
+    int have = 0;
+    memset(m0, 0, sizeof m0), memset(m1, 0, sizeof m1), memset(m2, 0, sizeof m2);
+    hair_mask_add(m0, MW, MH, &hm, NULL, ref, &have);
+    hair_set_flow_crown(1);
+    hair_mask_add(m1, MW, MH, &hm, NULL, ref, &have);
+    hair_set_flow_crown(0);
+    hair_mask_add(m2, MW, MH, &hm, NULL, ref, &have);
+    CHECK(!memcmp(m0, m2, sizeof m0), "off again: the mask is --hair's, bit for bit");
+    /* the top in front of the crown (facing up): combed forward from the crown (+v, down the sphere),
+     * where --hair's flow turns back from the face (-v) */
+    const uint32_t f0 = at(m0, 0.26f, 0.06f), f1 = at(m1, 0.26f, 0.06f);
+    CHECK(A(f0) < 128 && A(f1) > 160, "the front of the crown: --hair back (dv %d), --char-hair forward (dv %d)", A(f0) - 128, A(f1) - 128);
+    /* the back and the sides still fall down the head; weight and height do not change */
+    const uint32_t b1 = at(m1, 0.76f, 0.5f), s1 = at(m1, 0.51f, 0.5f);
+    CHECK(A(b1) > 230 && A(s1) > 230, "the back and side fall down (dv %d, %d)", A(b1) - 128, A(s1) - 128);
+    int same = 1;
+    for (int i = 0; i < MW * MH; i++) same &= (m0[i] & 0x00FFFF00u) == (m1[i] & 0x00FFFF00u);
+    CHECK(same, "only the direction changes");
+}
+
 static uint32_t rgb(float r, float g, float b) {
     return 0xFF000000u | (uint32_t)(r * 255 + 0.5f) << 16 | (uint32_t)(g * 255 + 0.5f) << 8 | (uint32_t)(b * 255 + 0.5f);
 }
@@ -585,6 +611,7 @@ int main(void) {
     head();
     test_options();
     test_geometry();
+    test_flow_crown();
     test_colours();
     test_downsample();
     test_cache();

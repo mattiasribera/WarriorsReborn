@@ -10,6 +10,18 @@
  *   <hash>_s.png | <hash>_s.dds   specular map: R = intensity (0 = matte, 255 = full highlight),
  *                                 G = gloss / smoothness (0 = broad dull sheen, 255 = tight sharp
  *                                 highlight); B and alpha ignored.
+ *   <hash>_h.png                  --char-hair's hair map (char_hair.h; read only with --char-hair):
+ *                                 RG the strand flow root to tip in _n's tangent space (f = rg x 2 - 1;
+ *                                 128, 128 none), B the hair's length (255 = the character's longest),
+ *                                 A a strand id (constant along a strand); no hair (128, 128, 0, 0).
+ *
+ * A pack folder holding a file named NORMAL_MAPS_PBR_MARKER ("specular-pbr") offers its `_s` maps in
+ * the "pbr" contract instead (docs/TEXTURE_PACKS.md section 8; read by --char-pbr's character draws,
+ * char_pbr.h): R = roughness (0 smooth, 255 rough), G = F0 scale (F0 = 0.08 G: 128 = 0.04, a
+ * dielectric), B = material id x 16 (0 none, 1 skin, 2 hair, 3 eyes, 4 lips, 5 leather, 6 denim,
+ * 7 cotton, 8 metal), A = hair anisotropy (not read yet). Such maps never take --dry-highlights'
+ * B / A meaning, and without --char-pbr they are not used (the draw has no specular map). The `_n`
+ * contract is the same in both.
  *
  * A .png is any PNG (expanded to RGBA8, linear: never sRGB-decoded); a .dds is BC1, BC3 or BC7
  * UNORM with a full mip chain, as texpack_load_image reads colour replacements (BC7 suits normal
@@ -73,7 +85,11 @@ extern NormalMapsConfig hle_d3d_normal_maps;   /* defined in src/hle_d3d.c, set 
  * when opt is not a normal-maps option, -1 for a missing or out-of-range value (c unchanged). */
 int normal_maps_arg(NormalMapsConfig *c, const char *opt, const char *val);
 
-enum { NORMAL_MAPS_RELIEF, NORMAL_MAPS_SPECULAR, NORMAL_MAPS_KINDS };   /* _n, _s */
+/* _n, _s; and _h, --char-hair's hair map (char_hair.h; docs/TEXTURE_PACKS.md section 8: RG the strand flow root to
+ * tip in _n's tangent space, f = rg x 2 - 1, (128, 128) no hair; B the hair's length, 255 = the
+ * character's longest; A a strand id, constant along a strand; no hair (128, 128, 0, 0)), indexed
+ * always and read only by --char-hair. */
+enum { NORMAL_MAPS_RELIEF, NORMAL_MAPS_SPECULAR, NORMAL_MAPS_HAIR, NORMAL_MAPS_KINDS };
 
 /* "<16 lower-case hex digits>_n.png" (kind relief, dds 0), "_s.dds" (specular, dds 1), ... into buf;
  * -1 when n is too small or kind unknown. */
@@ -92,6 +108,10 @@ int normal_maps_index_add(const char *dir);
 void normal_maps_set_dds(int on);   /* offer .dds files (default off) */
 int normal_maps_has(uint64_t hash, int kind);
 int normal_maps_count(int kind);    /* hashes with a map of this kind offered */
+/* The "pbr" contract's marker file (see above), and whether hash's offered specular map comes from a
+ * pack holding it: 1 yes, 0 no (or no specular map). */
+#define NORMAL_MAPS_PBR_MARKER "specular-pbr"
+int normal_maps_spec_pbr(uint64_t hash);
 /* The offered file's path (malloc'd), NULL when the hash has no map of that kind. */
 char *normal_maps_path(uint64_t hash, int kind);
 /* Drops the offered file of (hash, kind) (it failed to load): its other file, if any, is offered next. */

@@ -16,7 +16,8 @@
 // Afterwards the skin texture's creases (darker than the texels around them) darken a little more
 // and the surfaces facing down a little: more volume without a plastic look. Everything comes from
 // the frame's lights (no light, no change but the creases) and scales with the weight and strength;
-// a texel of weight 0 is drawn exactly as without skin.
+// a texel of weight 0 is drawn exactly as without skin. Under --char-pbr the skin's own highlight is
+// char_pbr.glsl's two GGX lobes: the sheen here keeps SKIN_PBR_SHEEN of its weight (no stacked shine).
 layout(set = 2, binding = 3) uniform sampler2D skin_map;
 const vec3 SKIN_WRAP = vec3(0.60, 0.20, 0.10);    // extra wrap per channel (over the Lambert wrap)
 const float SKIN_TRANS = 3.0;                     // light through thin parts
@@ -26,6 +27,7 @@ const float SKIN_SHEEN = 0.25, SKIN_SHEEN_E = 20.0;   // the broad sheen
 const float SKIN_OIL = 0.20, SKIN_OIL_E = 90.0;       // the face's tighter glint
 const float SKIN_CAVITY = 0.60;                   // creases: darkening per unit of relative detail
 const float SKIN_UNDER = 0.88;                    // the brightness of skin facing straight down
+const float SKIN_PBR_SHEEN = 0.2;                 // under --char-pbr: the sheen's share (its two GGX lobes are the skin's highlight)
 float s_w = 0.0;                     // weight x strength; 0: not skin
 float s_thin = 0.0, s_sheen = 0.0;   // the mask's thinness and sheen weight
 float s_cav = 1.0;                   // the creases' factor
@@ -100,6 +102,6 @@ vec3 skin_apply(vec3 col, vec3 ng) {
     if (dot(ng, ng) > 1e-6) down = mix(SKIN_UNDER, 1.0, smoothstep(-0.8, 0.0, dot(normalize(ng), lit.hair.xyz)));
     col *= mix(1.0, s_cav * down, k * fog);
     vec3 tr = s_trans / (1.0 + 0.5 * s_trans) * lit.cam.w;
-    vec3 sp = s_spec / (1.0 + 0.5 * s_spec) * lit.cam.w;
+    vec3 sp = s_spec / (1.0 + 0.5 * s_spec) * lit.cam.w * (lit.pbr.x > 0.0 ? SKIN_PBR_SHEEN : 1.0);
     return col + (tr * s_alb * SKIN_DEEP * SKIN_TRANS + sp * s_sheen * (0.8 + 0.2 * s_pore)) * s_w * fog;
 }

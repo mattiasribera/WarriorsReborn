@@ -2,6 +2,7 @@
 #include "hle_mods.h"
 #include "hle_scriptfix.h"
 #include "hle_luagc.h"
+#include "hle_hatpose.h"
 #include "hle_diffmenu.h"
 #include "hle_gore.h"
 #include "hle_scars.h"
@@ -1087,6 +1088,8 @@ int hle_mods_install(void) {
     /* Mods grow the level states past the title's Lua collection cap: without this a collection
      * nests inside another and frees live tables (hle_luagc.h). */
     hle_luagc_install();
+    /* Mods that make more headgear fly fill the title's hat pose slots past 48 (hle_hatpose.h). */
+    hle_hatpose_install();
     warp_build_after_stub(stub, (uint32_t)(uintptr_t)on_dobuffer, devlua_dobuffer_orig(), MODS_DOBUFFER_LEN,
                           DEVLUA_DOBUFFER + MODS_DOBUFFER_LEN, 4);
     warp_write_jmp((uint8_t *)(uintptr_t)DEVLUA_DOBUFFER, DEVLUA_DOBUFFER, (uint32_t)(uintptr_t)stub, MODS_DOBUFFER_LEN);

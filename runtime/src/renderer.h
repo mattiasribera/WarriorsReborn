@@ -64,6 +64,7 @@ typedef struct {
 #define RENDERER_SOFT 8u         /* renderer_draw flag: a soft particle (renderer_soft) */
 #define RENDERER_WORLD_SHADOW 16u /* renderer_draw flag: also drawn into the world shadow map (renderer_world_shadow) */
 #define RENDERER_PARTICLE 32u    /* renderer_draw flag: a world particle draw (smoke, fire, sparks, halos): --upscaler fsr3's reactive mask */
+#define RENDERER_RT_CASTER 64u   /* renderer_draw flag: a character the ray-traced lamp shadows trace (renderer_rt_frame) */
 
 /* Output state of the following draws, in the values the title sends to the NV2A (methods and GL
  * enums of xemu hw/xbox/nv2a/nv2a_regs.h). The target has
@@ -294,6 +295,11 @@ typedef struct {
      * pipeline is created, renderer_char_lights is ignored and renderer_draw_lit draws as
      * renderer_draw. */
     int char_light;
+    /* --char-pbr (src/char_pbr.h): with char_light, physically based shading of the lit character
+     * draws (> 0: on; the value is the key, fill and rim lights' strength, CharPbrConfig.strength, or a
+     * small positive value for 0). 0 = off: the uniform block's PBR fields stay 0 and every draw is
+     * shaded exactly as without it. */
+    float char_pbr;
     /* World lighting (renderer_draw_world_lit; uses the character lighting's resources, created for
      * either). 0 = off: renderer_draw_world_lit draws as renderer_draw (unless char_light is set). */
     int world_light;
@@ -426,6 +432,13 @@ typedef struct {
     float hdr_peak, hdr_paper;   /* nits; 0 = the defaults (1000, 200) */
     /* --saturation (0.5-2; 0 or 1 = unchanged): the final grade's saturation (renderer_saturation). */
     float saturation;
+    /* --rt-shadows (src/rt_shadows.h, docs/RT_SHADOWS.md): with lamp_shadow, a 64-bit renderer and a
+     * device with Vulkan 1.2, VK_KHR_ray_query and VK_KHR_acceleration_structure, the lamp character
+     * shadows are traced with ray queries against the frame's RENDERER_RT_CASTER draws (renderer_rt_frame)
+     * instead of marched through the title's shadow map. A "[rt-shadows]" line at renderer_init says
+     * whether it is on and why not. 0 = off: the instance, device, layouts and shaders are exactly as
+     * without it. */
+    int rt_shadows;
 } RendererConfig;
 #define RENDERER_HDR_TEST 3
 enum { RENDERER_PRESENT_AUTO, RENDERER_PRESENT_FIFO, RENDERER_PRESENT_MAILBOX, RENDERER_PRESENT_IMMEDIATE };
@@ -653,6 +666,11 @@ void renderer_set_relief_dry(int on);
  * renderer_set_relief_dry on, only such draws are drawn again into the glass's surface pass. Off by
  * default (no draw goes into it); the frame's own drawing is the same either way. */
 void renderer_set_relief_glossy(int on);
+/* --char-pbr (src/normal_maps.h NORMAL_MAPS_PBR_MARKER): the specular map of the following
+ * renderer_set_relief calls is in the "pbr" contract (R roughness, G F0 scale, B material id x 16):
+ * flag 32 of the relief word, read by the character draws' PBR shading (shaders/char_pbr.glsl), and
+ * never --dry-highlights' material (flag 4). Off by default. */
+void renderer_set_relief_pbr(int on);
 /* --parallax (src/normal_maps.h): parallax occlusion mapping with the height in the normal map's
  * alpha (255 = the surface, 0 = `depth` below it, depth a fraction of the texture's size; 0 = off,
  * the default). It applies to world-lit relief draws (not characters) whose renderer_set_relief
@@ -680,6 +698,21 @@ void renderer_set_relief_height(int on);
 void renderer_set_hair(uint32_t mask);
 /* Hair draws executed by the last frame. */
 uint32_t renderer_hair_count(void);
+/* --char-hair (src/char_hair.h; needs RendererConfig.hair > 0, else ignored): the shell words of the
+ * following draws, sticky as renderer_set_hair, read by the lit hair variants only (push words 12..15;
+ * all 0, the default, draws exactly as without it):
+ *   t        a hair shell's layer (0-1: k / n of n layers; 0 = not a shell, the character's own draw):
+ *            a shell fragment keeps the strands that reach its layer (strands along the mask's flow,
+ *            each with its own length, thinning towards the tip, clipped by the mask's weight) and
+ *            discards the rest (with a TAA-friendly dither at the strands' edges);
+ *   strands  strands per stage-0 texel across the strands (0-8);
+ *   flags    bit 0 --char-hair's strand shading (the mask's flow as the strand tangent, Marschner R and
+ *            TRT lobes, a Kajiya-Kay diffuse, the hair kept dark and rich under --char-pbr's key light);
+ *            bit 1 the draw has shells over it (its hair texels are the scalp: darker, self-shadowed);
+ *   lod      the share of the full shell count drawn (1 up close; 0-1). */
+void renderer_set_hair_shell(float t, float strands, float flags, float lod);
+/* Shell draws (renderer_set_hair_shell t > 0) executed by the last frame. */
+uint32_t renderer_hair_shell_count(void);
 /* --skin (src/hair.h, RendererConfig.skin > 0): the skin mask (a texture handle, 0 = none) of the
  * following draws, sticky as renderer_set_hair, for the same lit character draws. A draw whose mask
  * is set takes a skin variant (geom.frag SKIN, with relief and / or hair as the draw has them): the
@@ -1298,6 +1331,14 @@ typedef struct {
     float to_world[3][4];
     /* --hair (renderer_set_hair): world up in view space (unit; all 0: unknown, view y is taken). */
     float up_view[3];
+    /* renderer_char_lights with RendererConfig.char_pbr: the characters' own lights (char_pbr.h
+     * char_pbr_lights, view space): pbr_on 1 = set (then the frame's lit draws are shaded even with
+     * n = 0); unit directions towards the key, fill and rim lights with their weights in w; the
+     * ambient's weight, the diffuse normalisation and world up. 0 = none: as without char_pbr. */
+    uint32_t pbr_on;
+    float pbr_key[4], pbr_fill[4], pbr_rim[4];
+    float pbr_amb, pbr_norm;
+    float pbr_up[3];
 } RLampLights;
 void renderer_lamp_lights(const RLampLights *p);
 /* Lamp lights in use (configured and the device runs them), and the passes executed by the last frame. */
@@ -1399,6 +1440,8 @@ uint32_t renderer_volfog_count(void);
  * depth_a and depth_b are not used). Call before those draws; once per frame (later calls are
  * ignored). A frame without it, or with n = 0, draws them as renderer_draw. */
 void renderer_char_lights(const RLampLights *p);
+/* With RendererConfig.char_pbr and pbr_on set in p, renderer_char_lights takes a frame with n = 0
+ * too (the character draws are then lit by the PBR lights alone). */
 /* renderer_draw, lit per fragment by the frame's renderer_char_lights when they are set, char_light
  * runs and the draw is on the frame target (else exactly renderer_draw): normals holds a unit
  * right-handed view-space normal per vertex (3 floats; char_light.h char_light_normals). Each
@@ -1516,6 +1559,24 @@ int renderer_lamp_wall_map_on(void);
  * frames. 0, or -1 without a loaded map of m's size or on a failed upload. */
 int renderer_lamp_wall_map_region(const RLampWallMap *m, int x0, int y0, int x1, int y1);
 uint32_t renderer_lamp_shadows_count(void);
+/* Ray-traced lamp shadows (RendererConfig.rt_shadows; renderer_rt_shadows_on): this frame's camera,
+ * clip (x, y, w, 1) -> world rows, for the frame's draws flagged RENDERER_RT_CASTER (the characters,
+ * on the frame target). Before the frame's first draw, every vertex of those draws (from each draw's
+ * first vertex up to its largest index, the device's skinning output included) is taken to the world
+ * by these rows into one bottom-level acceleration structure (built every frame, one instance), and
+ * every lamp-shadow receiver (renderer_lamp_shadows) traces, per pixel and per light in reach, one
+ * ray from its world position to a point of the light (RT_LIGHT_SIZE around it, moved per frame and
+ * per pixel: TAA averages the soft edge) instead of the march; the lights' weights, the one-lamp-
+ * per-character share (rated at the hit point), the length fade, the low-light fade, the receiver's
+ * face test and the walls stay as in renderer_lamp_shadows. Call once per frame (later calls are
+ * ignored); a frame without it, or without casters, marches as before. Ignored unless
+ * renderer_rt_shadows_on(). */
+typedef struct {
+    float clip_to_world[3][4];
+} RRtFrame;
+void renderer_rt_frame(const RRtFrame *p);
+/* Ray-traced lamp shadows in use (configured, a 64-bit renderer, the device has them, created). */
+int renderer_rt_shadows_on(void);
 
 /* World shadows (RendererConfig.world_shadow): the frame's opaque world casts shadows along a
  * directional light. In a frame with it, the frame-target draws flagged RENDERER_WORLD_SHADOW (and
@@ -1663,6 +1724,14 @@ int32_t renderer_draw_skinned(const RViewport *vp, uint32_t flags, const RSkinJo
 int32_t renderer_draw_skinned_world_lit(const RViewport *vp, uint32_t flags, const RSkinJob *job, const uint32_t (*ins)[4], const float (*consts)[4],
                                         const uint8_t *data, uint32_t data_bytes, const uint32_t *idx, uint32_t ni, const float *normals,
                                         uint32_t lights);
+/* --char-pbr: renderer_draw_skinned lit as renderer_draw_lit (character mode, with the --hair /
+ * --skin / --eyes / --cloth masks), with normals (3 floats per vertex: the draw's unit view-space
+ * normals, computed on the host from its own vertex normals: char_pbr.h char_pbr_skin_normals)
+ * instead of the ones the device rebuilds from the skinned positions. NULL normals, no frame
+ * lights or an offscreen target: drawn as renderer_draw_skinned without normals. Returns as
+ * renderer_draw_skinned. */
+int32_t renderer_draw_skinned_lit(const RViewport *vp, uint32_t flags, const RSkinJob *job, const uint32_t (*ins)[4], const float (*consts)[4],
+                                  const uint8_t *data, uint32_t data_bytes, const uint32_t *idx, uint32_t ni, const float *normals);
 /* --taa: the identity (non-zero, stable across frames) of the next renderer_draw_skinned* draw. With
  * TAA in use, a draw whose identity was drawn last frame (the n-th draw of an identity matches last
  * frame's n-th) is run a second time with last frame's constants (its previous pose and camera),

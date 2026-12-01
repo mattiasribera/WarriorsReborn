@@ -37,7 +37,7 @@ int normal_maps_arg(NormalMapsConfig *c, const char *opt, const char *val) {
 }
 
 /* ---- names ---- */
-static const char SUFFIX[NORMAL_MAPS_KINDS] = {'n', 's'};
+static const char SUFFIX[NORMAL_MAPS_KINDS] = {'n', 's', 'h'};
 
 int normal_maps_name(uint64_t hash, int kind, int dds, char *buf, size_t n) {
     if (kind < 0 || kind >= NORMAL_MAPS_KINDS || n < 23) return -1;   /* 16 + "_n.png" + NUL */
@@ -78,7 +78,7 @@ int normal_maps_parse_name(const char *name, uint64_t *hash, int *kind, int *dds
     uint64_t h;
     if (parse_hex16(name, &h) || name[16] != '_') return -1;
     const int s = lower(name[17]);
-    const int k = s == 'n' ? NORMAL_MAPS_RELIEF : s == 's' ? NORMAL_MAPS_SPECULAR : -1;
+    const int k = s == 'n' ? NORMAL_MAPS_RELIEF : s == 's' ? NORMAL_MAPS_SPECULAR : s == 'h' ? NORMAL_MAPS_HAIR : -1;
     const int d = k < 0 ? -1 : parse_ext(name + 18);
     if (d < 0) return -1;
     *hash = h;
@@ -113,6 +113,7 @@ typedef struct {
 } Entry;
 static struct {
     char **dirs;
+    uint8_t *pbr;   /* per pack: it holds NORMAL_MAPS_PBR_MARKER (its `_s` maps are the "pbr" contract) */
     int ndirs;
     Entry *e;
     size_t n, cap;
@@ -169,8 +170,16 @@ int normal_maps_index_add(const char *dir) {
         return -1;
     }
     ix.dirs = nd;
+    uint8_t *np = realloc(ix.pbr, (size_t)ix.ndirs + 1);
+    if (!np) {
+        free(copy);
+        closedir(d);
+        return -1;
+    }
+    ix.pbr = np;
     const int di = ix.ndirs++;
     ix.dirs[di] = copy;
+    ix.pbr[di] = 0;
     /* This pack's files, gathered and sorted first, then merged under the earlier packs. */
     Entry *pk = NULL;
     size_t pn = 0, pcap = 0;
@@ -178,6 +187,7 @@ int normal_maps_index_add(const char *dir) {
     while ((de = readdir(d))) {
         uint64_t h;
         int kind, dds;
+        if (!strcmp(de->d_name, NORMAL_MAPS_PBR_MARKER)) ix.pbr[di] = 1;
         if (normal_maps_parse_name(de->d_name, &h, &kind, &dds)) continue;
         if (pn == pcap) {
             size_t c = pcap ? pcap * 2 : 64;
@@ -258,6 +268,12 @@ char *normal_maps_path(uint64_t hash, int kind) {
     return p;
 }
 
+int normal_maps_spec_pbr(uint64_t hash) {
+    const Entry *e = find(hash, NORMAL_MAPS_SPECULAR);
+    const int t = e ? offered(e) : -1;
+    return t >= 0 && ix.pbr && ix.pbr[e->dir[t]];
+}
+
 void normal_maps_forget(uint64_t hash, int kind) {
     Entry *e = find(hash, kind);
     const int t = e ? offered(e) : -1;
@@ -269,6 +285,7 @@ void normal_maps_forget(uint64_t hash, int kind) {
 void normal_maps_index_clear(void) {
     for (int i = 0; i < ix.ndirs; i++) free(ix.dirs[i]);
     free(ix.dirs);
+    free(ix.pbr);
     free(ix.e);
     const int dds = ix.dds;   /* a setting, not index contents */
     memset(&ix, 0, sizeof ix);

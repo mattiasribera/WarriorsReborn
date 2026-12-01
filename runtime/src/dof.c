@@ -393,3 +393,18 @@ float dof_coc_speaker(const RDof *p, float near, float far, float d, int charact
     const float cap = p->char_cap * p->coc * height * clampf(p->focus_ref / g, p->focus_min_scale, 1);
     return clampf(c, -cap, cap) * spk;
 }
+
+int dof_scene_draw(int back, int depth_test, int rain, int bar, int cam3d, int dof) {
+    if (!back || bar || !(rain || depth_test)) return 0;
+    return rain || !dof || cam3d;
+}
+
+int dof_focus_jump(int cur_src, int src, const float cur[2], const float tgt[2]) {
+    if (cur_src <= 0 || src <= 0 || (cur_src == 1) == (src == 1)) return 0;
+    const float move = (tgt[0] + tgt[1]) / 2 - (cur[0] + cur[1]) / 2;   /* log2, + farther */
+    return src == 1 ? move <= -DOF_JUMP_LOG2 : move >= DOF_JUMP_LOG2;
+}
+
+int dof_focus_source(int speaker, int chars, int meter) {
+    return chars ? (speaker ? 3 : 2) : meter ? 1 : 0;
+}

@@ -18,6 +18,7 @@ Contents:
 5. [Load the pack](#5-load-the-pack)
 6. [Troubleshooting](#6-troubleshooting)
 7. [Emission masks (neon glow)](#7-emission-masks-neon-glow)
+8. [Character material maps (experimental)](#8-character-material-maps-experimental)
 
 ## 1. Dump the textures
 
@@ -284,7 +285,10 @@ pack, when chosen, also takes one slot.
 When a pack has both `<hash>.dds` and `<hash>.png`, the `.dds` wins (if the GPU samples BC
 formats); the `.png` is the fallback when the `.dds` cannot be used.
 
-Memory: with a pack the renderer's texture budget is 1 GiB. What counts is the set of
+Memory: with a pack the renderer's texture budget is 1 GiB, or 4 GiB when the 64-bit render
+helper draws (`--render-process helper`, "64-bit renderer" in the launcher): the helper holds the
+renderer in its own 64-bit process, so full-size 2048 px textures (menu and loading screens
+included) do not need to be downscaled to 1024 to fit. What counts is the set of
 textures the game has loaded at one time (the current area), not the size of the pack on disk:
 a 3 GB pack can fit easily. PNG textures cost 4 to 8 times more than `.dds`, so large PNG packs
 are the usual reason to run out.
@@ -292,13 +296,14 @@ are the usual reason to run out.
 When the driver reports how much video memory the game may use (the `VK_EXT_memory_budget`
 extension: current NVIDIA, AMD and Intel drivers), the budget adapts: every 2 seconds it is set to
 what is left after everything else the game holds (render targets, effects, buffers), keeping a
-quarter of that (at least 128 MiB) free, never above 1 GiB and never below 128 MiB. On an
+quarter of that (at least 128 MiB) free, never above the maximum (1 GiB, or 4 GiB with the helper)
+and never below 128 MiB. On an
 integrated GPU sharing system memory, or a 4 GB card running other programs, the cache then stays
 smaller instead of pushing the driver into swapping. It shrinks at once under pressure (the cache is
 emptied and refilled, a short burst of reloads), grows back only after 6 seconds of room, and does
 not shrink again within 10 seconds of emptying the cache unless the driver is over its budget, so
 it never thrashes. `--texpack-budget MB` lowers (or raises, up to 4096) the maximum. Without the
-extension the budget is the fixed 1 GiB (or `--texpack-budget`). `--stats` prints the cap chosen
+extension the budget is the fixed maximum (1 GiB, 4 GiB with the helper, or `--texpack-budget`). `--stats` prints the cap chosen
 (`[texpack] cache cap ...`) and the driver's usage and budget (`[vram] driver ...`).
 
 Loading: pack files are read and decoded on two low-priority loader threads, never on the thread
@@ -336,7 +341,7 @@ Open the log with **View log** on the launcher's Home page and look for `[texpac
 | Black or solid blocks where there was transparency | The edit lost its alpha channel; re-export with alpha. |
 | A sign shows a dark rectangle around its letters (more with a high Brightness) | The original texture is opaque, its letters on a dark panel: see Signs on a dark panel (`texture_unblend.py`). |
 | Seams on repeating walls or floors | Hand edits must tile; the upscaler pads tiling textures for you. |
-| Stutter or `texture cache drops` above 0 on exit | The textures one frame draws exceed the budget (least recently used ones are freed first; the whole cache is dropped only when none can go): use a `.dds` pack, or rebuild with a lower `--max-size` (e.g. 1024). A `cannot create a ... texture` line names why an upload failed. |
+| Stutter or `texture cache drops` above 0 on exit | The textures one frame draws exceed the budget (least recently used ones are freed first; the whole cache is dropped only when none can go): use a `.dds` pack, turn on the 64-bit renderer (4 GiB cache), or rebuild with a lower `--max-size` (e.g. 1024). A `cannot create a ... texture` line names why an upload failed. |
 | `torch.cuda.is_available()` is False, or upscaling is very slow | torch is the CPU build: reinstall it from the PyTorch CUDA index (see Set up). |
 | CUDA out of memory | Lower `--tile` (e.g. 256), close other GPU programs. |
 | `missing ...\pngraw.exe` (Windows) | Build it with the `zig cc` line in Set up on Windows, put it next to the tools, or pass `--pngraw PATH`. |
@@ -365,6 +370,42 @@ Make the masks yourself in any image editor: open the colour texture, paint the 
 bulbs and panels white (soft edges welcome) and everything else black, and save it as
 `<hash>.emit.png` in 8-bit grey. A dumped or upscaled texture works as the starting point. Masks,
 like the textures, are derived from your copy of the game: keep them to yourself.
+
+## 8. Character material maps (experimental)
+
+Realistic character lighting (`--char-pbr`, the launcher's "Realistic lighting") and hair
+definition (`--char-hair`) read per-character material maps from a texture pack, keyed by the
+skin's hash like any other pack texture. The launcher loads a `char-maps` folder next to the game
+for them and greys both options out without one. The maps are made from your own copy of the game
+(the character's mesh and its colour texture), so none ship with the port; the generator is not
+part of this repository yet. Each skin has up to three companions (`runtime/src/normal_maps.h`):
+
+| File | Content |
+|---|---|
+| `<hash>_n.png` | detail normal map, OpenGL tangent space: pores, leather grain, denim twill, fabric weave, hair strands and the texture's own fine detail; no large bulges, flat at UV island borders |
+| `<hash>_s.png` | surface map, "pbr" layout: R roughness, G specular (F0 = 0.08 x G), B material id x 16, A hair anisotropy. The older layout (R intensity, G gloss) is still read |
+| `<hash>_h.png` | hair data (below) |
+
+Material ids: skin, hair (2), eyes, lips (teeth and mouth included), leather, denim, cotton and
+metal. Load the folder with `--normal-maps` as a `--texture-pack` before any other pack that has
+the same hash's `_n` / `_s` (the relief pack): the first pack with a map wins. A folder whose `_s`
+maps use the pbr layout holds an empty `specular-pbr` marker file. The maps are derived from your
+copy of the game: keep them to yourself.
+
+### Hair data (`_h`)
+
+The hair data marks each skin's scalp hair, beard or stubble and eyebrows (caps, bandanas and
+helmets are not hair; a bald head has no scalp hair). The hair texels have material id 2 (hair) in
+`_s`, strand-aligned micro-normals in `_n`, anisotropy in `_s` A, and a fourth companion:
+
+| `_h` channel | Content |
+|---|---|
+| R, G | strand flow: the root-to-tip direction of the hair, in the same tangent space as `_n` (R = +X along the image's right, G = +Y up the image, OpenGL), `rg = f * 0.5 + 0.5`, a unit vector on hair; (128, 128) = no hair. From the mesh (scalp: away from the crown and drooping; beard: down and outwards; brows: outwards from the nose) bent towards the painted strands (the texture's structure tensor) where both agree |
+| B | hair length (shell height), 0..255: 0 no hair, 255 the longest scalp hair; tapers to 0 at every hairline (never at a UV island border); brows ~0.15, beards ~0.4, stubble lower. The shader scales its own world-space maximum by it |
+| A | strand id: per-strand noise, uniform 0..255, constant along a strand and changing every strand width across it. Cut shells or cards with it (a texel of a shell at height fraction t is opaque when A / 255 >= t^k) or seed per-strand tint |
+
+Texels without hair are (128, 128, 0, 0) and the gutter around the UV islands copies the nearest
+island texel, like the other companions.
 
 ## Legal
 

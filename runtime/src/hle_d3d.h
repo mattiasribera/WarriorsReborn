@@ -18,6 +18,7 @@
 #include "dof.h"         /* DofConfig */
 #include "shadow_range.h" /* ShadowRangeConfig */
 #include "lamp_shadow.h" /* LampShadowConfig */
+#include "rt_shadows.h" /* RtShadowConfig */
 #include "world_shadow.h" /* WorldShadowConfig */
 #include "rain.h"        /* RainConfig */
 #include "ssao.h"        /* SsaoConfig */
@@ -30,6 +31,8 @@
 #include "neon_refl.h"    /* NeonReflConfig */
 #include "sssr.h"         /* SssrConfig */
 #include "char_light.h"  /* CharLightConfig */
+#include "char_pbr.h"    /* CharPbrConfig */
+#include "char_hair.h"   /* CharHairConfig */
 #include "hair.h"        /* HairConfig */
 #include "hats.h"        /* HatConfig */
 #include "world_light.h" /* WorldLightConfig */
@@ -214,6 +217,15 @@ void hle_d3d_materials_disc(const char *disc_dir);
  * which it does not need) light the characters per pixel with their own smooth normals
  * (renderer_draw_lit); with --lamp-lights the lamp pass then leaves character pixels alone. */
 extern CharLightConfig hle_d3d_char_light;
+/* --char-pbr, --char-pbr-strength (src/char_pbr.h; off by default; needs --char-lighting): the lit
+ * character draws are shaded physically based: albedo from the title's combiners, the baked light as
+ * ambient, key / fill / rim lights from the level's shadow light plus the lamps, GGX highlights,
+ * the mesh's own (skinned) vertex normals. */
+extern CharPbrConfig hle_d3d_char_pbr;
+/* --char-hair, --char-hair-shells, --char-hair-length (src/char_hair.h; off by default; needs
+ * --char-lighting and turns --hair on): hair shells over each GPU-skinned character's hair, strands
+ * combed from the crown, Marschner R / TRT lobes and a Kajiya-Kay diffuse in the lit hair draws. */
+extern CharHairConfig hle_d3d_char_hair;
 /* --hair, --hair-strength (src/hair.h; off by default; needs --char-lighting): each skin's hair
  * texels (from the draw's own bind-pose mesh and colours) are shaded as hair in the lit character
  * draws: strand-aligned highlights of the lamp lights, darker lower layers. */
@@ -252,6 +264,9 @@ extern LevelLightsConfig hle_d3d_level;
  * lamp or fire (the lights of --lamp-lights / --fire-light, tracked for it alone too) cast a ground
  * shadow pointing away from it (renderer_lamp_shadows). */
 extern LampShadowConfig hle_d3d_lamp_shadow;
+/* --rt-shadows (src/rt_shadows.h; off by default): the --lamp-shadows character shadows traced with
+ * ray queries in the 64-bit render helper; live: `xbctl opt rt-shadows 0|1` (A/B of one frame). */
+extern RtShadowConfig hle_d3d_rt_shadows;
 /* --audio-occlusion: 1 builds the level's wall map (materials.h
  * mat_wall_map_build, the one of --lamp-shadows walls / --light-walls) for the sound even when no
  * renderer option uses it. hle_d3d_audio_walls: the walls between a listener and a source in the
@@ -306,12 +321,17 @@ extern int hle_d3d_texpack_sync, hle_d3d_texpack_prefetch;
  * <hdd>/cache/levels/<level>.txt and read at its next request. Needs prefetch
  * (--no-texpack-prefetch turns it off too). off: the loader as before. */
 extern int hle_d3d_level_prefetch;
-/* --texpack-budget MB: the texture-pack cache's maximum (0 = 1 GiB); lowered further when the
+/* --texpack-budget MB: the texture-pack cache's maximum (0 = 1 GiB in process, 4 GiB with the 64-bit render
+ * helper); lowered further when the
  * driver reports a smaller memory budget (VK_EXT_memory_budget, src/vram_budget.h). */
 extern unsigned hle_d3d_texpack_budget_mb;
 /* --mesh-pack DIR: replaces skinned character meshes whose content hash has a DIR/<hash>.wmesh
  * (src/meshpack.h); NULL (the default) leaves every draw as the title issues it. */
 extern const char *hle_d3d_mesh_pack;
+/* --mesh-pack-lod DIST|on|off (src/mesh_lod.h): a --mesh-pack replacement only for characters
+ * within DIST metres of the camera (lens-scaled, with hysteresis); off: for every character. */
+#include "mesh_lod.h"
+extern MeshLodConfig hle_d3d_mesh_lod;
 extern int hle_d3d_meshover_log;
 /* --button-icons xbox|kbm|auto: the in-game button prompts as the game's own (or the first
  * texture pack's) glyphs, as key caps and mouse drawings for the current key map

@@ -1457,6 +1457,14 @@ static void rr_loop_told_renderer_draw_skinned_world_lit(const RViewport *vp, ui
                                                          const float (*consts)[4], const uint8_t *data, uint32_t data_bytes,
                                                          const uint32_t *idx, uint32_t ni, const float *normals, uint32_t lights,
                                                          int32_t ret) {}
+static int rr_loop_ask_renderer_draw_skinned_lit(const RViewport *vp, uint32_t flags, const RSkinJob *job, const uint32_t (*ins)[4],
+                                                 const float (*consts)[4], const uint8_t *data, uint32_t data_bytes, const uint32_t *idx,
+                                                 uint32_t ni, const float *normals, int32_t *ret) {
+    return skin_ask(ret);
+}
+static void rr_loop_told_renderer_draw_skinned_lit(const RViewport *vp, uint32_t flags, const RSkinJob *job, const uint32_t (*ins)[4],
+                                                   const float (*consts)[4], const uint8_t *data, uint32_t data_bytes, const uint32_t *idx,
+                                                   uint32_t ni, const float *normals, int32_t ret) {}
 
 /* ---- hash-ahead (render_rec.h render_rec_prehash) ----
  * The caller queues the ranges it will pass as payloads in this frame (from data it no longer changes); a
@@ -1640,6 +1648,7 @@ void render_rec_prehash_end(void) {
         ph.cgen = 1;
     }
 }
+int render_rec_helper_on(void) { return helper_on; }
 int render_rec_result_later(uint32_t id) {
     if (R.loop_open <= 0 || (id != RW_ID_DRAW_SKINNED && id != RW_ID_DRAW_SKINNED_WORLD_LIT)) return 0;
     if (skin_wait < 0) skin_wait = getenv("XB_GSK_CHECK") != NULL;

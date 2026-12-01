@@ -19,6 +19,11 @@ layout(location = 6) out float v_fog;
 // The same position in every pipeline: a see-through draw's colour pass tests against the depth its
 // depth pass wrote (vk_renderer.cpp see_through_split), lit or not.
 invariant gl_Position;
+// The near plane clips (clip z < 0), as on the Xbox: the pipelines clamp depth instead of clipping it
+// (the title's program draws lie beyond their far plane), which also drew everything between the
+// camera and the near plane. Cutscene cameras stand inside walls, window frames, planks and
+// characters' heads closer than their 0.5-unit near plane; drawn, those covered the shot.
+out float gl_ClipDistance[1];
 #ifdef CHAR_LIT
 // Character lighting (renderer_draw_lit; built with -DCHAR_LIT): the vertex's view-space normal
 // (a second stream) and its view position from the clip position, (x / px, y / py, -w).
@@ -31,6 +36,7 @@ layout(location = 8) out vec3 v_nrm;
 
 void main() {
     gl_Position = vec4(in_pos.x, -in_pos.y, in_pos.z, in_pos.w);
+    gl_ClipDistance[0] = in_pos.z;
     // --taa (renderer_taa): a jittered draw's firstInstance packs its sub-pixel offset in Vulkan
     // NDC units of 2^-20, x in the high and y in the low 16 bits (signed); 0 = none, as before.
     if (gl_InstanceIndex != 0) {

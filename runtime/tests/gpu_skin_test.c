@@ -257,8 +257,22 @@ static void test_check_programs(void) {
     CHECK(gsk_check_programs(&c) == 0, "reset");
 }
 
+/* --taa: where a draw's previous clip positions come from (gsk_prev_source). */
+static void test_prev_source(void) {
+    const GskPrevOut kept = {100, 1252, 0x45};
+    CHECK(gsk_prev_source(&kept, 1, 1, 1252, 0x45) == GSK_PREV_KEPT, "last frame's output of the same identity, vertex count and program is used");
+    CHECK(gsk_prev_source(&kept, 1, 0, 1252, 0x45) == GSK_PREV_KEPT, "without the previous constants too (the output alone suffices)");
+    CHECK(gsk_prev_source(NULL, 1, 1, 1252, 0x45) == GSK_PREV_RESKIN, "identity not in last frame's outputs: the job again with last frame's constants");
+    CHECK(gsk_prev_source(&kept, 1, 1, 3736, 0x45) == GSK_PREV_RESKIN, "vertex count changed (a mesh switch): re-skinned");
+    CHECK(gsk_prev_source(&kept, 1, 1, 1252, 0x17) == GSK_PREV_RESKIN, "program changed: re-skinned");
+    CHECK(gsk_prev_source(&kept, 0, 1, 1252, 0x45) == GSK_PREV_RESKIN, "last frame's outputs never recorded (first frame, a skipped frame): re-skinned");
+    CHECK(gsk_prev_source(NULL, 0, 0, 1252, 0x45) == GSK_PREV_NONE, "first frame of an identity: no previous position");
+    CHECK(gsk_prev_source(&kept, 1, 0, 3736, 0x45) == GSK_PREV_NONE, "mesh switch without last frame's constants: none");
+}
+
 int main(void) {
     test_options();
+    test_prev_source();
     test_matcher();
     test_world_eligible();
     test_check_programs();

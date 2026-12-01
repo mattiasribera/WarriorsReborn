@@ -177,6 +177,8 @@ WetStreaksConfig hle_d3d_wet_streaks = WET_STREAKS_DEFAULTS;
 MaterialsConfig hle_d3d_materials = MATERIALS_DEFAULTS;
 DampConfig hle_d3d_damp = DAMP_DEFAULTS;
 CharLightConfig hle_d3d_char_light = CHAR_LIGHT_DEFAULTS;
+CharPbrConfig hle_d3d_char_pbr = CHAR_PBR_DEFAULTS;
+CharHairConfig hle_d3d_char_hair = CHAR_HAIR_DEFAULTS;
 HairConfig hle_d3d_hair = HAIR_DEFAULTS;
 HatConfig hle_d3d_hats = HAT_DEFAULTS;
 SkinConfig hle_d3d_skin = SKIN_DEFAULTS;
@@ -190,6 +192,7 @@ int hle_d3d_direct_geometry = 1;   /* --direct-geometry (default) / --no-direct-
 SoftConfig hle_d3d_soft = SOFT_DEFAULTS;
 ShadowRangeConfig hle_d3d_shadow_range = SHADOW_RANGE_DEFAULTS;
 LampShadowConfig hle_d3d_lamp_shadow = LAMP_SHADOW_DEFAULTS;
+RtShadowConfig hle_d3d_rt_shadows = RT_SHADOWS_DEFAULTS;
 WorldShadowConfig hle_d3d_world_shadow = WORLD_SHADOW_DEFAULTS;
 _Static_assert(BLOOM_DRAW_DEPTH_TEST == RENDERER_DEPTH_TEST, "bloom_scene_draw reads FrameOp.draw_flags");
 _Static_assert(SSAO_DRAW_DEPTH_TEST == RENDERER_DEPTH_TEST, "ssao_opaque_draw reads FrameOp.draw_flags");
@@ -209,6 +212,7 @@ int hle_d3d_frames_in_flight = 2;
 const char *hle_d3d_dump_textures, *hle_d3d_texture_packs[HLE_D3D_MAX_PACKS];
 int hle_d3d_texture_pack_count;
 const char *hle_d3d_mesh_pack;
+MeshLodConfig hle_d3d_mesh_lod = MESH_LOD_DEFAULTS;
 int hle_d3d_meshover_log;   /* --mesh-log: print each new draw's content hash (finding a mesh to override) */
 int hle_d3d_fullscreen;
 int hle_d3d_render_targets = 1;
@@ -315,6 +319,7 @@ typedef struct {
     uint8_t target_c, target_z;                /* offscreen target surfaces (rt_surf index + 1; 0 = back buffer) */
     uint8_t prev_mark;                         /* renderer_prev_frame_mark before it: the first back-buffer draw sampling a blur_fed target */
     uint8_t halo;                              /* bloom_halo_draw: drawn after the bloom split (--bloom only) */
+    uint8_t over;                              /* bloom_over_draw: keeps the halos before it in place (bloom_order) */
     uint8_t rain;                              /* a rain layer of the title (rain_layer; --rain-hd only): replaced */
     uint8_t character;                         /* drawn by a character's vertex program (VShader.character) */
     uint8_t hat;                               /* --hat-fix: a hat on a character's head (hat_record): no title shadow, lit as a character */
@@ -426,6 +431,10 @@ typedef struct {
      * first world-program receiver. */
     float ws_wvp[4][4], ws_sun[3];
     uint8_t has_ws;
+    /* --char-pbr: the camera (c69-c72) and the level's shadow light (c90 c_vSunDir) of the frame's
+     * first character draw into the back buffer. */
+    float pbr_wvp[4][4], pbr_sun[3];
+    uint8_t has_pbr;
     /* --taa: the 3D camera's world-to-clip matrix (rows x y z w, clip = m p) and viewport: a world
      * program's c69-c72 at the frame's first world-program back-buffer draw (taa_cam 1), else the
      * view x projection of the last depth-tested perspective fixed-function draw in a viewport of at
@@ -2352,6 +2361,43 @@ static int char_head_point(const VShader *vs, const GeomLayout *l, const uint8_t
     for (int i = 0; i < 3; i++) ph[i] = st.vsc[h + i][0] * c[0] + st.vsc[h + i][1] * c[1] + st.vsc[h + i][2] * c[2] + st.vsc[h + i][3];
     return hat_view(ph, vw);
 }
+/* --mesh-pack-lod: whether a character draw with a --mesh-pack replacement (mesh: its content
+ * hash) takes it (src/mesh_lod.h): the view-space point of its middle vertex placed by the bone
+ * palette (as the title's program does: r5 = rows . p, then c69-c72) and the projection's y scale.
+ * A point that cannot be placed: unknown (HD). */
+static int mesh_lod_near(const VShader *vs, const GeomLayout *l, const uint8_t *const base[4], const uint32_t stride[4], uint32_t lo, uint32_t nv,
+                         uint64_t mesh) {
+    const GeomElement *ep = geom_find(l, 0), *ei = geom_find(l, 4), *ew = geom_find(l, 5);
+    float view[3] = {0, 0, 1}, s[2] = {0, 0};
+    if (vs->pal_base >= 0 && ep && ei && ew && !ssao_proj_scale(st.vsc[C_WVP], st.vsc[C_WVP + 1], st.vsc[C_WVP + 3], s)) {
+        const uint32_t v = lo + nv / 2;
+        float p[4], bi[4], bw[4], m[3] = {0, 0, 0}, sw = 0;
+        geom_fetch(ep->type, base[ep->stream] + (size_t)v * stride[ep->stream] + ep->offset, p);
+        geom_fetch(ei->type, base[ei->stream] + (size_t)v * stride[ei->stream] + ei->offset, bi);
+        geom_fetch(ew->type, base[ew->stream] + (size_t)v * stride[ew->stream] + ew->offset, bw);
+        for (int k = 0; k < 3; k++) {
+            const int row = (int)lrintf(bi[k]) + vs->pal_base;
+            if (bw[k] == 0 || row < 0 || row + 2 >= (int)(sizeof st.vsc / sizeof st.vsc[0])) continue;
+            for (int i = 0; i < 3; i++) m[i] += bw[k] * (st.vsc[row + i][0] * p[0] + st.vsc[row + i][1] * p[1] + st.vsc[row + i][2] * p[2] + st.vsc[row + i][3]);
+            sw += bw[k];
+        }
+        float c[4];
+        for (int r = 0; r < 4; r++) c[r] = st.vsc[C_WVP + r][0] * m[0] + st.vsc[C_WVP + r][1] * m[1] + st.vsc[C_WVP + r][2] * m[2] + st.vsc[C_WVP + r][3];
+        if (sw > 0.5f && c[3] > 1e-4f) view[0] = c[0] / s[0], view[1] = c[1] / s[1], view[2] = -c[3];
+    }
+    const int hd = mesh_lod_decide(&hle_d3d_mesh_lod, st.frames, mesh, view, s[1]);
+    static int log = -1;   /* XB_MESH_LOD_LOG=1: the decisions every 300 frames */
+    static uint32_t frame, n[2];
+    if (log < 0) log = getenv("XB_MESH_LOD_LOG") ? atoi(getenv("XB_MESH_LOD_LOG")) : 0;
+    if (log && frame != st.frames) {
+        if (!(st.frames % 300)) printf("[mesh-lod] frame %u: %u draws HD, %u the title's mesh (lens y scale %.3f)\n", st.frames, n[1], n[0], s[1]);
+        frame = st.frames;
+        n[0] = n[1] = 0;
+    }
+    n[hd != 0]++;
+    if (log > 1 && !(st.frames % 300)) printf("[mesh-lod]   %016llx view (%.2f %.2f %.2f) py %.3f -> %d\n", (unsigned long long)mesh, view[0], view[1], view[2], s[1], hd);
+    return hd;
+}
 static void hat_head_add(const VShader *vs, const GeomLayout *l, const uint8_t *const base[4], const uint32_t stride[4], uint32_t lo, uint32_t nv) {
     if (hat_heads_frame != st.frames) hat_heads_frame = st.frames, hat_heads_n = 0;
     float ph[3], vw[3];
@@ -2815,7 +2861,8 @@ static void dof_face_record(FrameList *rl, const VShader *vs, const GeomLayout *
 /* Records a GPU-skinned draw (SkinRec) of nv vertices from vertex lo of the streams; returns its
  * FrameOp.skin value, or 0 when out of memory (the caller runs the program on the CPU). */
 static uint32_t skin_record(FrameList *rl, const VShader *vs, const GeomLayout *l, const uint8_t *const base[4], const uint32_t stride[4],
-                            uint32_t lo, uint32_t nv, const DrawFog *fog, const float (*tscale)[2]) {
+                            uint32_t lo, uint32_t nv, const DrawFog *fog, const float (*tscale)[2], const uint8_t *const id_base[4],
+                            uint32_t id_lo, uint32_t id_nv) {
     /* Each stream's bytes up to the end of its last vertex's elements (stream_bytes), as the CPU
      * path reads them. */
     uint32_t bytes = 0, off[4] = {0}, len[4] = {0};
@@ -2834,8 +2881,10 @@ static uint32_t skin_record(FrameList *rl, const VShader *vs, const GeomLayout *
     r->vsh = (uint32_t)(vs - vshaders);
     r->layout = *l;
     uint64_t id = 0xcbf29ce484222325ull ^ r->vsh;   /* FNV-1a over the identity's words */
-    const uint64_t words[6] = {(uint64_t)(uintptr_t)base[0], (uint64_t)(uintptr_t)base[1], (uint64_t)(uintptr_t)base[2],
-                               (uint64_t)(uintptr_t)base[3], lo, nv};
+    /* id_base, id_lo, id_nv: the title's mesh under a --mesh-pack-lod replacement (the identity, and
+     * so --taa's previous positions, survive a switch between the two meshes) */
+    const uint64_t words[6] = {(uint64_t)(uintptr_t)id_base[0], (uint64_t)(uintptr_t)id_base[1], (uint64_t)(uintptr_t)id_base[2],
+                               (uint64_t)(uintptr_t)id_base[3], id_lo, id_nv};
     for (int k = 0; k < 6; k++) id = (id ^ words[k]) * 0x100000001b3ull;
     r->id = id ? id : 1;
     r->fog_mode = fog->on ? fog->mode : GSK_FOG_OFF;
@@ -2941,6 +2990,12 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
     const MeshPackMesh *mesh = !ovr && meshpack_count() && vs && vs->character && ix && !up_data
                                    ? mesh_pack_swap(l, prim, count, n, idx_addr, ix, lo, hi, base, stride)
                                    : NULL;
+    /* --mesh-pack-lod: the GPU-skinned draw's identity stays the title's mesh's (skin_record) */
+    const int lod_id = mesh && hle_d3d_mesh_lod.on;
+    const uint8_t *id_base[4] = {base[0], base[1], base[2], base[3]};
+    const uint32_t id_lo = lo, id_nv = nv;
+    if (lod_id && !(off ? mesh_lod_offscreen(&hle_d3d_mesh_lod, st.frames, mesh->hash) : mesh_lod_near(vs, l, base, stride, lo, nv, mesh->hash)))
+        mesh = NULL;   /* offscreen (the title's character shadows): as the camera pass took it */
     const MeshPackMesh *swap = ovr ? &ovr->mesh : mesh;
     if (swap) {   /* same layout (and palette for a character): the title's program draws the replacement */
         if (!grow((void **)&tri, &tri_cap, swap->ni, 4)) return 0;
@@ -3086,7 +3141,8 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
                       (!depth_stages || !hle_d3d_shadow_range.on || st.shadow_fit_frame == st.frames + 1);
     if (prog && ((vs->gpu && !depth_stages) || world) && !hat_cpu && hle_d3d_gpu_skin.on && __atomic_load_n(&gsk_live, __ATOMIC_RELAXED) && real_color) {
         vsh_set_screen_constants(st.vsc);
-        skin_id = skin_record(rl, vs, l, base, stride, lo, nv, &fog, (const float (*)[2])tscale);
+        skin_id = skin_record(rl, vs, l, base, stride, lo, nv, &fog, (const float (*)[2])tscale, lod_id ? id_base : base, lod_id ? id_lo : lo,
+                              lod_id ? id_nv : nv);
         /* --taa: a character's own motion, and a mod mesh override's (a hat falling off moves
          * apart from the camera: without it the history smears it) */
         if (skin_id) rl->skin[skin_id - 1].own_motion = vs->character || ovr != NULL;
@@ -3231,9 +3287,10 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
                    err, mag);
         }
     }
-    if (depth_stages && hle_d3d_world_shadow.on && !off && prog && vs->world == WORLD_PROG_WORLD && !rl->has_ws) {
+    if (depth_stages && (hle_d3d_world_shadow.on || hle_d3d_rt_shadows.on) && !off && prog && vs->world == WORLD_PROG_WORLD && !rl->has_ws) {
         /* --world-shadows: the camera and light, once per frame, from a world program (its v0 is the
-         * world position: c69-c72 take it to the clip position). */
+         * world position: c69-c72 take it to the clip position). --rt-shadows: the same camera takes
+         * the characters' clip positions back to the world (rt_frame). */
         memcpy(rl->ws_wvp, st.vsc[C_WVP], sizeof rl->ws_wvp);
         memcpy(rl->ws_sun, st.vsc[C_SUN_DIR], sizeof rl->ws_sun);
         rl->has_ws = 1;
@@ -3301,6 +3358,11 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
     for (uint32_t i = 0; i < n; i++) rl->idx[rl->ni + i] = (ix ? ix[tri[i]] : tri[i]) - lo;
     if ((hle_d3d_hair.on || hle_d3d_skin.on || hle_d3d_eyes.on || hle_d3d_cloth.on) && hle_d3d_char_light.on && vs && vs->character && !off && st.zenable && rec.tex_key[0] && !rec.tex_surf[0])
         hair_record(&rec, l, vs->skinned ? 2 : 3, base, stride, lo, nv, rl->idx + rl->ni, n);
+    if (hle_d3d_char_pbr.on && hle_d3d_char_light.on && prog && vs->character && !off && st.zenable && !rl->has_pbr) {   /* --char-pbr: camera and light */
+        memcpy(rl->pbr_wvp, st.vsc[C_WVP], sizeof rl->pbr_wvp);
+        memcpy(rl->pbr_sun, st.vsc[C_SUN_DIR], sizeof rl->pbr_sun);
+        rl->has_pbr = 1;
+    }
     if (hle_d3d_eyes.on && hle_d3d_char_light.on && vs && vs->character && vs->pal_base >= 0 && !off)   /* a blink: the lid over the eye */
         rec.eye_shut = 1 - eyes_lid_open((const float (*)[4])st.vsc, vs->pal_base, (int)(sizeof st.vsc / sizeof st.vsc[0]));
     if (hle_d3d_glass.hd && !off && !prog && textured && nv <= GLASS_MAX_VERTS) {
@@ -3333,6 +3395,7 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
     const BloomDraw bd = {st.rs.blend_enable, st.rs.blend_src, st.rs.blend_dst, st.rs.blend_eq, st.zenable != 0, st.rs.depth_write,
                           st.vshader & 1 ? 0 : st.vshader, prim};
     op->halo = (uint8_t)bloom_halo_draw(&bd);
+    op->over = (uint8_t)bloom_over_draw(&bd);
     op->character = vs && vs->character;
     /* Photo mode (hle_photo.h): a back-buffer draw through a perspective camera (its clip positions
      * move with the free camera; 2 = a view without translation, the sky dome), else 2D (the HUD) */
@@ -3908,12 +3971,14 @@ static int tp_relief;    /* --normal-maps companion maps indexed (relief_index) 
 /* Load queue kinds of the --normal-maps companions (texload.h kinds are the caller's numbers): the
  * normal map and the specular map, read like replacements (texpack_load_image). */
 #define TL_RELIEF (TL_MASK + 1)
-#define TL_RELIEF_KIND(kind) ((kind) - TL_RELIEF)   /* -> NORMAL_MAPS_RELIEF / NORMAL_MAPS_SPECULAR */
+#define TL_RELIEF_KIND(kind) ((kind) - TL_RELIEF)   /* -> NORMAL_MAPS_RELIEF / NORMAL_MAPS_SPECULAR / NORMAL_MAPS_HAIR */
+static int relief_kind_on(int kind);
 static void tp_start_loaders(void);
 static void tp_summary(void);
 static void tp_budget_frame(void);
-/* The texture-pack cache cap (src/vram_budget.h): 1 GiB or --texpack-budget, lowered to what the
- * driver's memory budget leaves when it reports one (VK_EXT_memory_budget). */
+/* The texture-pack cache cap (src/vram_budget.h): --texpack-budget, else 4 GiB with the 64-bit render
+ * helper and 1 GiB with the in-process renderer (vb_max_cap), lowered to what the driver's memory budget
+ * leaves when it reports one (VK_EXT_memory_budget). */
 static VramBudget tpb;
 unsigned hle_d3d_texpack_budget_mb;
 
@@ -4672,11 +4737,12 @@ static void renderer_open(uint32_t w, uint32_t h) {
                         .ssgi = hle_d3d_ssao.on && hle_d3d_ssao.mode == SSAO_MODE_GTAO ? hle_d3d_ssao.ssgi : 0, .ssgi_strength = hle_d3d_ssao.ssgi_strength,
                         .soft = hle_d3d_soft.on, .filmic = hle_d3d_filmic.on && filmic_lut ? &filmic : NULL,
                         .auto_exposure = hle_d3d_auto_exposure.on ? &auto_exposure : NULL, .dof = hle_d3d_dof.on ? &dof : NULL,
-                        .sky = hle_d3d_sky.on, .lamp = hle_d3d_lamp.on, .lamp_shadow = hle_d3d_lamp_shadow.on, .light_walls = light_walls_wanted(),
+                        .sky = hle_d3d_sky.on, .lamp = hle_d3d_lamp.on, .lamp_shadow = hle_d3d_lamp_shadow.on, .rt_shadows = hle_d3d_rt_shadows.on, .light_walls = light_walls_wanted(),
                         .world_shadow = hle_d3d_world_shadow.on ? hle_d3d_world_shadow.size : 0, .contact = hle_d3d_contact.on,
                         .shafts = hle_d3d_shafts.on && !hle_d3d_volfog.on, .shafts_cheap = hle_d3d_shafts.cheap,
                         .volfog = hle_d3d_volfog.on, .volfog_quality = hle_d3d_volfog.quality,
-                        .char_light = hle_d3d_char_light.on, .hair = hle_d3d_hair.on && hle_d3d_char_light.on ? hle_d3d_hair.strength : 0,
+                        .char_light = hle_d3d_char_light.on,
+                        .char_pbr = hle_d3d_char_pbr.on && hle_d3d_char_light.on ? fmaxf(hle_d3d_char_pbr.strength, 1e-3f) : 0, .hair = hle_d3d_hair.on && hle_d3d_char_light.on ? hle_d3d_hair.strength : 0,
                         .skin = hle_d3d_skin.on && hle_d3d_char_light.on ? hle_d3d_skin.strength : 0,
                         .eyes = hle_d3d_eyes.on && hle_d3d_char_light.on ? hle_d3d_eyes.strength : 0,
                         .cloth = hle_d3d_cloth.on && hle_d3d_char_light.on ? hle_d3d_cloth.strength : 0,
@@ -4893,6 +4959,24 @@ static void renderer_open(uint32_t w, uint32_t h) {
                                               hle_d3d_lamp.on ? "" : "; the world is not lit: --lamp-lights is off");
         else printf("[renderer] character lighting unavailable on this device; characters are drawn without it\n");
     }
+    if (hle_d3d_char_pbr.on) {
+        if (!hle_d3d_char_light.on) printf("[char-pbr] needs --char-lighting: off\n");
+        else if (renderer_char_lights_on())
+            printf("[renderer] character PBR on (strength %.2f): GGX and energy-conserving diffuse under key, fill and rim lights from the level's "
+                   "shadow light, the baked light as ambient, the meshes' own normals\n", hle_d3d_char_pbr.strength);
+        else printf("[renderer] character PBR unavailable on this device (no character lighting); characters are drawn without it\n");
+    }
+    if (hle_d3d_char_hair.on) {
+        if (!hle_d3d_char_light.on) printf("[char-hair] needs --char-lighting: off\n");
+        else if (renderer_char_lights_on() && hle_d3d_char_hair.shells <= 0)
+            printf("[renderer] character hair on: strand shading only (no shells): the painted hair's flow, Marschner R / TRT lobes and "
+                   "Kajiya-Kay diffuse\n");
+        else if (renderer_char_lights_on())
+            printf("[renderer] character hair on: %d shells (fewer with the distance, none from %.0f units), %.3f world units long, strands along the "
+                   "flow from the crown, Marschner R / TRT lobes and Kajiya-Kay diffuse%s\n", hle_d3d_char_hair.shells, CHAR_HAIR_LOD_FAR,
+                   hle_d3d_char_hair.length, hle_d3d_gpu_skin.on ? "" : "; no shells without GPU skinning (--no-gpu-skinning)");
+        else printf("[renderer] character hair unavailable on this device (no character lighting)\n");
+    }
     if (hle_d3d_hair.on) {
         if (!hle_d3d_char_light.on) printf("[hair] needs --char-lighting: off\n");
         else if (renderer_char_lights_on())
@@ -4959,8 +5043,6 @@ static void clear_parity_check(const FrameList *l, const uint32_t *px, uint32_t 
     free(out);
 }
 
-#define TEXPACK_BUDGET (1024ull << 20)   /* renderer texture cache budget with a pack */
-
 static void texpack_init(void) {
     tp.init = 1;
     if (hle_d3d_dump_textures) {
@@ -4971,6 +5053,9 @@ static void texpack_init(void) {
     if (hle_d3d_mesh_pack) {
         int n = meshpack_open(hle_d3d_mesh_pack);
         if (n < 0) printf("[meshpack] cannot read the mesh pack %s\n", hle_d3d_mesh_pack);
+        else if (hle_d3d_mesh_lod.on)
+            printf("[meshpack] %d replacement character meshes in %s, for characters within %.3g m (--mesh-pack-lod)\n", n, hle_d3d_mesh_pack,
+                   hle_d3d_mesh_lod.dist);
         else printf("[meshpack] %d replacement character meshes in %s\n", n, hle_d3d_mesh_pack);
         dlog_crumb("mesh pack load: %d meshes", n);
     }
@@ -5005,8 +5090,11 @@ static void texpack_init(void) {
         /* PNG replacements are uncompressed and typically 4x larger: a larger budget keeps the
          * renderer from dropping (and the pack from reloading) them every few frames. */
         if (tp.pack) {
-            vb_init(&tpb, hle_d3d_texpack_budget_mb ? (uint64_t)hle_d3d_texpack_budget_mb << 20 : TEXPACK_BUDGET);
+            const int r64 = render_rec_helper_on();
+            vb_init(&tpb, vb_max_cap(hle_d3d_texpack_budget_mb, r64));
             renderer_set_texture_budget(tpb.cap);
+            printf("[texpack] cache maximum %llu MiB (%s)\n", (unsigned long long)(tpb.max_cap >> 20),
+                   hle_d3d_texpack_budget_mb ? "--texpack-budget" : r64 ? "64-bit render helper" : "in-process renderer");
         }
     }
     relief_index();
@@ -5388,7 +5476,7 @@ static void tp_frame(uint32_t draws) {
         if (texpack_has(hash) && tl_find(&tpq, hash, TL_BASE) < 0 && (!lp_on || lp_wanted(hash)) && tp_request(hash, TL_BASE, TL_PREFETCH, frame) >= 0) tps.prefetched++;
         if (tp_masks && neon_glow_has(hash)) tp_request(hash, TL_MASK, TL_PREFETCH, frame);
         for (int k = 0; tp_relief && k < NORMAL_MAPS_KINDS; k++)
-            if (normal_maps_has(hash, k)) tp_request(hash, TL_RELIEF + k, TL_PREFETCH, frame);
+            if (normal_maps_has(hash, k) && relief_kind_on(k)) tp_request(hash, TL_RELIEF + k, TL_PREFETCH, frame);
     }
     tp_inbox_n = 0;
     if (lp_on) {
@@ -5415,7 +5503,7 @@ static int tp_fetch(uint64_t hash, int kind, TlImage *img) {
     int i = tp_request(hash, kind, TL_DEMAND, frame), r = i >= 0 ? tl_take(&tpq, i, frame, img) : 0;
     if (kind == TL_BASE && i >= 0 && r == 0 && tp_masks && neon_glow_has(hash)) tp_request(hash, TL_MASK, TL_DEMAND, frame);
     for (int k = 0; kind == TL_BASE && i >= 0 && r == 0 && tp_relief && k < NORMAL_MAPS_KINDS; k++)
-        if (normal_maps_has(hash, k)) tp_request(hash, TL_RELIEF + k, TL_DEMAND, frame);
+        if (normal_maps_has(hash, k) && relief_kind_on(k)) tp_request(hash, TL_RELIEF + k, TL_DEMAND, frame);
     pthread_mutex_unlock(&tp_mx);
     return r;
 }
@@ -6115,7 +6203,38 @@ static void neon_summary(void) {
  * per-frame budget and cached under RELIEF_KEY(hash, kind); until then, and while the texture is
  * still drawn from the guest's own image (its replacement not uploaded yet), the draw is drawn as
  * without maps. Off (the default), or with no map indexed, relief_bind returns at its first test. */
-#define RELIEF_KEY(hash, kind) ((hash) ^ ((kind) ? 0x7370656375006d61ull : 0x72656c6965666e6dull))
+#define RELIEF_KEY(hash, kind) \
+    ((hash) ^ ((kind) == NORMAL_MAPS_HAIR ? 0x686169726d617073ull : (kind) ? 0x7370656375006d61ull : 0x72656c6965666e6dull))
+/* --char-hair: a kind of companion map in use (the `_h` hair maps only with --char-hair). */
+static int relief_kind_on(int kind) { return kind != NORMAL_MAPS_HAIR || hle_d3d_char_hair.on; }
+/* --char-hair: the `_h` maps' hair length (B) on the host, max-pooled to at most HAIR_H_MAX texels a
+ * side, as hair-mask words (R = the length: char_hair_tri_has_hair), for the shells' triangles. */
+#define HAIR_H_MAX 128
+#define HAIR_H_MAPS 512
+static struct {
+    uint64_t hash;
+    uint32_t w, h;
+    uint32_t *px;
+} hair_h[HAIR_H_MAPS];
+static uint32_t hair_h_n;
+static void hair_h_keep(uint64_t hash, uint32_t w, uint32_t h, const uint32_t *px) {
+    if (hair_h_n >= HAIR_H_MAPS || !w || !h) return;
+    const uint32_t fx = (w + HAIR_H_MAX - 1) / HAIR_H_MAX, fy = (h + HAIR_H_MAX - 1) / HAIR_H_MAX, mw = (w + fx - 1) / fx, mh = (h + fy - 1) / fy;
+    uint32_t *m = calloc((size_t)mw * mh, 4);
+    if (!m) return;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            const uint32_t b = px[(size_t)y * w + x] & 255, i = (y / fy) * mw + x / fx;
+            if ((b << 16) > m[i]) m[i] = b << 16;
+        }
+    hair_h[hair_h_n].hash = hash, hair_h[hair_h_n].w = mw, hair_h[hair_h_n].h = mh, hair_h[hair_h_n].px = m;
+    hair_h_n++;
+}
+static int hair_h_find(uint64_t hash) {
+    for (uint32_t i = 0; i < hair_h_n; i++)
+        if (hair_h[i].hash == hash) return (int)i;
+    return -1;
+}
 static struct {
     int active;                  /* --normal-maps with maps indexed */
     int bound;                   /* renderer_set_relief holds maps */
@@ -6179,12 +6298,22 @@ static uint32_t relief_map(uint64_t hash, int kind) {
     }
     if (!img.data) {
         if (rm.failed++ < 5)
-            printf("[normal-maps] %s map %016llx not used: %s\n", kind ? "specular" : "normal", (unsigned long long)hash, img.why ? img.why : "unreadable");
+            printf("[normal-maps] %s map %016llx not used: %s\n", kind == NORMAL_MAPS_HAIR ? "hair" : kind ? "specular" : "normal", (unsigned long long)hash,
+                   img.why ? img.why : "unreadable");
         normal_maps_forget(hash, kind);   /* its other file (a .png under a failed .dds), if any, on a later draw */
         return 0;
     }
     static const uint32_t fmt[] = {[TEXPACK_BGRA8] = RENDERER_TEX_BGRA8, [TEXPACK_BC1] = RENDERER_TEX_BC1,
                                    [TEXPACK_BC3] = RENDERER_TEX_BC3, [TEXPACK_BC7] = RENDERER_TEX_BC7};
+    if (kind == NORMAL_MAPS_HAIR && hair_h_find(hash) < 0) {   /* --char-hair: its hair's length on the host (a .png's BGRA8 only) */
+        const int shells = hle_d3d_char_hair.shells > 0;   /* --char-hair-shells 0: no host copy (the shading reads the GPU's) */
+        if (shells && img.format == TEXPACK_BGRA8) hair_h_keep(hash, img.w, img.h, img.data);
+        static int logged;
+        if (logged++ < 4)
+            printf("[char-hair] hair map %016llx: %ux%u, %s\n", (unsigned long long)hash, img.w, img.h,
+                   !shells ? "its flow shades the painted hair (no shells)"
+                   : img.format == TEXPACK_BGRA8 ? "its hair picks the shells' triangles" : "not BGRA8: the computed mask picks the shells' triangles");
+    }
     /* --parallax: whether the normal map holds a height (its alpha), remembered per hash */
     if (kind == NORMAL_MAPS_RELIEF && hle_d3d_normal_maps.parallax) {
         const int ht = normal_maps_image_height(img.format, img.w, img.h, img.levels, img.data);
@@ -6208,7 +6337,8 @@ static uint32_t relief_map(uint64_t hash, int kind) {
     rm.load_ms += img.ms;
     rm.upload_ms += up;
     if (rm.loaded++ < 8)
-        printf("[normal-maps] %s map %016llx (%ux%u) applied: %.1f ms read (%s), %.1f ms upload\n", kind ? "specular" : "normal",
+        printf("[normal-maps] %s map %016llx (%ux%u) applied: %.1f ms read (%s), %.1f ms upload\n",
+               kind == NORMAL_MAPS_HAIR ? "hair" : kind ? "specular" : "normal",
                (unsigned long long)hash, img.w, img.h, img.ms, tp_loaders ? "loader" : "this thread", up);
     return h;
 }
@@ -6220,11 +6350,23 @@ static uint32_t hair_upload(void *ctx, uint32_t version, uint32_t mw, uint32_t m
     const uint32_t h = renderer_texture_find(k);
     return h ? h : renderer_texture_create(k, RENDERER_TEX_BGRA8, mw, mh, 1, mask);
 }
+/* --char-hair: the draw's skin has a `_h` hair map (normal_maps.h) and it is bound instead of the
+ * mask (the shell words' flag 4; ch_hmap_hash: its texture's hash). */
+static int ch_hmap;
+static uint64_t ch_hmap_hash;
 static void hair_bind(const FrameOp *op, int lit) {
     uint32_t h = 0;
+    ch_hmap = 0;
     if (lit && op->tex_key[0] && !op->tex_surf[0]) {
-        uint64_t k = op->tex_key[0];
-        h = hair_cache_with(k, hair_upload, &k);
+        uint64_t k = op->tex_key[0], ph;
+        if (hle_d3d_char_hair.on && hle_d3d_char_light.on && rm.active && texpack_key_hash(k, &ph) && normal_maps_has(ph, NORMAL_MAPS_HAIR) &&
+            (h = relief_map(ph, NORMAL_MAPS_HAIR)) != 0) {
+            ch_hmap = 1;
+            ch_hmap_hash = ph;
+            static int logged;
+            if (!logged++) printf("[char-hair] hair maps (_h) from the texture packs in use (first %016llx)\n", (unsigned long long)ph);
+        } else
+            h = hair_cache_with(k, hair_upload, &k);
     }
     renderer_set_hair(h);
     static int logged;
@@ -6279,7 +6421,9 @@ static void relief_bind(const FrameOp *op, int off, int lit, int world) {
         for (int s = 0; s < RENDERER_STAGES && !map[0] && !map[1]; s++) {
             uint64_t hash;
             if (!op->tex_key[s] || op->tex_surf[s] || !texpack_key_hash(op->tex_key[s], &hash)) continue;
-            const int has_n = normal_maps_has(hash, NORMAL_MAPS_RELIEF), has_s = normal_maps_has(hash, NORMAL_MAPS_SPECULAR);
+            const int has_n = normal_maps_has(hash, NORMAL_MAPS_RELIEF);
+            /* a "pbr" contract specular map (normal_maps.h) is read by --char-pbr only */
+            const int has_s = normal_maps_has(hash, NORMAL_MAPS_SPECULAR) && (hle_d3d_char_pbr.on || !normal_maps_spec_pbr(hash));
             if (!has_n && !has_s) continue;
             /* The maps are drawn for the pack's replacement: not over the guest texture meanwhile. */
             if (tp.pack && texpack_has(hash) && !tp_resident(op->tex_key[s], hash)) continue;
@@ -6297,6 +6441,7 @@ static void relief_bind(const FrameOp *op, int off, int lit, int world) {
     const int height = c->parallax && world && map[0] && normal_maps_height(mhash) == 1;
     renderer_set_relief_height(height);
     renderer_set_relief_glossy(map[1] && normal_maps_glossy(mhash) == 1);   /* --reflections sssr's glass */
+    if (hle_d3d_char_pbr.on) renderer_set_relief_pbr(map[1] && normal_maps_spec_pbr(mhash));   /* --char-pbr: the map's contract */
     renderer_set_relief(map[0], map[1], stage, c->normal_strength, c->specular_strength * (c->dry ? c->dry_strength : 1.0f), c->baked);
     rm.bound = 1;
     rm.draws++;
@@ -6765,6 +6910,74 @@ static uint32_t frame_neon(const FrameList *l, LampLight *out) {
                           -(v[12] * v[8] + v[13] * v[9] + v[14] * v[10])};
     LampCam cam = {v, l->cam_proj[0], l->cam_proj[5]};
     return lamp_track_update(&track, spr, n, eye, out, NEON_REFL_CAP, lamp_in_view, &cam);
+}
+/* --char-pbr: the frame's key, fill and rim lights (char_pbr_lights) into p, from the level's shadow
+ * light and the camera of the frame's first character draw; without the lamps' list (lamps 0) the
+ * camera scale and world up come from that camera too. */
+static void frame_char_pbr(const FrameList *l, RLampLights *p, int lamps) {
+    float rows[3][3], sc[2];
+    const float (*wvp)[4] = (const float (*)[4])l->pbr_wvp;
+    CharPbrLights cl;
+    if (char_pbr_view_rows(wvp, rows) || ssao_proj_scale(wvp[0], wvp[1], wvp[3], sc) ||
+        char_pbr_lights(l->pbr_sun, (const float (*)[3])rows, hle_d3d_char_pbr.strength, &cl))
+        return;
+    if (!lamps) {
+        p->px = sc[0];
+        p->py = sc[1];
+        memcpy(p->up_view, cl.up, sizeof cl.up);
+    }
+    p->pbr_on = 1;
+    memcpy(p->pbr_key, cl.key, sizeof cl.key);
+    memcpy(p->pbr_fill, cl.fill, sizeof cl.fill);
+    memcpy(p->pbr_rim, cl.rim, sizeof cl.rim);
+    p->pbr_key[3] = cl.wkey;
+    p->pbr_fill[3] = cl.wfill;
+    p->pbr_rim[3] = cl.wrim;
+    p->pbr_amb = cl.amb;
+    p->pbr_norm = cl.norm;
+    memcpy(p->pbr_up, cl.up, sizeof cl.up);
+    static float last_sun[3];
+    static int logged;
+    if (!logged++ || (hle_d3d_stats && memcmp(last_sun, l->pbr_sun, sizeof last_sun)))
+        printf("[char-pbr] level light (%.3f %.3f %.3f): key (%.2f %.2f %.2f), fill (%.2f %.2f %.2f), rim (%.2f %.2f %.2f) in view space, "
+               "normalisation %.3f%s\n", l->pbr_sun[0], l->pbr_sun[1], l->pbr_sun[2], cl.key[0], cl.key[1], cl.key[2], cl.fill[0], cl.fill[1],
+               cl.fill[2], cl.rim[0], cl.rim[1], cl.rim[2], cl.norm, lamps ? "" : " (no lamp)");
+    memcpy(last_sun, l->pbr_sun, sizeof last_sun);
+}
+/* --char-pbr: a character draw's own vertex normals, skinned as its program places its vertices
+ * (char_pbr_skin_normals: the SkinRec's streams and constants, consts when given: the ones drawn,
+ * --anim-interp's included), in a scratch buffer of op->nv x 3 floats. NULL when --char-pbr is off,
+ * the draw has no skin record, no normal, bone index or weight input, its streams are short or its
+ * camera is unusable (the caller keeps the rebuilt normals). */
+static const float *char_pbr_normals(const FrameList *l, const FrameOp *op, const float (*consts)[4]) {
+    if (!hle_d3d_char_pbr.on || !op->skin || op->skin > l->nskin || !op->nv) return NULL;
+    const SkinRec *r = &l->skin[op->skin - 1];
+    const VShader *vs = &vshaders[r->vsh];
+    const GeomElement *e[3] = {geom_find(&r->layout, 1), geom_find(&r->layout, 4), geom_find(&r->layout, 5)};
+    if (!e[0] || !e[1] || !e[2] || vs->pal_base < 0) return NULL;
+    if ((uint64_t)r->data + r->data_bytes > l->skin_nbytes || (uint64_t)r->consts + VSH_NCONST * 16 > l->skin_nbytes) return NULL;
+    const uint8_t *d = l->skin_bytes + r->data;
+    const uint8_t *at[3];
+    for (int k = 0; k < 3; k++) {
+        const int sz = geom_type_size(e[k]->type);
+        const uint32_t sn = e[k]->stream;
+        if (sz <= 0 || sn > 3 || (uint64_t)r->sbase[sn] + (uint64_t)(op->nv - 1) * r->stride[sn] + e[k]->offset + (uint32_t)sz > r->data_bytes)
+            return NULL;
+        at[k] = d + r->sbase[sn] + e[k]->offset;
+    }
+    if (!consts) consts = (const float (*)[4])(l->skin_bytes + r->consts);
+    static float *buf;
+    static uint32_t cap;
+    if (op->nv > cap) {
+        float *n = realloc(buf, (size_t)op->nv * 3 * sizeof *n);
+        if (!n) return NULL;
+        buf = n;
+        cap = op->nv;
+    }
+    if (char_pbr_skin_normals(consts, vs->pal_base, (const float (*)[4])(consts + C_WVP), e[0]->type, at[0], r->stride[e[0]->stream], e[1]->type, at[1],
+                              r->stride[e[1]->stream], e[2]->type, at[2], r->stride[e[2]->stream], op->nv, buf))
+        return NULL;
+    return buf;
 }
 /* --lamp-lights: the operation after which the lamp lights are added (the end of the opaque world,
  * frame_world_end; drawn before the occlusion there), or l->nops when the frame has none or no
@@ -7329,6 +7542,282 @@ static void anim_stats_draw(const SkinRec *r, const VShader *vs, const float (*c
         anim_st.still_new += n == 1;
     }
 }
+/* --char-hair (char_hair.h): the shell words of the next lit hair draws (renderer_set_hair_shell),
+ * sent only when they change. */
+static float ch_state[4];
+static int ch_state_set;
+static void char_hair_state(float t, float strands, float flags, float lod) {
+    if (flags != 0 && ch_hmap) flags += 4;   /* the bound hair map is a `_h` */
+    const float v[4] = {t, strands, flags, lod};
+    if (ch_state_set && !memcmp(v, ch_state, sizeof v)) return;
+    memcpy(ch_state, v, sizeof v);
+    ch_state_set = 1;
+    renderer_set_hair_shell(t, strands, flags, lod);
+}
+/* --char-hair in use for this frame's draws (it needs --hair's masks and --char-lighting). */
+static int char_hair_live(void) { return hle_d3d_char_hair.on && hle_d3d_hair.on && hle_d3d_char_light.on; }
+/* The strand shading's flags of a draw's own surface (shaders/hair.glsl): 1, plus 8 under
+ * --char-hair-shells 0 (the painted hair kept: its brightness and strands, crisp highlights along them). */
+static float char_hair_base_flags(void) { return hle_d3d_char_hair.shells > 0 ? 1.0f : 9.0f; }
+/* The shells' strand density: CHAR_HAIR_STRANDS x 128 strands across one unit of the skin's texture
+ * coordinates (shaders/hair.glsl). */
+#define CHAR_HAIR_STRANDS 4.0f
+/* A draw's hair: its triangles with hair texels (char_hair_tri_has_hair over its skin's hair mask) as
+ * a small mesh (char_hair_compact), per skin, mask version and mesh. */
+typedef struct {
+    uint64_t key, sig;
+    uint32_t version, hv, ni, used;
+    uint32_t *verts, *idx;
+    /* the shells' streams (hair_shells_draw), built once: n layers of `bytes` each (layer k + 1 of n at
+     * t = (k + 1) / n), for this length */
+    uint8_t *layers;
+    uint32_t bytes, n, sbase[4];
+    float length;
+} HairShellMesh;
+#define HAIR_SHELL_MESHES 256
+static HairShellMesh hsm[HAIR_SHELL_MESHES];
+static uint32_t hsm_clock;
+/* The frame's shell layers per op (hair_shells_plan; index: the op), nearest characters first. */
+static int *hsm_allow;
+static uint32_t hsm_nallow;
+static struct {
+    uint64_t meshes, built, draws, layers, verts, frames;
+    double host_ms;
+} hss;
+typedef struct {
+    HairShellMesh *e;
+    const uint8_t *uv;      /* the skin's coordinates of vertex 0 */
+    uint32_t uv_type, uv_stride, nv, ni;
+    const uint32_t *idx;
+} HairShellBuild;
+static uint32_t hair_shell_build(void *ctx, uint32_t version, uint32_t mw, uint32_t mh, const uint32_t *mask) {
+    HairShellBuild *b = ctx;
+    HairShellMesh *e = b->e;
+    if (e->version == version && e->verts) return 1;
+    const uint32_t nt = b->ni / 3;
+    uint8_t *tri = calloc(nt ? nt : 1, 1);
+    uint32_t *map = malloc((size_t)b->nv * 4), *verts = malloc((size_t)b->nv * 4), *idx = malloc((size_t)b->ni * 4 + 4);
+    if (!tri || !map || !verts || !idx) {
+        free(tri), free(map), free(verts), free(idx);
+        return 0;
+    }
+    for (uint32_t t = 0; t < nt; t++) {
+        float uv[3][2];
+        int ok = 1;
+        for (int j = 0; j < 3 && ok; j++) {
+            const uint32_t v = b->idx[3 * t + (uint32_t)j];
+            float q[4];
+            if (v >= b->nv) {
+                ok = 0;
+                break;
+            }
+            geom_fetch(b->uv_type, b->uv + (size_t)v * b->uv_stride, q);
+            uv[j][0] = q[0], uv[j][1] = q[1];
+        }
+        tri[t] = ok && char_hair_tri_has_hair(mask, mw, mh, (const float (*)[2])uv, CHAR_HAIR_TRI_THRESH);
+    }
+    uint32_t no = 0;
+    const uint32_t hv = char_hair_compact(b->idx, b->ni, tri, b->nv, map, verts, idx, &no);
+    free(tri), free(map);
+    free(e->verts), free(e->idx), free(e->layers);
+    e->verts = verts, e->idx = idx, e->hv = hv, e->ni = no, e->version = version;
+    e->layers = NULL, e->n = 0;
+    hss.built++;
+    static uint32_t from_map;
+    if (version == 0xFFFF0000u ? from_map++ < 8 : hss.built <= 16)
+        printf("[char-hair] skin %016llx: %u of %u triangles grow hair (%u vertices) in a mesh of %u vertices (%s %ux%u)\n", (unsigned long long)e->key, no / 3,
+               nt, hv, b->nv, version == 0xFFFF0000u ? "hair map" : "computed mask", mw, mh);
+    return 1;
+}
+/* The hair mesh of a lit GPU-skinned character draw (NULL: none, or no hair in it). */
+static HairShellMesh *hair_shell_mesh(const FrameList *l, const FrameOp *op, const SkinRec *r, const VShader *vs) {
+    if (!op->tex_key[0] || op->tex_surf[0] || op->ni < 3 || op->nv < 3) return NULL;
+    const GeomElement *ep = geom_find(&r->layout, 0), *et = geom_find(&r->layout, vs->skinned ? 2 : 3);
+    if (!ep || !et || ep->stream > 3 || et->stream > 3) return NULL;
+    const int tsz = geom_type_size(et->type), psz = geom_type_size(ep->type);
+    if (tsz <= 0 || psz <= 0) return NULL;
+    if ((uint64_t)r->sbase[et->stream] + (uint64_t)(op->nv - 1) * r->stride[et->stream] + et->offset + (uint32_t)tsz > r->data_bytes) return NULL;
+    if ((uint64_t)r->sbase[ep->stream] + (uint64_t)4 * r->stride[ep->stream] + 256 > r->data_bytes) return NULL;
+    const uint32_t *idx = l->idx + op->first_index;
+    /* the mesh: its size, first indices and first position bytes (as hair_record's) */
+    uint64_t sig = 0xcbf29ce484222325ull ^ ((uint64_t)op->nv << 32 | op->ni);
+    const uint8_t *d = l->skin_bytes + r->data, *p0 = d + r->sbase[ep->stream];
+    for (uint32_t i = 0; i < op->ni && i < 48; i++) sig = (sig ^ idx[i]) * 0x100000001b3ull;
+    for (uint32_t i = 0; i < 4 * r->stride[ep->stream] && i < 256; i++) sig = (sig ^ p0[i]) * 0x100000001b3ull;
+    const uint64_t key = op->tex_key[0];
+    HairShellMesh *e = NULL, *lru = &hsm[0];
+    for (int i = 0; i < HAIR_SHELL_MESHES && !e; i++) {
+        if (hsm[i].key == key && hsm[i].sig == sig) e = &hsm[i];
+        else if (hsm[i].used < lru->used) lru = &hsm[i];
+    }
+    if (!e) {
+        e = lru;
+        free(e->verts), free(e->idx), free(e->layers);
+        memset(e, 0, sizeof *e);
+        e->key = key, e->sig = sig;
+        hss.meshes++;
+    }
+    e->used = ++hsm_clock;
+    HairShellBuild b = {e, d + r->sbase[et->stream] + et->offset, et->type, r->stride[et->stream], op->nv, op->ni, idx};
+    const int hh = ch_hmap ? hair_h_find(ch_hmap_hash) : -1;   /* a `_h` map: its hair's length picks the triangles */
+    if (hh >= 0 ? !hair_shell_build(&b, 0xFFFF0000u, hair_h[hh].w, hair_h[hh].h, hair_h[hh].px) : !hair_cache_with(key, hair_shell_build, &b)) return NULL;
+    if (!e->verts || e->ni < 3) return NULL;
+    return e;
+}
+/* The view distance of a character draw: clip w of its first hair vertex placed by its bone palette
+ * (as char_pbr_skin_normals places normals); 0 when unknown. */
+static float hair_shell_dist(const SkinRec *r, const VShader *vs, const float (*consts)[4], const uint8_t *d, uint32_t v) {
+    const GeomElement *ep = geom_find(&r->layout, 0), *ei = geom_find(&r->layout, 4), *ew = geom_find(&r->layout, 5);
+    if (!ep || !ei || !ew || vs->pal_base < 0 || ep->stream > 3 || ei->stream > 3 || ew->stream > 3) return 0;
+    float p[4], bi[4], bw[4], m[3] = {0, 0, 0};
+    geom_fetch(ep->type, d + r->sbase[ep->stream] + (size_t)v * r->stride[ep->stream] + ep->offset, p);
+    geom_fetch(ei->type, d + r->sbase[ei->stream] + (size_t)v * r->stride[ei->stream] + ei->offset, bi);
+    geom_fetch(ew->type, d + r->sbase[ew->stream] + (size_t)v * r->stride[ew->stream] + ew->offset, bw);
+    float sw = 0;
+    for (int k = 0; k < 3; k++) {
+        if (bw[k] == 0) continue;
+        const int row = (int)lrintf(bi[k]) + vs->pal_base;
+        if (row < 0 || row + 2 >= VSH_NCONST) continue;
+        for (int i = 0; i < 3; i++) m[i] += bw[k] * (consts[row + i][0] * p[0] + consts[row + i][1] * p[1] + consts[row + i][2] * p[2] + consts[row + i][3]);
+        sw += bw[k];
+    }
+    if (!(sw > 0.5f)) return 0;
+    const float *w = consts[C_WVP + 3];
+    return w[0] * m[0] + w[1] * m[1] + w[2] * m[2] + w[3];
+}
+/* --char-hair: the shells of a lit GPU-skinned character draw (skin_draw, after its own draw): its
+ * hair mesh drawn layers times, each layer's vertices offset in the bind pose (char_hair_shell_pos)
+ * in a copy of the draw's streams and skinned by the same program and constants, with its own normals
+ * (own: the draw's, gathered). Returns the layers drawn. */
+/* The shells' streams of a hair mesh: each stream the declaration reads, its vertices in the hair's
+ * order, n times, layer k's positions offset to t = k / n (char_hair_shell_pos). 0 when the draw's
+ * streams do not allow it (positions not FLOAT3 / FLOAT4, no normal, short streams). */
+static int hair_shells_build(HairShellMesh *e, const SkinRec *r, const uint8_t *d, int n, float len) {
+    const GeomElement *ep = geom_find(&r->layout, 0), *en = geom_find(&r->layout, 1);
+    if (!ep || !en || (ep->type != GEOM_FLOAT3 && ep->type != GEOM_FLOAT4) || en->stream > 3 || ep->stream > 3 || n <= 0) return 0;
+    uint32_t used = 0, sbase[4] = {0}, bytes = 0, vmax = 0;
+    for (int k = 0; k < r->layout.n; k++)
+        if (r->layout.e[k].stream < 4) used |= 1u << r->layout.e[k].stream;
+    for (uint32_t i = 0; i < e->hv; i++) vmax = e->verts[i] > vmax ? e->verts[i] : vmax;
+    for (int s = 0; s < 4; s++) {
+        if (!(used >> s & 1)) continue;
+        const uint32_t per = r->stride[s] ? r->stride[s] * e->hv : r->layout.size[s];
+        const uint64_t need = r->stride[s] ? (uint64_t)r->sbase[s] + (uint64_t)(vmax + 1) * r->stride[s] : (uint64_t)r->sbase[s] + r->layout.size[s];
+        if (need > r->data_bytes) return 0;
+        sbase[s] = bytes;
+        bytes += (per + 15) & ~15u;
+    }
+    if ((uint64_t)r->sbase[en->stream] + (uint64_t)vmax * r->stride[en->stream] + en->offset + 16 > r->data_bytes) return 0;
+    uint8_t *buf = malloc((size_t)bytes * (size_t)n);
+    if (!buf) return 0;
+    for (int s = 0; s < 4; s++) {   /* layer 1's copy */
+        if (!(used >> s & 1)) continue;
+        if (!r->stride[s]) {
+            memcpy(buf + sbase[s], d + r->sbase[s], r->layout.size[s]);
+            continue;
+        }
+        for (uint32_t i = 0; i < e->hv; i++)
+            memcpy(buf + sbase[s] + (size_t)i * r->stride[s], d + r->sbase[s] + (size_t)e->verts[i] * r->stride[s], r->stride[s]);
+    }
+    for (int k = 1; k < n; k++) memcpy(buf + (size_t)k * bytes, buf, bytes);
+    for (int k = 0; k < n; k++) {
+        const float t = char_hair_layer_t(k + 1, n);
+        uint8_t *lb = buf + (size_t)k * bytes;
+        for (uint32_t i = 0; i < e->hv; i++) {
+            float p[4], nr[4], o[3];
+            uint8_t *pp = lb + sbase[ep->stream] + (size_t)i * r->stride[ep->stream] + ep->offset;
+            geom_fetch(ep->type, pp, p);
+            geom_fetch(en->type, d + r->sbase[en->stream] + (size_t)e->verts[i] * r->stride[en->stream] + en->offset, nr);
+            char_hair_shell_pos(p, nr, t, len, o);
+            memcpy(pp, o, sizeof o);
+        }
+    }
+    free(e->layers);
+    e->layers = buf, e->bytes = bytes, e->n = (uint32_t)n, e->length = len;
+    memcpy(e->sbase, sbase, sizeof sbase);
+    return 1;
+}
+/* --char-hair: the shells of a lit GPU-skinned character draw (skin_draw, after its own draw): its
+ * hair mesh drawn `layers` times (an even subset of the full stack's, char_hair_lod_layer), each layer
+ * a copy of the draw's streams offset in the bind pose and skinned by the same program and constants,
+ * with the draw's own normals (own, gathered). Returns the layers drawn. */
+static uint32_t hair_shells_draw(const FrameList *l, const FrameOp *op, uint32_t fl, const GskJob *j0, const SkinRec *r, const VShader *vs,
+                                 const float (*consts)[4], const float *own, HairShellMesh *e, int layers) {
+    const int n = hle_d3d_char_hair.shells;
+    if (layers <= 0 || n <= 0) return 0;
+    if (!e->layers || e->n != (uint32_t)n || e->length != hle_d3d_char_hair.length)
+        if (!hair_shells_build(e, r, l->skin_bytes + r->data, n, hle_d3d_char_hair.length)) return 0;
+    static float *nrm;
+    static size_t ncap;
+    if ((size_t)e->hv * 3 > ncap) {
+        float *nn = realloc(nrm, (size_t)e->hv * 3 * sizeof *nn);
+        if (!nn) return 0;
+        nrm = nn, ncap = (size_t)e->hv * 3;
+    }
+    for (uint32_t i = 0; i < e->hv; i++) memcpy(nrm + 3 * (size_t)i, own + 3 * (size_t)e->verts[i], 12);
+    GskJob j = *j0;
+    j.nv = e->hv;
+    memcpy(j.sbase, e->sbase, sizeof j.sbase);
+    const float lod = (float)layers / (float)n;
+    for (int i = 1; i <= layers; i++) {
+        const int k = char_hair_lod_layer(i, layers, n);
+        char_hair_state(char_hair_layer_t(k, n), CHAR_HAIR_STRANDS, 1, lod);
+        /* the outer layer alone carries the motion (--taa's previous pose, the velocity of the whole
+         * hair's area) and the character mask: the inner ones lie inside its triangles */
+        const int outer = i == layers;
+        if (outer && taa_options.on && r->own_motion) renderer_set_draw_identity(r->id ^ 0x9E3779B97F4A7C15ull);
+        renderer_draw_skinned_lit(&op->vp, outer ? fl : fl & ~(uint32_t)(RENDERER_CHARACTER | RENDERER_RT_CASTER), &j, (const uint32_t (*)[4])vs->words, consts,
+                                  e->layers + (size_t)(k - 1) * e->bytes, e->bytes, e->idx, e->ni, nrm);
+    }
+    hss.draws++;
+    hss.layers += (uint64_t)layers;
+    hss.verts += (uint64_t)layers * e->hv;
+    return (uint32_t)layers;
+}
+/* --char-hair: the frame's shell layers per character draw (hsm_allow), before drawing: each lit
+ * GPU-skinned character draw whose skin has hair (a computed mask or a `_h` map) wants
+ * char_hair_lod's layers at its view distance (its first vertex); the frame's budget goes to the
+ * nearest first (char_hair_allot). */
+static uint32_t hair_has_mask(void *ctx, uint32_t version, uint32_t mw, uint32_t mh, const uint32_t *mask) { return 1; }
+static void hair_shells_plan(const FrameList *l) {
+    hsm_nallow = 0;
+    if (!char_hair_live() || !l->nops || hle_d3d_char_hair.shells <= 0) return;   /* --char-hair-shells 0: shading only */
+    static float *dist;
+    static int *want, *out;
+    static uint32_t *which, cap;
+    if (l->nops > cap) {
+        float *d = realloc(dist, (size_t)l->nops * sizeof *d);
+        int *w = realloc(want, (size_t)l->nops * sizeof *w), *o = realloc(out, (size_t)l->nops * sizeof *o), *al = realloc(hsm_allow, (size_t)l->nops * sizeof *al);
+        uint32_t *wh = realloc(which, (size_t)l->nops * sizeof *wh);
+        if (d) dist = d;
+        if (w) want = w;
+        if (o) out = o;
+        if (al) hsm_allow = al;
+        if (wh) which = wh;
+        if (!d || !w || !o || !al || !wh) return;
+        cap = l->nops;
+    }
+    int n = 0;
+    for (uint32_t i = 0; i < l->nops; i++) {
+        hsm_allow[i] = 0;
+        const FrameOp *op = &l->ops[i];
+        if (op->kind != OP_DRAW || !op->skin || op->skin > l->nskin || !op->character || !op->tex_key[0] || op->tex_surf[0] || op->target_c || op->target_z)
+            continue;
+        const SkinRec *r = &l->skin[op->skin - 1];
+        const VShader *vs = &vshaders[r->vsh];
+        if ((uint64_t)r->consts + VSH_NCONST * 16 > l->skin_nbytes || (uint64_t)r->data + r->data_bytes > l->skin_nbytes) continue;
+        uint64_t k = op->tex_key[0], ph;
+        const int maps = rm.active && texpack_key_hash(k, &ph) && normal_maps_has(ph, NORMAL_MAPS_HAIR);
+        if (!maps && !hair_cache_with(k, hair_has_mask, NULL)) continue;
+        const float dd = hair_shell_dist(r, vs, (const float (*)[4])(l->skin_bytes + r->consts), l->skin_bytes + r->data, 0);
+        dist[n] = dd;
+        want[n] = char_hair_lod(hle_d3d_char_hair.shells, dd);
+        which[n++] = i;
+    }
+    char_hair_allot(dist, want, n, CHAR_HAIR_FRAME_LAYERS, out);
+    for (int j = 0; j < n; j++) hsm_allow[which[j]] = out[j];
+    hsm_nallow = l->nops;
+}
 /* XB_GSK_CHECK: the device's vertices (and lit normals) of the last frame against the CPU's. */
 #define SKIN_CHECK_MAX 1024
 static int32_t skin_check_at[SKIN_CHECK_MAX];
@@ -7358,7 +7847,8 @@ static void skin_draw(const FrameList *l, const FrameOp *op, uint32_t fl, int li
     const float (*consts)[4] = anim_interp_draw(r, vs, (const float (*)[4])(l->skin_bytes + r->consts));   /* --anim-interp */
     anim_stats_draw(r, vs, consts);   /* what is shown */
     RSkinNormals nm, *pn = NULL;
-    const GskAdjacency *a = lit && fabsf(px) > 1e-6f && fabsf(py) > 1e-6f ? skin_adjacency(l, op, r) : NULL;
+    const float *own = lit ? char_pbr_normals(l, op, consts) : NULL;   /* --char-pbr: the mesh's own normals */
+    const GskAdjacency *a = lit && !own && fabsf(px) > 1e-6f && fabsf(py) > 1e-6f ? skin_adjacency(l, op, r) : NULL;
     if (a) {
         nm = (RSkinNormals){a->group, a->start, a->corner, a->ng, a->ncorner, px, py};
         pn = &nm;
@@ -7368,12 +7858,35 @@ static void skin_draw(const FrameList *l, const FrameOp *op, uint32_t fl, int li
     if (wmask && !wlogged++)
         printf("[world-light] GPU vertex program draws lit per pixel by the lamp lights (first: %u vertices, %d of %u lights reach it)\n", op->nv,
                __builtin_popcount(wmask), wl->n);
-    const int32_t at = wl && !pn && op->wl.first
+    static int own_logged;
+    if (own && !own_logged++) printf("[char-pbr] characters drawn with their own skinned vertex normals (GPU skinning; %u vertices in the first draw)\n", op->nv);
+    /* --char-hair: the draw's shells (drawn after it; its own hair texels are then the scalp) */
+    HairShellMesh *hm = NULL;
+    int layers = 0;
+    const double ht0 = own && char_hair_live() ? now_ms() : 0;
+    if (own && char_hair_live() && !op->target_c && !op->target_z) {
+        hm = hle_d3d_char_hair.shells > 0 ? hair_shell_mesh(l, op, r, vs) : NULL;   /* 0: the strand shading only */
+        const uint32_t oi = (uint32_t)(op - l->ops);
+        if (hm) layers = oi < hsm_nallow ? hsm_allow[oi] : 0;   /* hair_shells_plan */
+        char_hair_state(0, CHAR_HAIR_STRANDS, layers ? 3 : char_hair_base_flags(), 1);
+    }
+    const int32_t at = own ? renderer_draw_skinned_lit(&op->vp, fl, &j, (const uint32_t (*)[4])vs->words, consts, l->skin_bytes + r->data, r->data_bytes,
+                                                       l->idx + op->first_index, op->ni, own)
+                       : wl && !pn && op->wl.first
                            ? renderer_draw_skinned_world_lit(&op->vp, fl, &j, (const uint32_t (*)[4])vs->words, consts,
                                                              l->skin_bytes + r->data, r->data_bytes, l->idx + op->first_index, op->ni,
                                                              l->wl.n + (size_t)(op->wl.first - 1) * 3, wmask)
                            : renderer_draw_skinned(&op->vp, fl, &j, (const uint32_t (*)[4])vs->words, consts,
                                                    l->skin_bytes + r->data, r->data_bytes, l->idx + op->first_index, op->ni, pn);
+    /* (not on `at`: through the render64 helper a skinned draw's first vertex comes back later, -1 here) */
+    if (layers && hair_shells_draw(l, op, fl, &j, r, vs, consts, own, hm, layers)) {
+        static int logged;
+        if (!logged++)
+            printf("[char-hair] hair shells drawn: %d layers of %u triangles over the first character (%.3f world units long)\n", layers, hm->ni / 3,
+                   hle_d3d_char_hair.length);
+    }
+    if (layers) char_hair_state(0, CHAR_HAIR_STRANDS, char_hair_base_flags(), 1);
+    if (ht0 > 0) hss.host_ms += now_ms() - ht0;
     if (skin_check_n < SKIN_CHECK_MAX && at >= 0) {
         skin_check_at[skin_check_n] = at;
         skin_check_op[skin_check_n] = (uint32_t)(op - l->ops);
@@ -7584,8 +8097,14 @@ static void tri_check_frame_end(void) {
 static void char_lit_draw(const FrameList *l, const FrameOp *op, uint32_t fl, float px, float py) {
     static float *nrm;
     static uint32_t cap;
+    static int own_logged;
     const RVertex *v = l->v + op->first_vertex;
     const uint32_t *idx = l->idx + op->first_index;
+    const float *own = char_pbr_normals(l, op, NULL);   /* --char-pbr: the mesh's own normals instead of the welded ones */
+    if (own && own_logged) {
+        renderer_draw_lit(&op->vp, fl, v, op->nv, idx, op->ni, own);
+        return;
+    }
     if (op->nv > cap) {
         float *n = realloc(nrm, (size_t)op->nv * 3 * sizeof *n);
         if (n) {
@@ -7594,8 +8113,17 @@ static void char_lit_draw(const FrameList *l, const FrameOp *op, uint32_t fl, fl
         }
     }
     if (op->nv > cap || char_light_normals(v, op->nv, idx, op->ni, px, py, nrm)) {
-        renderer_draw(&op->vp, fl, v, op->nv, idx, op->ni);
+        if (own) renderer_draw_lit(&op->vp, fl, v, op->nv, idx, op->ni, own);
+        else renderer_draw(&op->vp, fl, v, op->nv, idx, op->ni);
         return;
+    }
+    if (own) {   /* once: how far they are from the rebuilt ones (both outward: a mean near 1) */
+        own_logged = 1;
+        double sum = 0;
+        for (uint32_t i = 0; i < op->nv; i++) sum += own[3 * i] * nrm[3 * i] + own[3 * i + 1] * nrm[3 * i + 1] + own[3 * i + 2] * nrm[3 * i + 2];
+        printf("[char-pbr] characters drawn with their own skinned vertex normals (CPU skinning; first draw %u vertices, mean cosine to the "
+               "rebuilt ones %.3f)\n", op->nv, sum / op->nv);
+        memcpy(nrm, own, (size_t)op->nv * 3 * sizeof *nrm);
     }
     renderer_draw_lit(&op->vp, fl, v, op->nv, idx, op->ni, nrm);
     static int logged;
@@ -8232,7 +8760,8 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     anim_stats_frame(l);
     /* --bloom: the scene ends with its last depth-tested back-buffer draw; the HUD, text and menu
      * overlays come after it without depth test (none in a frame of menus or movies: no bloom). The
-     * lamp halo draws move to right after the split (bloom_order): they are not bloomed. Without
+     * lamp halo draws that no later solid or over draw covers move to right after the split
+     * (bloom_order): they are not bloomed. Without
      * bloom the ops replay in their recorded order. */
     static uint32_t *order;
     static uint8_t *kind;
@@ -8268,7 +8797,9 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             const int off = op->target_c || op->target_z;
             kind[i] = op->kind == OP_CLEAR ? (off ? BLOOM_OP_OTHER : BLOOM_OP_CLEAR)
                       : op->kind != OP_DRAW || (is_bar && is_bar[i]) || !bloom_scene_draw(off, op->draw_flags) ? BLOOM_OP_OTHER
-                      : op->halo ? BLOOM_OP_HALO : BLOOM_OP_SCENE;
+                      : op->halo ? BLOOM_OP_HALO
+                      : op->over ? BLOOM_OP_OVER
+                      : op->rs.depth_write ? BLOOM_OP_SOLID : BLOOM_OP_SCENE;
         }
         const uint32_t at = bloom_order(kind, l->nops, order);
         if (at) split = at - 1;
@@ -8341,12 +8872,17 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     static RLampLights lp, clp;
     const int lamp_pass = hle_d3d_lamp.on && renderer_lamp_lights_on();
     const int char_lit_on = hle_d3d_char_light.on && renderer_char_lights_on() && (!lamp_pass || renderer_rain_chars_on());
+    /* --char-pbr: the characters are shaded in every frame with a 3D camera, with or without lamps. */
+    const int pbr_on = char_lit_on && hle_d3d_char_pbr.on && l->has_pbr && l->draws;
+    if (hle_d3d_char_hair.on && l->draws) hss.frames++;   /* --char-hair's stats */
+    hair_shells_plan(l);   /* --char-hair: the frame's layers, nearest characters first */
     /* --world-lighting: the same light list in the world and object draws (with their recorded
      * normals); with the lamp pass it needs the character mask too, so the lamp pass lights only
      * the characters (no_world), or nothing when char lighting lights them: then it is skipped. */
     const int world_lit_on = hle_d3d_world_light.on && renderer_char_lights_on() && (!lamp_pass || renderer_rain_chars_on());
     /* --lamp-shadows: the same light list again, with the frame's receiver projection. */
     const int lamp_shadow_on = hle_d3d_lamp_shadow.on && renderer_lamp_shadows_on() && l->has_lsh_prj;
+    int rt_frame = 0;   /* --rt-shadows: renderer_rt_frame sent (the characters are its casters) */
     /* --light-shafts: the same light list (built for it alone too) as cones in the air, in a split of
      * its own right after the lamp, ssao and splash ones (frame_shafts). */
     const int shafts_on = hle_d3d_shafts.on && !hle_d3d_volfog.on && renderer_light_shafts_on();
@@ -8364,6 +8900,16 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
         ls.title_keep = hle_d3d_title_shadow_full != 0;   /* --title-shadow-full: the title's shadow stays under lamps */
         ls.no_walls = !hle_d3d_lamp_shadow.walls;         /* the map may be loaded for --light-walls alone */
         if (k > 0) renderer_lamp_shadows(&ls);
+        /* --rt-shadows: the frame's camera back to the world for the characters' acceleration
+         * structure; the character draws below are flagged RENDERER_RT_CASTER. */
+        RRtFrame rf;
+        /* the renderer is only asked when the option is on (with the helper's cache off, a query
+         * is a synchronous round trip) */
+        if (hle_d3d_rt_shadows.on && rt_shadows_frame(&hle_d3d_rt_shadows, renderer_rt_shadows_on(), k, l->has_ws) &&
+            rt_clip_to_world((const float (*)[4])l->ws_wvp, rf.clip_to_world) == 0) {
+            renderer_rt_frame(&rf);
+            rt_frame = 1;
+        }
         static int logged;
         if (!logged++)
             printf("[lamp-shadows] %d of %u lights cast character shadows%s (light projection A %.5g B %.5g)\n", k < 0 ? 0 : k, lp.n,
@@ -8372,12 +8918,18 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     static RLightShafts shp;
     const uint32_t shaft_at = shafts_on && lights_at < l->nops && frame_shafts(l, &lp, &shp) ? lights_at : l->nops;
     uint32_t lamp_at = lamp_pass ? lights_at : l->nops;
-    const int char_lit = char_lit_on && lights_at < l->nops;
+    const int char_lit = char_lit_on && (lights_at < l->nops || pbr_on);
     const int world_lit = world_lit_on && lights_at < l->nops;
     lp.no_world = 0;
     uint32_t lit_from = l->nops, lit_to = 0;
     if (char_lit || world_lit) {
-        clp = lp;
+        if (lights_at < l->nops) clp = lp;
+        else {   /* --char-pbr without a lamp: no light list, only the PBR lights */
+            memset(&clp, 0, sizeof clp);
+            clp.strength = hle_d3d_lamp.strength;
+            clp.char_gain = LAMP_CHAR_GAIN;
+        }
+        if (pbr_on) frame_char_pbr(l, &clp, lights_at < l->nops);
         clp.world_gain = hle_d3d_world_light.strength;
         clp.title_shadow_full = hle_d3d_title_shadow_full != 0;
         const uint8_t *kind;
@@ -8536,11 +9088,15 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
      * layers included: the bloom split, halos, wet ground and rain are drawn by then), before the
      * HUD, text and menu overlays; none in a frame without a 3D scene (menus, movies: the
      * adaptation holds). */
+    /* With the depth of field running, the 3D scene ends at its last draw through the perspective
+     * camera (dof_scene_draw): the title's depth-tested screen-space overlays (subtitles, HUD) come
+     * after the blur, sharp. */
     uint32_t filmic_k = l->nops;
     for (uint32_t k = 0; k < l->nops && l->draws && renderer_filmic_on(); k++) {
-        const FrameOp *op = &l->ops[ord ? ord[k] : k];
-        if (op->kind == OP_DRAW && !op->target_c && !op->target_z && (op->rain || (op->draw_flags & RENDERER_DEPTH_TEST)) &&
-            !(is_bar && is_bar[ord ? ord[k] : k]))
+        const uint32_t i = ord ? ord[k] : k;
+        const FrameOp *op = &l->ops[i];
+        if (op->kind == OP_DRAW && dof_scene_draw(!op->target_c && !op->target_z, (op->draw_flags & RENDERER_DEPTH_TEST) != 0, op->rain,
+                                                  is_bar && is_bar[i], op->cam3d != 0, dofp.weight > 0))
             filmic_k = k;
     }
     /* --taa: the end of the jittered 3D scene, after its last depth-tested
@@ -8664,13 +9220,16 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             const int cover = i >= cover_from && i <= cover_to && !off && !person && ssao_opaque_draw(off, op->draw_flags, op->rs.depth_write);
             const int chr = i >= chars_from && i <= chars_to && !off && person && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int wsc = i >= ws_from && i <= ws_to && !off && !person && ssao_opaque_draw(off, op->draw_flags, op->rs.depth_write);
+            const int rtc = rt_frame && !off && person && (op->draw_flags & RENDERER_DEPTH_TEST);   /* --rt-shadows: a caster */
             const uint32_t fl = (op->draw_flags & ~(is_bar && is_bar[i] ? RENDERER_DEPTH_TEST : 0u)) | (cover ? RENDERER_RAIN_COVER : 0) |
-                                (chr ? RENDERER_CHARACTER : 0) | (wsc ? RENDERER_WORLD_SHADOW : 0) | (op->world_particle ? RENDERER_PARTICLE : 0);
+                                (chr ? RENDERER_CHARACTER : 0) | (wsc ? RENDERER_WORLD_SHADOW : 0) | (op->world_particle ? RENDERER_PARTICLE : 0) |
+                                (rtc ? RENDERER_RT_CASTER : 0);
             const int lit = char_lit && i >= lit_from && i <= lit_to && !off && op->character && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int hat_lit = char_lit && i >= lit_from && i <= lit_to && !off && op->hat && !op->skin && op->wl.first && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int wlit = world_lit && lit_from < l->nops && i >= lit_from && !off && op->wl.first && !hat_lit;
             relief_bind(op, off, lit || wlit || hat_lit, wlit && !lit);
             if (hle_d3d_hair.on) hair_bind(op, lit);
+            if (hle_d3d_char_hair.on || ch_state_set) char_hair_state(0, 0, char_hair_live() && lit ? char_hair_base_flags() : 0, 0);   /* --char-hair's shading */
             if (hle_d3d_eyes.on || hle_d3d_cloth.on) mat_bind(op, lit);
             else if (hle_d3d_skin.on) skin_bind(op, lit);
             if (hle_d3d_tri_check) tri_check_op(l, op, i, skin_gpu);
@@ -8948,6 +9507,13 @@ static void host_stats(double render, double present, uint32_t draws, const Fram
         printf("[stats] swap %u: gpu skinning: %u draws, %u vertices in the last frame, device %.3f ms (pre-pass), host %.3f ms/frame (jobs, weld tables)\n",
                sw, sd, sv, gms, skin_host_ms / frames);
     }
+    if (hle_d3d_char_hair.on && hss.frames) {   /* --char-hair: hair shells (this window) */
+        printf("[stats] swap %u: char-hair: %.1f characters with shells, %.1f layers, %.0f shell vertices per frame (%u shell draws in the last "
+               "frame), %llu hair meshes, host %.3f ms/frame\n", sw, (double)hss.draws / hss.frames, (double)hss.layers / hss.frames,
+               (double)hss.verts / hss.frames, renderer_hair_shell_count(), (unsigned long long)hss.built, hss.host_ms / hss.frames);
+        hss.draws = hss.layers = hss.verts = hss.frames = 0;
+        hss.host_ms = 0;
+    }
     skin_host_ms = 0;
     cpu_start = cpu;
     t_start = t;
@@ -9099,8 +9665,15 @@ static const FrameList *photo_list(const FrameList *src, const HleD3dPhotoView *
 static void photo_replay(const FrameList *src, const uint32_t *px, uint32_t w) {
     static uint32_t *buf;
     static size_t buf_bytes;
+    static uint32_t replays;
     HleD3dPhotoView pv;
     if (!hle_d3d_photo_view || !hle_d3d_photo_view(&pv)) return;
+    /* --stats: the frozen frame's GPU passes every GPU_PASSES_FRAMES replays (the same frame drawn again:
+     * an exact A/B of a live option, e.g. xbctl opt char-hair) */
+    if (hle_d3d_stats && ++replays % GPU_PASSES_FRAMES == 0) {
+        gpu_passes_line(0, "photo");
+        if (hle_d3d_char_hair.on) printf("[stats] photo: char-hair: %u shell draws in the last frame\n", renderer_hair_shell_count());
+    }
     const FrameList *l = photo_list(src, &pv);
     if (!l) return;
     const size_t bytes = (size_t)out_w * out_h * 4;

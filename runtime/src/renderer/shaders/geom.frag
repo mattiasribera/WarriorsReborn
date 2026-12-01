@@ -1,4 +1,7 @@
 #version 450
+#ifdef RT_SHADOWS
+#extension GL_EXT_ray_query : require   // --rt-shadows (rt_tlas, rt_occ)
+#endif
 // NV2A register combiners for the draw's RPixelShader (src/renderer.h). Semantics follow xemu
 // hw/xbox/nv2a/pgraph/glsl/psh.c (https://github.com/xemu-project/xemu) and NV_register_combiners:
 // - registers: 0 zero, 1 c0, 2 c1, 3 fog, 4 v0, 5 v1, 8-11 t0-t3, 12 r0, 13 r1, 14 v1+r0 sum and
@@ -55,7 +58,17 @@ layout(std430, set = 0, binding = 5) readonly buffer LampShadows {
     vec4 eye;           // the camera (world)
     vec4 wall;          // the wall map (lsh_walls): x0, y0, 1 / cell, 1 = loaded
     vec4 wallz;         // z0, zstep, no wall test nearer the receiver than this (world units: its own wall)
+#ifdef RT_SHADOWS
+    vec4 rt;            // --rt-shadows: x 1 = trace this frame, yz the frame's light jitter (unit disk), w the light's size
+    vec4 rt_row[3];     // clip (x, y, w, 1) -> world
+    vec4 rt_vp;         // the scene's viewport: x0, y0, 1 / width, 1 / height (target pixels; z 0: unknown)
+#endif
 } lsh;
+#ifdef RT_SHADOWS
+// --rt-shadows (built with -DRT_SHADOWS for Vulkan 1.2, used only on a device with ray queries): the
+// frame's characters (renderer_rt_frame), one instance of one triangle list in world space.
+layout(set = 0, binding = 9) uniform accelerationStructureEXT rt_tlas;
+#endif
 // The level's walls (renderer_lamp_wall_map): per texel the lowest and highest point of the walls
 // over it, 0 none, h: world z = z0 + (h - 1) zstep.
 layout(set = 0, binding = 8) uniform usampler2D lsh_walls;
@@ -109,14 +122,31 @@ layout(set = 2, binding = 0) uniform sampler2D relief_map;
 layout(set = 2, binding = 1) uniform sampler2D spec_map;
 #ifdef MAT
 // --eyes, --cloth: after the relief's words the eyes' openness (renderer_set_eye_open), 0, 0, 0
-layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 relief; vec4 mat; } draw;
+layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 relief; vec4 mat;
+#ifdef HAIR
+    layout(offset = 48) vec4 shell;
+#endif
+} draw;
 #else
-layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 relief; } draw;
+layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 relief;
+#ifdef HAIR
+    layout(offset = 48) vec4 shell;
+#endif
+} draw;
 #endif
 #elif defined(MAT)
-layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 unused; vec4 mat; } draw;
+layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 unused; vec4 mat;
+#ifdef HAIR
+    layout(offset = 48) vec4 shell;
+#endif
+} draw;
 #else
-layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; } draw;
+// --char-hair (renderer_set_hair_shell): the hair variants' shell words at push word 12
+layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights;
+#ifdef HAIR
+    layout(offset = 48) vec4 shell;
+#endif
+} draw;
 #endif
 #elif defined(EMIT)
 // Neon glow (renderer_set_emission; compiled with -DEMIT): the emission mask (L8: .r) in set 1,
@@ -221,6 +251,7 @@ float lw_light(int i, vec3 p, vec3 n, float jit, float side) {
 // angles (set in main).
 vec3 r_n, r_ng;
 vec2 r_spec;
+vec4 r_sm;   // the specular map's texel as read (--char-pbr's "pbr" contract, flag 32: char_pbr.glsl)
 bool r_dry;
 vec3 r_env;
 // --parallax (flag 8, depth lit.opts.y; world draws only): r_par is set, the stage r_pst's lookups
@@ -292,6 +323,7 @@ void relief_setup() {
         sm = texture(spec_map, uv);
     }
     r_ng = r_n = n;
+    r_sm = sm;
     r_spec = (flags & 2u) != 0u ? sm.rg : vec2(0.0);
     r_dry = (flags & 4u) != 0u && sm.b > 0.0;
     if (r_dry) r_spec = sm.ba;
@@ -399,6 +431,7 @@ vec3 relief_specular(uint lights) {
 #ifdef MAT
 #include "mat.glsl"
 #endif
+#include "char_pbr.glsl"
 vec3 char_light() {
     vec3 n = v_nrm;
     float nn = dot(n, n);
@@ -415,6 +448,8 @@ vec3 char_light() {
 #ifdef MAT
     if (m_any) mat_frame(n);
 #endif
+    cl_n = n;
+    if (lit.pbr.x > 0.0) pbr_occlusion(n);
     int count = int(lit.cam.z);
     vec3 sum = vec3(0.0);
     bool walls = lit.wall.w > 0.5;
@@ -431,9 +466,7 @@ vec3 char_light() {
         float lam = clamp((ndl + lit.params.y) / (1.0 + lit.params.y), 0.0, 1.0);
         float term = f * lam * lam * (3.0 - 2.0 * lam);   // smooth terminator: no hard edge where the wrap ends
         // Light walls: a character behind a wall from the light gets none of it (one way per pixel).
-#if defined(HAIR) || defined(SKIN)
-        float wl = 1.0;   // the walls' share, for the hair's highlights too
-#endif
+        float wl = 1.0;   // the walls' share, for the hair's and --char-pbr's highlights too
 #ifdef SKIN
         // skin: the light through it reaches the side away from the light too
         if (walls && tested < LW_TESTED && max(term, s_w > 0.0 ? f : 0.0) * max(lit.col[i].r, max(lit.col[i].g, lit.col[i].b)) > LW_MIN) {
@@ -441,14 +474,11 @@ vec3 char_light() {
         if (walls && tested < LW_TESTED && term * max(lit.col[i].r, max(lit.col[i].g, lit.col[i].b)) > LW_MIN) {
 #endif
             tested++;
-#if defined(HAIR) || defined(SKIN)
             wl = lw_light(i, pw, nw, 0.5, 0.0);
             term *= wl;
-#else
-            term *= lw_light(i, pw, nw, 0.5, 0.0);
-#endif
         }
         sum += lit.col[i].rgb * term;
+        if (lit.pbr.x > 0.0) pbr_lamp(lit.col[i].rgb * (f * wl), v * inversesqrt(max(d2, 1e-8)), n);
 #ifdef HAIR
         if (h_w > 0.0) h_spec += lit.col[i].rgb * (f * wl) * hair_lobes(v * inversesqrt(max(d2, 1e-8)), ndl);
 #endif
@@ -668,6 +698,53 @@ vec3 lamp_face(vec4 t) {
     n *= inversesqrt(nn);
     return dot(n, lsh.eye.xyz - p) < 0.0 ? -n : n;
 }
+#ifdef RT_SHADOWS
+// --rt-shadows: light j's occlusion (0-1, times its lamp share) at the receiver point p (world), with
+// one ray from p to a point of the light instead of the march. The point: the frame's disk point
+// (lsh.rt.yz, rt_shadows_jitter), turned per pixel (interleaved gradient noise) and scaled by the
+// light's size (lsh.rt.w) across the ray, so the edges are soft once TAA (and the quad mean) average
+// the frames. The nearest character the ray meets is the caster; as in the march, it must be no
+// higher than `height` above p, its lamp share is rated at it (lamp_share, at its middle: no higher
+// than LSH_MID above p), the low-light fade at its base, the shadow fades from 0.6 x `length` to
+// `length` along the ground from it, and a wall between p and it (lsh_walls) leaves p lit.
+float rt_occ(int j, vec3 p, ivec2 wsize) {
+    vec4 pr = lsh.pos[j];
+    vec3 to = pr.xyz - p;
+    vec3 a = normalize(to);
+    vec3 t1 = normalize(cross(a, abs(a.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 t2 = cross(a, t1);
+    float ang = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec2 d = mat2(cos(ang), sin(ang), -sin(ang), cos(ang)) * lsh.rt.yz * lsh.rt.w;
+    vec3 dir = to + d.x * t1 + d.y * t2;
+    float dist = length(dir);
+    dir /= dist;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, rt_tlas, gl_RayFlagsOpaqueEXT, 0xFF, p, 0.02, dir, dist * 0.999);
+    while (rayQueryProceedEXT(q)) {
+    }
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
+    vec3 c = p + dir * rayQueryGetIntersectionTEXT(q, true);
+    if (c.z - p.z > lsh.shape.x) return 0.0;   // above a caster's height: not a character beside p
+    float low = lamp_low_fade(vec3(pr.xy - c.xy, pr.z - p.z));
+    if (low <= 0.0) return 0.0;
+    float share = low * lamp_share(j, vec3(c.xy, min(c.z, p.z + LSH_MID)));
+    if (share <= 0.0) return 0.0;
+    float len = lsh.shape.y * mix(lsh.fade.z, 1.0, low);
+    float along = length(c.xy - p.xy);
+    float o = 1.0 - smoothstep(0.6 * len, len, along);
+    if (o <= 0.0) return 0.0;
+    if (lsh.wall.w > 0.5) {   // the level's walls between p and the caster (the march's wall test)
+        int steps = clamp(int(ceil(along / LSH_SPACING)), 1, LSH_STEPS_MAX);
+        for (int k = 0; k < steps; k++) {
+            vec3 w = mix(p, c, (float(k) + 0.5) / float(steps));
+            float wtop;
+            if (length(w.xy - p.xy) >= lsh.wallz.z && wall_at(w, lsh.wall, lsh.wallz, wsize, wtop)) return 0.0;
+        }
+    }
+    return o * share;
+}
+#endif
+
 // face: the receiver's face normal (lamp_face; 0 = unknown, every light may shadow it). A light
 // behind the face (the receiver turned away from it: the near side of a door or wall that light
 // is on the far side of) does not light it, so it casts nothing there: without this, the march
@@ -719,6 +796,17 @@ float lamp_shadow(uint i, vec4 t, float lit, vec3 face, out float title) {
     if (top <= 0.0) return 1.0;
     ivec2 wsize = textureSize(lsh_walls, 0);
     float dark = 0.0;
+#ifdef RT_SHADOWS
+    // The rays start at the receiver's own rasterized position (its clip position from gl_FragCoord
+    // through the frame's clip -> world rows): the depth stage's inverse places it only roughly.
+    vec3 prt = p;
+    if (lsh.rt.x > 0.5 && lsh.rt_vp.z > 0.0) {
+        float cw = 1.0 / gl_FragCoord.w;
+        vec2 ndc = vec2((gl_FragCoord.x - lsh.rt_vp.x) * lsh.rt_vp.z * 2.0 - 1.0, 1.0 - (gl_FragCoord.y - lsh.rt_vp.y) * lsh.rt_vp.w * 2.0);
+        vec4 cq = vec4(ndc * cw, cw, 1.0);
+        prt = vec3(dot(lsh.rt_row[0], cq), dot(lsh.rt_row[1], cq), dot(lsh.rt_row[2], cq));
+    }
+#endif
     for (int j = 0; j < LSH_MAX && j < n; j++) {
         float w = weight[j] * smoothstep(LSH_REACH.x, LSH_REACH.y, bright[j] / top);
         if (w <= 1e-3 || w <= dark) continue;
@@ -727,6 +815,12 @@ float lamp_shadow(uint i, vec4 t, float lit, vec3 face, out float title) {
         float horiz = length(v.xy);
         // A light right above the fragment throws no ground shadow from here.
         if (horiz <= lsh.shape.z) continue;
+#ifdef RT_SHADOWS
+        if (lsh.rt.x > 0.5) {   // --rt-shadows: one ray instead of the march
+            dark = max(dark, w * rt_occ(j, prt, wsize));
+            continue;
+        }
+#endif
         // From `start` away from the fragment until the ray is a caster's height above it, at the
         // light, or `length` away horizontally.
         float t0 = lsh.shape.z / horiz;
@@ -793,15 +887,16 @@ float quad_mean(float v) {
     return row + 0.5 * sg.y * dFdyFine(row);
 }
 
-// World shadows: the factor on the vertex diffuse colour (1 = unshadowed) of a receiver fragment whose
-// title compare is `title` (1 lit) and vertex diffuse alpha `back` (the title's oD1.w: 1 on faces
-// turned from its light, which are never shadowed). Only where the title's own shadow does not
-// already darken (its mux at 0.5), so the two never stack. The fragment's clip x, y, w comes from
-// its window position and 1 / w; at a shadow's edge four bilinear percentage-closer taps a texel
-// apart (a soft edge about three texels wide); faded with the distance from the camera, towards the
-// map's edges, near lamps and where the baked colour is already dark.
-float world_shadow(float title, float back) {
-    if (wsh.k.x < 0.5 || back >= 0.5 || title < 0.5) return 1.0;
+// World shadows: the factor on the title's own light (1 = unshadowed) of a receiver fragment whose
+// vertex diffuse alpha is `back` (the title's oD1.w: 1 on faces turned from its light, which are
+// never shadowed) and baked colour `baked` (the vertex diffuse colour without the port's light).
+// main() applies it only where the title's own shadow is not in effect, so the two never stack. The
+// fragment's clip x, y, w comes from its window position and 1 / w; at a shadow's edge four bilinear
+// percentage-closer taps a texel apart (a soft edge about three texels wide); faded with the
+// distance from the camera, towards the map's edges, near lamps and where the baked colour is
+// already dark.
+float world_shadow(float back, vec3 baked) {
+    if (wsh.k.x < 0.5 || back >= 0.5) return 1.0;
     float w = 1.0 / gl_FragCoord.w;
     vec2 ndc = vec2((gl_FragCoord.x - wsh.vp.x) * wsh.vp.z * 2.0 - 1.0, 1.0 - (gl_FragCoord.y - wsh.vp.y) * wsh.vp.w * 2.0);
     vec4 q = vec4(ndc * w, w, 1.0);
@@ -810,7 +905,7 @@ float world_shadow(float title, float back) {
     if (edge >= 1.0) return 1.0;
     vec3 P = vec3(dot(wsh.wrow[0], q), dot(wsh.wrow[1], q), dot(wsh.wrow[2], q));
     float fade = (1.0 - smoothstep(wsh.fade.x, wsh.fade.y, distance(P, wsh.eye.xyz))) * (1.0 - smoothstep(0.9, 1.0, edge));
-    fade *= smoothstep(wsh.fade.z, wsh.fade.w, dot(rv0.rgb, vec3(0.299, 0.587, 0.114)));
+    fade *= smoothstep(wsh.fade.z, wsh.fade.w, dot(baked, vec3(0.299, 0.587, 0.114)));
     float lamp = 0.0;
     int n = int(wsh.eye.w);
     for (int j = 0; j < WSH_LAMPS && j < n; j++) {
@@ -1045,7 +1140,22 @@ void main() {
         uint ws = (SHADOW & 0x10u) != 0u ? 0u : (SHADOW & 0x20u) != 0u ? 1u : (SHADOW & 0x40u) != 0u ? 2u : 3u;
         if (((TEX_MODES >> (5u * ws)) & 31u) == 2u) {
             vec4 wc = ws == 0u ? rt0 : ws == 1u ? rt1 : ws == 2u ? rt2 : rt3;
-            rv0.rgb *= world_shadow(wc.x, clamp(v_d1.a, 0.0, 1.0));
+            // The world shadow is a shadow of the title's own light (c90), as the title's shadow is:
+            // it applies where the title's shadow is not in effect (its compare lit, or the shadow
+            // faded out under a lamp that casts the characters' shadows: title_gone) and darkens the
+            // title's own light only, not the light the port adds (which the title's shadow gives
+            // back as well, main below). Else the silhouette of the title's shadow came out lighter
+            // than the world-shadowed ground around it: a white copy of the shadow.
+            float wk = wc.x >= 0.5 ? 1.0 : title_gone;
+            vec3 own_l = rv0.rgb;
+#ifdef CHAR_LIT
+            own_l *= 1.0 - added;
+            const vec3 port_l = rv0.rgb - own_l;
+#endif
+            rv0.rgb -= own_l * ((1.0 - world_shadow(clamp(v_d1.a, 0.0, 1.0), own_l)) * wk);
+#ifdef CHAR_LIT
+            added = mix(vec3(0.0), port_l / max(rv0.rgb, vec3(1e-6)), greaterThan(rv0.rgb, vec3(1e-6)));
+#endif
         }
     }
     rv1 = clamp(v_d1, 0.0, 1.0);
@@ -1063,7 +1173,7 @@ void main() {
     vec4 open = c;
     bool want_open = title_gone > 0.0;
 #ifdef CHAR_LIT
-    want_open = want_open || lit.opts.x < 0.5;
+    want_open = want_open || lit.opts.x < 0.5 || (lit.pbr.x > 0.0 && draw.lights == 0u);   // --char-pbr: the shadow-free colour too
 #endif
     if ((SHADOW & 0xF0u) != 0u && want_open) {
         uint ts = (SHADOW & 0x10u) != 0u ? 0u : (SHADOW & 0x20u) != 0u ? 1u : (SHADOW & 0x40u) != 0u ? 2u : 3u;
@@ -1086,6 +1196,33 @@ void main() {
             rt3 = k_t3;
         }
     }
+#ifdef CHAR_LIT
+    // --char-pbr: the albedo, the combiners once more with a white vertex colour and the title's
+    // shadow stage lit (char_pbr.glsl); the vertex alpha and colour 1 as they are.
+    vec3 p_alb = vec3(0.0);
+    if (lit.pbr.x > 0.0 && draw.lights == 0u) {
+        const vec4 k_v0 = rv0, k_v1 = rv1, k_t0 = rt0, k_t1 = rt1, k_t2 = rt2, k_t3 = rt3;
+        uint ts = 4u;   // the title's shadow stage, if any
+        if ((SHADOW & 0xF0u) != 0u) {
+            ts = (SHADOW & 0x10u) != 0u ? 0u : (SHADOW & 0x20u) != 0u ? 1u : (SHADOW & 0x40u) != 0u ? 2u : 3u;
+            uint tm = (TEX_MODES >> (5u * ts)) & 31u;
+            if (tm != 1u && tm != 2u) ts = 4u;
+        }
+        rv0 = vec4(1.0, 1.0, 1.0, in_v0.a);
+        rv1 = in_v1;
+        rt0 = ts == 0u ? vec4(1.0) : in_t0;
+        rt1 = ts == 1u ? vec4(1.0) : in_t1;
+        rt2 = ts == 2u ? vec4(1.0) : in_t2;
+        rt3 = ts == 3u ? vec4(1.0) : in_t3;
+        p_alb = combine(p).rgb;
+        rv0 = k_v0;
+        rv1 = k_v1;
+        rt0 = k_t0;
+        rt1 = k_t1;
+        rt2 = k_t2;
+        rt3 = k_t3;
+    }
+#endif
     c.rgb = mix(c.rgb, open.rgb, title_gone);
     uint a = uint(c.a * 255.0 + 0.5), r = draw.alpha_ref;
     bool pass;
@@ -1100,14 +1237,19 @@ void main() {
     default: pass = true; break;
     }
     if (!pass) discard;
+#ifdef HAIR
+    if (h_kill) discard;   // --char-hair: a shell fragment between the strands (hair_setup)
+#endif
     out_color = c;
 #ifdef CHAR_LIT
     // The added light, not darkened by the title's shadow (`open`: the colour as if the title's
     // compare were lit; = c where it is). Characters: c (1 + L) + (open - c) L, so c + open L.
     // World draws: the added share of the lit colour comes from `open`.
     if (draw.lights == 0u) {
+        if (lit.pbr.x > 0.0) pbr_material();
         const vec3 L = char_light();
-        out_color.rgb = out_color.rgb * (1.0 + L) + (open.rgb - c.rgb) * L;
+        if (lit.pbr.x > 0.0) out_color.rgb = pbr_shade(c.rgb, open.rgb, p_alb, L, in_v0.rgb);   // --char-pbr
+        else out_color.rgb = out_color.rgb * (1.0 + L) + (open.rgb - c.rgb) * L;
 #ifdef HAIR
         out_color.rgb = hair_apply(out_color.rgb, c.rgb, normalize(v_nrm));
 #endif
@@ -1122,7 +1264,9 @@ void main() {
     }
 #endif
 #ifdef RELIEF
-    // Highlights are not tinted by the texture; fog hides them as it hides the surface.
+    // Highlights are not tinted by the texture; fog hides them as it hides the surface. (--char-pbr's
+    // characters have theirs from the same map in pbr_shade.)
+    if (!(lit.pbr.x > 0.0 && draw.lights == 0u)) {
 #if defined(HAIR) && defined(MAT)
     // hair texels take the hair's highlights instead of the relief's (no plastic shine), eyes their glint
     out_color.rgb += relief_specular(draw.lights) * (1.0 - clamp(v_fog, 0.0, 1.0)) * (1.0 - min(h_w, 1.0)) * (1.0 - min(m_eye, 1.0));
@@ -1134,6 +1278,7 @@ void main() {
 #else
     out_color.rgb += relief_specular(draw.lights) * (1.0 - clamp(v_fog, 0.0, 1.0));
 #endif
+    }
 #endif
 #ifdef EMIT
     // After the final combiner (its fog mix) and any lighting: the emitting texels keep at least

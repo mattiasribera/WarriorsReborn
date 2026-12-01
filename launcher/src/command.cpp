@@ -1,5 +1,6 @@
 #include "command.h"
 #include "platform.h"
+#include <cstdio>
 
 namespace launcher {
 
@@ -171,6 +172,10 @@ std::vector<std::string> build_argv(const Profile &p) {
     if (p.char_lighting) opt_flag(a, "--skin", p.skin); /* likewise */
     if (p.char_lighting) opt_flag(a, "--eyes", p.eyes); /* likewise */
     if (p.char_lighting) opt_flag(a, "--cloth", p.cloth); /* likewise */
+    if (p.char_lighting && p.char_pbr) {   /* its maps pack and --normal-maps: add_char_maps_pack at launch */
+        a.push_back("--char-pbr");
+        if (p.char_hair) a.insert(a.end(), {"--char-hair", "--char-hair-shells", CHAR_HAIR_SHELLS});
+    }
     opt_flag(a, "--world-lighting", p.world_lighting);
     opt_flag(a, "--normal-maps", p.normal_maps); /* its pack: add_relief_pack at launch */
     opt_flag(a, "--dry-highlights", p.dry_highlights);
@@ -182,6 +187,7 @@ std::vector<std::string> build_argv(const Profile &p) {
         a.push_back(LEVEL_LIGHTS_CHEAP_MAX);
     }
     opt_flag(a, "--lamp-shadows", p.lamp_shadows);
+    if (p.lamp_shadows && p.render64) opt_flag(a, "--rt-shadows", p.rt_shadows); /* rays replace their march, 64-bit helper only */
     opt_flag(a, "--world-shadows", p.world_shadows);
     if (p.world_shadows && p.world_shadows_low) {
         a.push_back("--world-shadows-size");
@@ -260,7 +266,7 @@ void add_auto_mesh_pack(std::vector<std::string> &argv, const std::string &dir, 
 
 const char *const RELIEF_PACK_DIR = "relief-pack";
 
-void add_relief_pack(std::vector<std::string> &argv, const std::string &dir, bool found) {
+static void add_relief_pack_only(std::vector<std::string> &argv, const std::string &dir, bool found) {
     size_t flag = argv.size();
     int packs = 0;
     bool listed = false;
@@ -281,6 +287,70 @@ void add_relief_pack(std::vector<std::string> &argv, const std::string &dir, boo
     if (listed || packs >= RUNTIME_MAX_TEXTURE_PACKS) return;
     argv.push_back("--texture-pack");
     argv.push_back(dir);
+}
+
+void add_relief_pack(std::vector<std::string> &argv, const std::string &dir, bool found) {
+    add_relief_pack_only(argv, dir, found);
+    add_char_maps_pack(argv, find_char_maps(path_dir(dir)), dir);
+}
+
+const char *const CHAR_MAPS_DIRS[2] = {"char-maps", "char-maps-all"};
+
+std::string find_char_maps(const std::string &base) {
+    for (const char *name : CHAR_MAPS_DIRS) {
+        const std::string d = path_join(base, name);
+        if (is_dir(d)) return d;
+    }
+    return "";
+}
+
+/* Takes out --char-pbr and the launcher's hair definition (--char-hair --char-hair-shells 0). */
+static void drop_char_pbr(std::vector<std::string> &argv) {
+    for (size_t i = 0; i < argv.size();) {
+        if (argv[i] == "--char-pbr") {
+            argv.erase(argv.begin() + (long)i);
+        } else if (argv[i] == "--char-hair" && i + 2 < argv.size() && argv[i + 1] == "--char-hair-shells" && argv[i + 2] == CHAR_HAIR_SHELLS) {
+            argv.erase(argv.begin() + (long)i, argv.begin() + (long)i + 3);
+        } else {
+            i++;
+        }
+    }
+}
+
+CharMapsPack add_char_maps_pack(std::vector<std::string> &argv, const std::string &dir, const std::string &relief) {
+    size_t flag = argv.size(), first_relief = std::string::npos;
+    bool normal = false, listed = false;
+    int packs = 0;
+    const std::string want = strip_separators(dir), relief_want = strip_separators(relief);
+    for (size_t i = 0; i < argv.size(); i++) {
+        if (argv[i] == "--char-pbr" && flag == argv.size()) flag = i;
+        normal |= argv[i] == "--normal-maps";
+        if (argv[i] == "--texture-pack" && i + 1 < argv.size()) {
+            const std::string v = strip_separators(argv[i + 1]);
+            listed |= (!want.empty() && v == want) || v == CHAR_MAPS_DIRS[0] || v == CHAR_MAPS_DIRS[1]; /* the plain name: relative to the game's folder */
+            if (first_relief == std::string::npos && ((!relief_want.empty() && v == relief_want) || v == RELIEF_PACK_DIR)) first_relief = i;
+            packs++;
+        }
+    }
+    if (flag == argv.size()) return CharMapsPack::None; /* realistic lighting is off */
+    if (!listed && (want.empty() || packs >= RUNTIME_MAX_TEXTURE_PACKS)) {
+        drop_char_pbr(argv);
+        if (want.empty()) return CharMapsPack::Missing;
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            fprintf(stderr, "realistic lighting: %d texture packs already (the runtime's limit), %s left out\n", packs, dir.c_str());
+        }
+        return CharMapsPack::Full;
+    }
+    if (!normal) {
+        argv.insert(argv.begin() + (long)flag + 1, "--normal-maps");
+        if (first_relief != std::string::npos && first_relief > flag) first_relief++;
+    }
+    if (listed) return CharMapsPack::Listed;
+    if (first_relief == std::string::npos) argv.insert(argv.end(), {"--texture-pack", dir});
+    else argv.insert(argv.begin() + (long)first_relief, {"--texture-pack", dir}); /* before the relief: the first match wins */
+    return CharMapsPack::Added;
 }
 
 void add_glyph_pack(std::vector<std::string> &argv, const std::string &dir) {

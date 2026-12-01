@@ -23,7 +23,29 @@ struct ModList {
     std::vector<ModInfo> mods;           /* in load order */
     std::vector<ModCheck> checks;        /* one per mod, same order */
     std::vector<std::string> problems;   /* skipped folders, one line each */
+    /* Why a folder may load nothing (GitHub issue #10; mods_advice): */
+    std::vector<std::string> archives;   /* .zip / .7z / .rar files in it: mods not extracted yet */
+    std::vector<std::string> no_ini;     /* folders in it without a mod.ini */
+    std::string nested;                  /* no mods in it: a folder in it that holds mods ("Mods/mods") */
+    std::string parent;                  /* no mods in it and it has a mod.ini: the folder holding it */
 };
+
+/* The Mods page's warning when no mod (or not every switched-on mod) will load, so picking a
+ * folder alone never looks like it turned mods on. */
+enum class ModsHint {
+    None,       /* at least one mod found is on (or the folder does not exist: the page says so) */
+    NoneOn,     /* mods found, none switched on: the game runs without mods */
+    Nested,     /* no mods; folder holds the mods folder one level deeper: offer it */
+    IsOneMod,   /* no mods; folder is one mod's own folder: offer the folder holding it */
+    Archives,   /* no mods; only archives: extract them */
+    NoModIni,   /* no mods; folders without a mod.ini */
+};
+struct ModsAdvice {
+    ModsHint hint = ModsHint::None;
+    std::string folder;                  /* Nested / IsOneMod: the folder to use instead */
+    std::vector<std::string> missing;    /* switched-on ids not in the folder (they do not run) */
+};
+ModsAdvice mods_advice(const ModList &found, const std::vector<std::string> &enabled);
 
 ModList mods_scan(const std::string &dir);
 std::vector<std::string> mods_enabled(const Profile &p);

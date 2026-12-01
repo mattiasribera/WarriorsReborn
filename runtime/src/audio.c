@@ -5,6 +5,7 @@
  * Linux, WASAPI/DirectSound on Windows). */
 #define _GNU_SOURCE
 #include "audio.h"
+#include "audio_stream.h"
 #include "diaglog.h"
 #include "platform.h"
 #include "resample.h"
@@ -309,6 +310,16 @@ void audio_binaural(const float pos[3], const float front[3], const float top[3]
 }
 
 /* ---- voices ---- */
+static AudioFill hook_fill;
+static void (*hook_attach)(void *ctx), (*hook_release)(void *ctx);
+void audio_set_fill_hooks(AudioFill fill, void (*attach)(void *ctx), void (*release)(void *ctx)) {
+    audio_lock();
+    hook_fill = fill;
+    hook_attach = attach;
+    hook_release = release;
+    audio_unlock();
+}
+
 static void voice_restart(AudioVoice *v) {
     if (v->sa) sa_binaural_reset(v->sa);
     v->fifo_n = 0;
@@ -332,6 +343,7 @@ AudioVoice *voice_new(int channels, uint32_t rate, AudioFill fill, void *ctx) {
     if (v->channels == 2) { v->g[0][0] = 1; v->g[1][1] = 1; }
     else { v->g[0][0] = 1; v->g[0][1] = 1; }
     audio_lock();
+    if (fill && fill == hook_fill && hook_attach) hook_attach(ctx);
     v->next = voices;
     voices = v;
     audio_unlock();
@@ -343,6 +355,7 @@ void voice_free(AudioVoice *v) {
     for (AudioVoice **p = &voices; *p; p = &(*p)->next)
         if (*p == v) { *p = v->next; break; }
     sa_binaural_free(v->sa);
+    if (v->fill && v->fill == hook_fill && hook_release) hook_release(v->ctx);
     audio_unlock();
     free(v);
 }
@@ -761,6 +774,18 @@ static void sdl_write(const int16_t *pcm, int frames) {
 }
 
 /* ---- mixer thread ---- */
+/* The streamed waves' read-ahead (audio_stream.h): reads off the audio lock and the underruns the
+ * voices met (each one a call that output silence instead of waiting for the disk). */
+static void stream_report(const char *prefix) {
+    AStreamStats st;
+    astream_stats(&st);
+    if (!st.opened) return;
+    printf("%s streams: %llu opened, %llu live, %llu reads (%.1f MB, slowest %.1f ms, %llu over 50 ms), "
+           "%llu underruns (%llu frames)\n", prefix, (unsigned long long)st.opened, (unsigned long long)st.live,
+           (unsigned long long)st.reads, st.bytes / 1048576.0, st.max_read_ms, (unsigned long long)st.slow_reads,
+           (unsigned long long)st.underruns, (unsigned long long)st.underrun_frames);
+}
+
 static uint64_t now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -815,6 +840,7 @@ static void *mixer_main(void *arg) {
                    "%.2f us per voice per chunk (%.3f%% of a core per voice); reverb %s: %.1f us per chunk (%.2f%% of a core)\n",
                    resample_name(resampler), us / ch, us / ch / 50, vc / ch, vc ? vus / vc : 0, vc ? vus / vc / 50 : 0,
                    !reverb_on ? "off" : wet ? "on" : "idle", rus / ch, rus / ch / 50);
+            stream_report("[stats] audio");
         }
         nanosleep(&(struct timespec){0, 2 * 1000 * 1000}, NULL);
     }
@@ -849,6 +875,8 @@ void audio_close(void) {
     if (!is_open) return;
     is_open = 0;
     if (running) { running = 0; pthread_join(mixer, NULL); }
+    stream_report("[audio]");
+    astream_shutdown();
     if (dump) {
         wav_finish(dump, dump_bytes);
         fclose(dump);

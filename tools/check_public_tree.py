@@ -42,6 +42,8 @@ ALLOWED_PREFIX_EXT = {("mods/", ".lua")}
 # Files that are allowed despite their extension (own or third-party, licensed assets).
 ALLOWED_FILES = {
     "assets/icon/wonder-wheel.ico",  # drawn by tools/icon/make_icon.py
+    "assets/icon/wr-tile-1024.png",  # the WR icon's full-size renders (vector source assets/icon/wr.svg)
+    "assets/icon/wr-bare-1024.png",
 }
 
 # Patterns that identify a private machine or person. The guard file itself is exempt.

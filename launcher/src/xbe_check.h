@@ -92,5 +92,25 @@ std::string first_run_game_exe(const std::string &ini_dir, const std::string &la
 bool adopt_bundled_xbrun(Profile &p, const std::string &launcher_dir, bool windows);
 CopyCheck check_copy(const Profile &p);
 
+/* ---- Portable folders (#9) ----
+ * A path starting with "/", "\" (also "\\server\share") or a drive ("C:"). Anything else is relative. */
+bool is_absolute_path(const std::string &path);
+/* path relative to base when both are absolute and path lies inside base ("." for base itself),
+ * else path unchanged. With windows, letters compare without case and "/" equals "\"; the rest
+ * keeps its own separators. A path with a ".." part is kept, so a relative path never leaves base. */
+std::string portable_path(const std::string &path, const std::string &base, bool windows);
+/* Every path the profile stores made portable_path: the game program against the launcher's folder
+ * (exe_dir, where xbrun_path resolves it), the disc, hdd, texture/sound/glyph/neon-mask packs, mods
+ * folder and key map against the folder the game runs in (game_dir, where the runtime and
+ * check_copy resolve them). Paths outside those folders stay absolute, so the launcher still
+ * accepts them. Returns whether anything changed. */
+bool make_paths_portable(Profile &p, bool windows);
+/* The command line Play starts (the GUI's launch_argv): build_argv with the resolved button icons,
+ * the auto PlayStation icons, argv[0] = xbrun_path, the characters-hd mesh pack next to the
+ * launcher (in the data folder in the AppImage), the relief pack next to the game (ini_dir when no
+ * game program is set) and the auto GPU vertex programs. It runs in game_dir(p). */
+std::vector<std::string> game_launch_argv(const Profile &p, const std::vector<ControllerPref> &controllers,
+                                          const GpuDetection &gpu, bool playstation_pad, const std::string &ini_dir);
+
 } // namespace launcher
 #endif

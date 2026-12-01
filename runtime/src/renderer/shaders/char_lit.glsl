@@ -10,6 +10,14 @@ layout(set = 1, binding = 0) uniform CharLights {
     vec4 wto[3];                 // light walls: rows, world = wto x (view, 1)
     vec4 wall;                   // the wall map: x0, y0, 1 / cell, 1 = test the walls (RLampLights.walls)
     vec4 wallz;                  // z0, zstep, the receiver's own-wall gap
+    // --char-pbr (char_pbr.glsl; all 0 when off): x 1 = on, y the ambient's weight, z the diffuse
+    // normalisation, w the specular strength; the key, fill and rim lights (unit view direction
+    // towards the light, weight) and world up in view space (RLampLights.pbr_*)
+    vec4 pbr;
+    vec4 pbr_key;
+    vec4 pbr_fill;
+    vec4 pbr_rim;
+    vec4 pbr_up;
 #if defined(HAIR) || defined(SKIN)
     vec4 hair;                   // --hair: world up in view space (unit), strength (RendererConfig.hair)
 #endif

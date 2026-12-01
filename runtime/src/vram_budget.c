@@ -3,9 +3,14 @@
 
 #include <string.h>
 
+uint64_t vb_max_cap(unsigned user_mb, int render64) {
+    if (user_mb) return (uint64_t)user_mb * VB_MIB;
+    return render64 ? VB_MAX_RENDER64 : VB_MAX_INPROC;
+}
+
 void vb_init(VramBudget *b, uint64_t max_cap) {
     memset(b, 0, sizeof *b);
-    b->max_cap = max_cap ? max_cap : 1024 * VB_MIB;
+    b->max_cap = max_cap ? max_cap : VB_MAX_INPROC;
     b->floor = b->max_cap < VB_FLOOR ? b->max_cap : VB_FLOOR;
     b->cap = b->min_cap_seen = b->max_cap;
 }

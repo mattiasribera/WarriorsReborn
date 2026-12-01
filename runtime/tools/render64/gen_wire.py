@@ -40,7 +40,7 @@ QUERY = {
     "renderer_texture_drop_count", "renderer_memory_budget", "renderer_texture_bytes", "renderer_vram",
     "renderer_swapchain_bytes", "renderer_default_pixel_shader", "renderer_pixel_shader_count", "renderer_texture_count",
     "renderer_state_default", "renderer_pipeline_count", "renderer_surface_size", "renderer_surface_count",
-    "renderer_glass_count", "renderer_emission_count", "renderer_relief_count", "renderer_hair_count",
+    "renderer_glass_count", "renderer_emission_count", "renderer_relief_count", "renderer_hair_count", "renderer_hair_shell_count",
     "renderer_skin_count", "renderer_mat_count", "renderer_bloom_on", "renderer_bloom_count", "renderer_taa_on",
     "renderer_taa_count", "renderer_taa_object_draws", "renderer_taa_jitter", "renderer_taa_upscale",
     "renderer_filmic_on", "renderer_filmic_count", "renderer_auto_exposure_on", "renderer_auto_exposure_state",
@@ -52,7 +52,7 @@ QUERY = {
     "renderer_ssao_gtao_on", "renderer_ssgi_on", "renderer_contact_on", "renderer_contact_count", "renderer_lamp_lights_on",
     "renderer_lamp_lights_count", "renderer_light_shafts_on", "renderer_light_shafts_count", "renderer_volfog_on",
     "renderer_volfog_count", "renderer_char_lights_on", "renderer_char_lights_count", "renderer_world_lights_count",
-    "renderer_lamp_shadows_on", "renderer_lamp_wall_map_on", "renderer_lamp_shadows_count",
+    "renderer_lamp_shadows_on", "renderer_lamp_wall_map_on", "renderer_lamp_shadows_count", "renderer_rt_shadows_on",
     "renderer_world_shadow_on", "renderer_world_shadow_count", "renderer_world_shadow_gate", "renderer_soft_on",
     "renderer_soft_count", "renderer_can_present", "renderer_present_info", "renderer_last_timing",
     "renderer_pipeline_report", "renderer_pipeline_counts", "renderer_skin_on", "renderer_skin_stats",
@@ -95,6 +95,9 @@ PAYLOAD = {
     ("renderer_draw_skinned_world_lit", "data"): ("data_bytes", "RW_CAT_SKIN_DATA"),
     ("renderer_draw_skinned_world_lit", "idx"): ("(size_t)ni * 4", "RW_CAT_INDICES"),
     ("renderer_draw_skinned_world_lit", "normals"): ("(size_t)job->nv * 12", "RW_CAT_NORMALS"),
+    ("renderer_draw_skinned_lit", "data"): ("data_bytes", "RW_CAT_SKIN_DATA"),
+    ("renderer_draw_skinned_lit", "idx"): ("(size_t)ni * 4", "RW_CAT_INDICES"),
+    ("renderer_draw_skinned_lit", "normals"): ("(size_t)job->nv * 12", "RW_CAT_NORMALS"),
 }
 # Output parameters of recorded calls: not sent (renderer_end's frame: the recorder adds its hash).
 OUTPUT = {("renderer_end", "out")}
@@ -112,6 +115,8 @@ CODEC = {
     ("renderer_draw_skinned", "consts"): ("skin_consts", ""),
     ("renderer_draw_skinned_world_lit", "ins"): ("skin_prog", "ins ? (size_t)job->nins * 16 : 0"),
     ("renderer_draw_skinned_world_lit", "consts"): ("skin_consts", ""),
+    ("renderer_draw_skinned_lit", "ins"): ("skin_prog", "ins ? (size_t)job->nins * 16 : 0"),
+    ("renderer_draw_skinned_lit", "consts"): ("skin_consts", ""),
 }
 # Codecs whose reader returns the parameter's pointer (const void *rw_get_<codec>(RwReader *)).
 CODEC_PTR = {"base", "skin_prog", "skin_consts"}
@@ -132,6 +137,7 @@ STICKY = {"renderer_configure", "renderer_init", "renderer_set_texture_budget", 
           "renderer_set_parallax", "renderer_set_relief_height", "renderer_set_relief", "renderer_set_emission",
           "renderer_set_hair", "renderer_set_skin", "renderer_set_eye_open", "renderer_gamma_ramp",
           "renderer_fps_overlay_text", "renderer_material_map", "renderer_lamp_wall_map", "renderer_set_relief_glossy",
+          "renderer_set_relief_pbr", "renderer_set_hair_shell",
           "renderer_taa_render_size", "renderer_taa_sharpness", "renderer_saturation", "renderer_hdr_levels"}
 # Hand-written hooks in render_rec.c around these calls (rr_pre_<name> / rr_post_<name>).
 PRE_HOOK = {"renderer_begin"}
@@ -153,7 +159,8 @@ LOCAL_HOOK = {"renderer_set_frame_time"}
 # the value), RR_LOOP_LATER the caller does not need it now (fire-and-forget: the recording gets the decoder's
 # value), RR_LOOP_SKIP no record at all (a call without effect: a texture looked up again in the same frame).
 # rr_loop_told_<name>(args, ret) then sees every result.
-LOOP_ASK = {"renderer_texture_find", "renderer_texture_create", "renderer_draw_skinned", "renderer_draw_skinned_world_lit"}
+LOOP_ASK = {"renderer_texture_find", "renderer_texture_create", "renderer_draw_skinned", "renderer_draw_skinned_world_lit",
+            "renderer_draw_skinned_lit"}
 
 # Draw-state setters (render_wire.c ds_ids, RW_REC_DRAW_STATE): their loopback branch packs the arguments as
 # their record's payload would carry them and hands them to rr_ds_call (render_rec.c), with no record writer

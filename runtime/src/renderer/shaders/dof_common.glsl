@@ -52,13 +52,14 @@ bool is_char(ivec2 p) {
     float dc = view_dist(c), ds = view_dist(depth_at(q));
     return abs(dc - ds) <= 0.02 + 0.01 * ds;
 }
-// The pixel's CoC: none on a character; with a speaker (pc.spk.x > 0, the range is around him), a
+// The pixel's CoC: none on a character; with a speaker (pc.spk.x > 0 and the focus state's source 3:
+// the range is around him; dof.c dof_focus_source), a
 // character gets his own CoC times char_blur, at most char_cap of the far limit, times the speaker's
 // weight (dof.c dof_coc_speaker): the speaker sharp, the others soft, never as soft as the background.
 float pixel_coc(ivec2 p, vec2 r) {
     float d = view_dist(depth_at(p));
     if (!is_char(p)) return coc_px(d, r);
-    if (!(pc.spk.x > 0.0)) return 0.0;
+    if (!(pc.spk.x > 0.0) || texelFetch(fstate, ivec2(0), 0).z < 2.5) return 0.0;   // the range is no speaker's
     float ns = max(r.x, pc.focus.x), fs = max(r.y, ns), g = d < ns ? ns : fs;
     float cap = pc.spk.w * pc.coc.x * clamp(pc.coc.z / g, pc.coc.w, 1.0);
     return clamp(coc_px(d, r) * pc.spk.z, -cap, cap) * pc.spk.x;

@@ -60,6 +60,12 @@ typedef struct {
     uint32_t ni;
 } HairMesh;
 
+/* --char-hair (char_hair.h): from now on (on) the mask's strand direction runs away from the crown
+ * along the head, blended with gravity (char_hair_strand_dir: the crown is the top of the head's hair,
+ * a little behind the head's centre), instead of straight down the head (back from the face on the
+ * crown). Off (the default): --hair's direction. Masks already made keep theirs. */
+void hair_set_flow_crown(int on);
+
 /* The mask's size for a w x h skin. */
 void hair_mask_size(uint32_t w, uint32_t h, uint32_t *mw, uint32_t *mh);
 

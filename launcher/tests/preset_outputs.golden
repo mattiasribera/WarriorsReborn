@@ -110,6 +110,8 @@ hair = false
 skin = false
 eyes = false
 cloth = false
+char_pbr = false
+char_hair = false
 world_lighting = false
 normal_maps = false
 dry_highlights = false
@@ -118,6 +120,7 @@ level_lights = false
 level_lights_cheap = false
 fire_light = false
 lamp_shadows = false
+rt_shadows = false
 world_shadows = false
 world_shadows_low = false
 light_shafts = false
@@ -142,7 +145,7 @@ neon_glow_strength = -1
 taa_sharpness = -1
 saturation = 1
 === 1
-ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--draw-distance|1.5|--prop-detail|2|--fx-scale|2|--skip-intro
+ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--draw-distance|1.5|--prop-detail|2|--fx-scale|2|--skip-intro
 INI
 # warriors-launcher profiles (see launcher/README.md)
 [launcher]
@@ -253,6 +256,8 @@ hair = false
 skin = false
 eyes = false
 cloth = false
+char_pbr = true
+char_hair = true
 world_lighting = false
 normal_maps = false
 dry_highlights = false
@@ -261,6 +266,7 @@ level_lights = false
 level_lights_cheap = false
 fire_light = false
 lamp_shadows = false
+rt_shadows = false
 world_shadows = false
 world_shadows_low = false
 light_shafts = false
@@ -285,7 +291,7 @@ neon_glow_strength = -1
 taa_sharpness = -1
 saturation = 1
 === 2
-ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--taa-upscale|ultra|--dynres|auto|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro
+ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--taa-upscale|ultra|--dynres|auto|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro
 INI
 # warriors-launcher profiles (see launcher/README.md)
 [launcher]
@@ -396,6 +402,8 @@ hair = true
 skin = true
 eyes = true
 cloth = true
+char_pbr = true
+char_hair = true
 world_lighting = true
 normal_maps = true
 dry_highlights = true
@@ -404,6 +412,7 @@ level_lights = true
 level_lights_cheap = false
 fire_light = true
 lamp_shadows = false
+rt_shadows = false
 world_shadows = true
 world_shadows_low = false
 light_shafts = true
@@ -428,7 +437,7 @@ neon_glow_strength = -1
 taa_sharpness = -1
 saturation = 1
 === 3
-ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro
+ARGV /opt/warriors/xbrun|/opt/warriors/disc/default.xbe|/opt/warriors/disc|--resolution|1920x1080|--widescreen|--fullscreen|--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro
 INI
 # warriors-launcher profiles (see launcher/README.md)
 [launcher]
@@ -539,6 +548,8 @@ hair = true
 skin = true
 eyes = true
 cloth = true
+char_pbr = true
+char_hair = true
 world_lighting = true
 normal_maps = true
 dry_highlights = true
@@ -547,6 +558,7 @@ level_lights = true
 level_lights_cheap = false
 fire_light = true
 lamp_shadows = true
+rt_shadows = false
 world_shadows = true
 world_shadows_low = false
 light_shafts = true
@@ -682,6 +694,8 @@ hair = true
 skin = true
 eyes = true
 cloth = true
+char_pbr = false
+char_hair = false
 world_lighting = true
 normal_maps = true
 dry_highlights = true
@@ -690,6 +704,7 @@ level_lights = true
 level_lights_cheap = true
 fire_light = true
 lamp_shadows = false
+rt_shadows = false
 world_shadows = true
 world_shadows_low = true
 light_shafts = false

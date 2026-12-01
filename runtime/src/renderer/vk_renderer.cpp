@@ -73,6 +73,7 @@
 #include "tex_lru.h"
 #include "pipe_cache.h"
 #include "vk_caps.h"
+#include "../rt_shadows.h"
 extern "C" {
 #include "../fps_overlay.h"
 #include "../gamma_ramp.h"
@@ -80,6 +81,9 @@ extern "C" {
 #include "../fsr.h"
 #include "../hdr.h"
 #include "../taa.h"
+extern "C" {
+#include "../gpu_skin.h"
+}
 #include "vrs.h"
 #include <vulkan/vulkan.h>
 #include "../platform.h"
@@ -202,6 +206,23 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount
 #include "geom_lit_relief_mat_frag.h"
 #include "geom_lit_hair_mat_frag.h"
 #include "geom_lit_relief_hair_mat_frag.h"
+// --rt-shadows: the same variants with the ray-query lamp shadows (Vulkan 1.2 SPIR-V), the casters' positions
+#include "geom_rt_frag.h"
+#include "geom_emit_rt_frag.h"
+#include "geom_lit_rt_frag.h"
+#include "geom_lit_emit_rt_frag.h"
+#include "geom_lit_relief_rt_frag.h"
+#include "geom_lit_hair_rt_frag.h"
+#include "geom_lit_relief_hair_rt_frag.h"
+#include "geom_lit_skin_rt_frag.h"
+#include "geom_lit_relief_skin_rt_frag.h"
+#include "geom_lit_hair_skin_rt_frag.h"
+#include "geom_lit_relief_hair_skin_rt_frag.h"
+#include "geom_lit_mat_rt_frag.h"
+#include "geom_lit_relief_mat_rt_frag.h"
+#include "geom_lit_hair_mat_rt_frag.h"
+#include "geom_lit_relief_hair_mat_rt_frag.h"
+#include "rt_verts_comp.h"
 #include "vsh_skin_comp.h"
 #include "skin_faces_comp.h"
 #include "skin_normals_comp.h"
@@ -273,6 +294,11 @@ VK_INSTANCE_FNS(DECLARE)
 VK_DEVICE_FNS(DECLARE)
 VK_SURFACE_FNS(DECLARE)
 VK_SWAPCHAIN_FNS(DECLARE)
+// --rt-shadows: resolved after vkCreateDevice when the device has them (rt_device).
+#define VK_RT_FNS(X)                                                                                \
+    X(vkCreateAccelerationStructureKHR) X(vkDestroyAccelerationStructureKHR) X(vkGetAccelerationStructureBuildSizesKHR) \
+    X(vkCmdBuildAccelerationStructuresKHR) X(vkGetAccelerationStructureDeviceAddressKHR) X(vkGetBufferDeviceAddress)
+VK_RT_FNS(DECLARE)
 
 namespace {
 
@@ -325,6 +351,7 @@ struct Op {
     float emit[4];           // EMIT_SHAPE: strength, bloom light mask weight, stage, 0 (push[3] stays the light mask)
     uint32_t relief_tex[2];  // renderer_set_relief: the normal and specular maps (RELIEF_SHAPE once lit)
     uint32_t hair_tex;       // renderer_set_hair: the hair mask (HAIR_SHAPE once lit as a character)
+    float hair_shell[4];     // --char-hair: renderer_set_hair_shell (the hair variants' push words 12..15)
     uint32_t skin_tex;       // renderer_set_skin: the skin mask (SKIN_SHAPE once lit as a character)
     float relief[4];         // normal strength, specular strength, stage + 4 x flags, baked-light weight
     float eye_open;          // --eyes: renderer_set_eye_open (the material variants' push words 8..11: open, 0, 0, 0)
@@ -616,12 +643,12 @@ struct Overlay {
 // the frame's render pass are separated by the scene marks before them (GP_SCENE: the title's
 // draws, with every per-draw feature: world and character lighting, relief, hair, skin...).
 enum GpPass : uint8_t {
-    GP_SKIN_IN, GP_SKIN, GP_SKIN_NORMALS, GP_SKIN_OUT, GP_PREP, GP_TARGETS, GP_COVER, GP_WSHADOW, GP_CHARS, GP_SURF, GP_TAAVEL, GP_SCENE, GP_SOFT, GP_BLOOM, GP_SPLASH, GP_LAMP,
+    GP_SKIN_IN, GP_SKIN, GP_SKIN_NORMALS, GP_SKIN_OUT, GP_PREP, GP_RT_BUILD, GP_TARGETS, GP_COVER, GP_WSHADOW, GP_CHARS, GP_SURF, GP_TAAVEL, GP_SCENE, GP_SOFT, GP_BLOOM, GP_SPLASH, GP_LAMP,
     GP_CONTACT, GP_AO, GP_SSGI, GP_COMPOSITE, GP_SHAFT, GP_FOG_WALLS, GP_FOG_INJECT, GP_FOG_INTEG, GP_FOG_COMP, GP_WET, GP_FILMIC, GP_GLASS,
     GP_GRAB, GP_TAA, GP_FSR3_MASK, GP_FSR3_PREP, GP_FSR3_PYR, GP_FSR3_SC, GP_FSR3_REACT, GP_FSR3_INSTAB, GP_FSR3_ACC, GP_RAIN, GP_SKY, GP_VRS, GP_PREV, GP_DOWNSAMPLE, GP_SHARPEN, GP_FSR, GP_GAMMA, GP_FG, GP_BLIT, GP_COUNT
 };
 static const char *const gp_name[GP_COUNT] = {
-    "skinning inputs", "skinning programs", "skinning normals", "skinning copies", "light updates", "title targets (shadow maps)",
+    "skinning inputs", "skinning programs", "skinning normals", "skinning copies", "light updates", "rt build", "title targets (shadow maps)",
     "rain cover", "world shadows", "character mask",
     "sssr surfaces", "taa velocity", "scene draws", "soft particles", "bloom", "rain splashes", "lamp lights",
     "contact shadows", "ambient occlusion", "bounce light (ssgi)", "light/ao composite", "light shafts", "fog light walls", "fog inject",
@@ -823,10 +850,33 @@ struct Taa {
     uint64_t next_id = 0;
     std::unordered_map<uint64_t, uint32_t> ids_now, ids_prev, seen;
     std::vector<float> pose_now, pose_prev;
+    // kept: where the previous clip positions are. VEL_KEPT: last frame's
+    // output of the draw, kept by the skinning pass (prev: its first position in kept[kept_r]);
+    // VEL_RESKIN: its job run again with last frame's constants (prev: pending, the constants; after
+    // taa_poses, the first of the positions that run keeps in kept[kept_w]).
+    enum : uint8_t { VEL_KEPT = 1, VEL_RESKIN = 2 };
     struct VelDraw {
-        uint32_t op, cur, prev;   // pending (taa_pose): its job and last frame's constants; after taa_poses: the outputs
+        uint32_t op, cur, prev;   // pending (taa_pose): its job and prev; after taa_poses: its output (cur) and prev
+        uint8_t kept;
+        uint64_t key;             // its identity key (XB_TAA_KEPT_CHECK)
     };
     std::vector<VelDraw> vel;
+    // The skinning pass's kept positions (Skin.kept): per identified draw this frame (the first
+    // kept_nv; key as ids_now) and last frame's (kept_prev, valid when kept_written: that frame
+    // recorded its skinning pass).
+    std::unordered_map<uint64_t, GskPrevOut> kept_now, kept_prev;
+    uint32_t kept_nv = 0;
+    int vel_prev_buf = -1, vel_cur_buf = 0;   // taa_poses: Skin.kept_r and kept_w of the frame (taa_vel_record)
+    bool kept_written = false, kept_recorded = false;
+    uint32_t vel_kept = 0, vel_reskin = 0;   // the frame's draws by source (XB_TAA_KEPT_LOG)
+    // XB_TAA_KEPT_CHECK=1 (a debug check; host-visible kept buffers, the device waited each frame):
+    // each VEL_KEPT draw's job is also run again with last frame's constants (the old way) into this
+    // frame's kept buffer; the next frame compares the two (taa_kept_check).
+    struct KeptCheck {
+        int buf_a, buf_b;
+        uint32_t at_a, at_b, nv;
+    };
+    std::vector<KeptCheck> check;
     bool vel_ok = false, vel_live = false;
     Image vel_img, vel_depth;
     VkRenderPass vel_pass = VK_NULL_HANDLE;
@@ -1188,6 +1238,9 @@ struct LampShadowGpu {   // shaders/geom.frag LampShadows (std430)
     float eye[4];        // the camera (world)
     float wall[4];       // the wall map: x0, y0, 1 / cell, 1 = loaded
     float wallz[4];      // z0, zstep, the receiver's own wall: no wall test nearer than this (world units)
+    float rt[4];         // --rt-shadows: 1 = trace this frame, the frame's light jitter (unit disk), the light's size
+    float rt_row[3][4];  // --rt-shadows: clip (x, y, w, 1) -> world (renderer_rt_frame)
+    float rt_vp[4];      // --rt-shadows: the scene's viewport: x0, y0, 1 / width, 1 / height (target pixels; 0: unknown)
 };
 struct LampShadow {
     bool ok = false;
@@ -1196,6 +1249,42 @@ struct LampShadow {
     RLampShadows p{};        // its argument
     bool loaded = false;     // the buffer holds lights (a frame without any clears them)
     uint32_t executed = 0;   // lights of the last frame
+};
+// --rt-shadows (RendererConfig.rt_shadows, renderer_rt_frame; src/rt_shadows.h): the frame's
+// RENDERER_RT_CASTER draws as one bottom-level acceleration structure in world space (rebuilt every
+// frame from the frame's vertices: rt_verts.comp takes them through clip_to_world into pos) under a
+// one-instance top-level one, bound at set 0, binding 9 of every geometry pipeline (the *_rt_frag
+// variants, which trace it in lamp_shadow when LampShadowGpu.rt[0] is set). Per frame slot, grown on
+// demand (the slot's previous frame has completed when it is rewritten).
+const int MAX_FRAMES_IN_FLIGHT_RT = 3;   // MAX_FRAMES_IN_FLIGHT (defined with the frame slots below)
+struct RtSlot {
+    Buffer pos;       // device-local: the casters' world positions (vec4 per compact vertex)
+    Buffer idx;       // host-visible: their triangles (rebased indices)
+    Buffer ranges;    // host-visible: RtDrawRange as uvec4, in dst_first order
+    Buffer blas_buf, tlas_buf, scratch, inst;   // structure storage, build scratch, the one instance (host-visible)
+    VkAccelerationStructureKHR blas = VK_NULL_HANDLE, tlas = VK_NULL_HANDLE;
+    uint32_t nv_cap = 0, ni_cap = 0, nr_cap = 0;   // pos, idx and ranges capacities
+    uint32_t tri_cap = 0;                         // blas_buf / scratch sized for this many triangles (and nv_cap vertices)
+    VkDescriptorSet set = VK_NULL_HANDLE;         // rt_verts.comp's buffers
+};
+struct Rt {
+    int reason = RT_OFF_NOT_ASKED;   // rt_shadows_decide at create_device, RT_OFF_SETUP after a failed rt_init
+    bool on = false;                 // the device has it and the resources exist: binding 9, the *_rt_frag variants
+    RtSlot slot[MAX_FRAMES_IN_FLIGHT_RT];
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkDeviceSize scratch_align = 256;
+    bool marked = false;   // renderer_rt_frame called in the frame being recorded
+    RRtFrame p{};
+    bool trace = false;    // this frame traces (marked, casters, built): LampShadowGpu.rt[0]
+    float vp[4] = {};      // the casters' viewport in target pixels (LampShadowGpu.rt_vp)
+    uint32_t frame = 0;    // traced frames (the light jitter's sequence)
+    std::vector<uint32_t> idx;        // the frame's input (rt_prepare)
+    std::vector<RtDrawRange> ranges;
+    RtBlasInput in{};
+    uint32_t casters = 0, logged = 0;
 };
 // The level's wall map (renderer_lamp_wall_map, light-walls.md): an
 // R16G16_UINT image (a 1x1 empty one until a level's) at set 0, binding 8 of every geometry pipeline
@@ -1289,6 +1378,7 @@ struct Relief {
     float p[4] = {0, 0, 0, 0};
     bool dry = false;              // renderer_set_relief_dry
     bool glossy = false;           // renderer_set_relief_glossy (flag 16: the glass's surface pass)
+    bool pbr = false;              // renderer_set_relief_pbr (flag 32: a "pbr" contract specular map)
     bool height = false;           // renderer_set_relief_height
     float parallax = 0;            // renderer_set_parallax
     uint32_t executed = 0;         // relief draws in the last frame
@@ -1306,6 +1396,8 @@ struct Hair {
     VkShaderModule fs = VK_NULL_HANDLE, relief_fs = VK_NULL_HANDLE;
     uint32_t tex = 0;              // renderer_set_hair's current mask
     uint32_t executed = 0;         // hair draws in the last frame
+    float shell[4] = {};           // --char-hair: renderer_set_hair_shell's current words
+    uint32_t shells = 0;           // --char-hair: shell draws (shell[0] > 0) in the last frame
 };
 const uint32_t HAIR_SHAPE = 1u << 29;
 // Pipeline variants (geom_resources, the pipeline cache records): 0 plain, 1 emissive, 2 relief,
@@ -1518,6 +1610,7 @@ struct Chars {
 // signals. A slot is reused only after renderer_begin (or record_frame) has waited for that fence,
 // so its buffers are rewritten, grown and its descriptor pool reset without waiting for the device.
 const int MAX_FRAMES_IN_FLIGHT = 3;
+static_assert(MAX_FRAMES_IN_FLIGHT_RT == MAX_FRAMES_IN_FLIGHT, "one --rt-shadows slot per frame slot");
 static_assert(sizeof(Overlay::stamped) == MAX_FRAMES_IN_FLIGHT, "one overlay timestamp pair per frame slot");
 struct FrameSlot {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -1587,6 +1680,14 @@ struct Skin {
     std::unordered_map<const void *, uint32_t> prog_at;   // instruction words already copied this frame
     std::vector<VkBufferCopy> regions;
     VkDescriptorSet set = VK_NULL_HANDLE;
+    // --taa's kept clip positions (vsh_skin.comp binding 11: a job with pad = n + 1 also writes its
+    // positions there from position n; vec4 each). A ring of KEPT_RING buffers, one per recorded
+    // frame (kept_w: the frame being recorded writes it; kept_r: the last recorded frame's), so a
+    // buffer is written or reallocated only once every frame that read it has completed
+    // (MAX_FRAMES_IN_FLIGHT + 1).
+    static const int KEPT_RING = 4;
+    Buffer kept[KEPT_RING];
+    int kept_w = 0, kept_r = -1;
     // The last completed frame (renderer_skin_stats) and the debug readback (renderer_end).
     float gpu_ms = 0;
     uint32_t draws = 0, vertices = 0, rec_draws = 0, rec_vertices = 0;
@@ -1737,6 +1838,8 @@ struct State {
     RPixelShader cur_ps{};
     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 32] = "";   // "<device> (driver X.Y.Z)"
     char caps[512] = "";   // renderer_vk_caps (src/renderer/vk_caps.h)
+    uint32_t cap_bits = 0;   // its VK_CAP_* features (0 when unknown)
+    uint32_t inst_api = VK_API_VERSION_1_0;   // the instance's apiVersion (1.2 only for --rt-shadows: rt_instance_api)
     char error[256] = "";
     std::vector<Op> ops;   // current frame
     VertexSink verts;
@@ -1774,6 +1877,7 @@ struct State {
     Contact contact;
     CharLit charlit;
     LampShadow lshadow;
+    Rt rt;
     WallMap walls;
     WorldShadow wshadow;
     Emit emit;
@@ -1984,10 +2088,59 @@ int load_loader() {
     return 0;
 }
 
+// --rt-shadows: the instance asks for Vulkan 1.2 (ray queries need its SPIR-V and device addresses)
+// only when the configuration wants them, the renderer is 64-bit, the loader has 1.2 and a device
+// offers Vulkan 1.2 with VK_KHR_ray_query and VK_KHR_acceleration_structure (probed through a 1.0
+// instance); otherwise 1.0 as always.
+static uint32_t rt_instance_api() {
+    if (!cfg.rt_shadows || !cfg.lamp_shadow || sizeof(void *) != 8) return VK_API_VERSION_1_0;
+    auto enum_version = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    uint32_t loader = 0;
+    if (!enum_version || enum_version(&loader) != VK_SUCCESS || loader < VK_API_VERSION_1_2) return VK_API_VERSION_1_0;
+    VkInstance probe = keep_drivers;
+    if (!probe) {
+        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        app.apiVersion = VK_API_VERSION_1_0;
+        VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ci.pApplicationInfo = &app;
+        if (vkCreateInstance(&ci, nullptr, &probe) != VK_SUCCESS) return VK_API_VERSION_1_0;
+    }
+    auto enum_devs = (PFN_vkEnumeratePhysicalDevices)vkGetInstanceProcAddr(probe, "vkEnumeratePhysicalDevices");
+    auto get_props = (PFN_vkGetPhysicalDeviceProperties)vkGetInstanceProcAddr(probe, "vkGetPhysicalDeviceProperties");
+    auto enum_ext = (PFN_vkEnumerateDeviceExtensionProperties)vkGetInstanceProcAddr(probe, "vkEnumerateDeviceExtensionProperties");
+    bool any = false;
+    uint32_t n = 0;
+    if (enum_devs && get_props && enum_ext && enum_devs(probe, &n, nullptr) == VK_SUCCESS && n) {
+        std::vector<VkPhysicalDevice> devs(n);
+        if (enum_devs(probe, &n, devs.data()) >= VK_SUCCESS)
+            for (uint32_t i = 0; i < n && !any; i++) {
+                VkPhysicalDeviceProperties p;
+                get_props(devs[i], &p);
+                uint32_t ne = 0;
+                if (VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion), 0) < VK_API_VERSION_1_2 ||
+                    enum_ext(devs[i], nullptr, &ne, nullptr) != VK_SUCCESS)
+                    continue;
+                std::vector<VkExtensionProperties> e(ne);
+                if (enum_ext(devs[i], nullptr, &ne, e.data()) < VK_SUCCESS) continue;
+                bool rq = false, as = false;
+                for (uint32_t k = 0; k < ne; k++) {
+                    rq |= !strcmp(e[k].extensionName, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                    as |= !strcmp(e[k].extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+                }
+                any = rq && as;
+            }
+    }
+    if (probe != keep_drivers) {
+        auto destroy = (PFN_vkDestroyInstance)vkGetInstanceProcAddr(probe, "vkDestroyInstance");
+        if (destroy) destroy(probe, nullptr);
+    }
+    return any ? VK_API_VERSION_1_2 : VK_API_VERSION_1_0;
+}
+
 int create_instance() {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "xbrun";
-    app.apiVersion = VK_API_VERSION_1_0;
+    app.apiVersion = s.inst_api = rt_instance_api();
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
     bool want_surface = cfg.create_surface && cfg.instance_ext_count;
@@ -2304,6 +2457,7 @@ void query_caps() {
             if (c.core_without_bit || (c.offered && (!c.flag || !get_features2 || *c.flag))) r.features |= c.bit;
     }
     vk_caps_format(s.caps, sizeof s.caps, &r);
+    s.cap_bits = r.features_known ? r.features : 0;
 }
 
 // First device with a graphics queue, discrete GPUs before others; with a window surface, one
@@ -2425,6 +2579,7 @@ int create_device() {
     VkPhysicalDeviceFeatures have{}, want{};
     vkGetPhysicalDeviceFeatures(s.phys, &have);
     want.depthClamp = have.depthClamp;
+    want.shaderClipDistance = have.shaderClipDistance;   // the near-plane clip (geom.vert)
     s.depth_clamp = have.depthClamp;
     // BC1-3 (DXT1/3/5): the feature implies sampling support for all BC formats.
     want.textureCompressionBC = have.textureCompressionBC;
@@ -2445,7 +2600,7 @@ int create_device() {
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
     di.pEnabledFeatures = &want;
-    const char *dev_ext[10];
+    const char *dev_ext[16];
     uint32_t n_ext = 0;
     if (s.surface) dev_ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     memory_budget_ext = get_memprops2 && has_device_ext(s.phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
@@ -2495,6 +2650,45 @@ int create_device() {
             s.fg.pw = true;
         }
     }
+    // --rt-shadows (rt_shadows_decide): acceleration structures and ray queries with their dependencies
+    // (core in Vulkan 1.2: buffer device addresses, SPIR-V 1.4, descriptor indexing; the instance asked
+    // for 1.2: rt_instance_api), only when everything is there; otherwise the device is as without it.
+    VkPhysicalDeviceVulkan12Features v12f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR asf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR rqf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    {
+        RtCaps rc{};
+        rc.want = cfg.rt_shadows;
+        rc.bits64 = sizeof(void *) == 8;
+        rc.lamp_shadow = cfg.lamp_shadow;
+        auto enum_version = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+        if (!enum_version || enum_version(&rc.loader) != VK_SUCCESS) rc.loader = 0;
+        rc.api = props.apiVersion;
+        rc.ray_query = (s.cap_bits & VK_CAP_RAY_QUERY) != 0;
+        rc.accel = (s.cap_bits & VK_CAP_ACCELERATION_STRUCTURE) != 0;
+        rc.deferred = has_device_ext(s.phys, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        if (rc.want && get_features2 && s.inst_api >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2) {
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            f2.pNext = &v12f;
+            get_features2(s.phys, &f2);
+            rc.bda = v12f.bufferDeviceAddress == VK_TRUE;
+        }
+        s.rt.reason = rt_shadows_decide(&rc);
+        if (s.rt.reason == RT_ON && s.inst_api < VK_API_VERSION_1_2) s.rt.reason = RT_OFF_SETUP;   // the probe saw no such device
+        if (s.rt.reason == RT_ON) {
+            v12f = VkPhysicalDeviceVulkan12Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            v12f.bufferDeviceAddress = VK_TRUE;
+            asf.accelerationStructure = VK_TRUE;
+            rqf.rayQuery = VK_TRUE;
+            rqf.pNext = (void *)di.pNext;
+            asf.pNext = &rqf;
+            v12f.pNext = &asf;
+            di.pNext = &v12f;
+            dev_ext[n_ext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+            dev_ext[n_ext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+            dev_ext[n_ext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        }
+    }
     di.enabledExtensionCount = n_ext;
     di.ppEnabledExtensionNames = n_ext ? dev_ext : nullptr;
     budget_heap = -1;
@@ -2514,6 +2708,12 @@ int create_device() {
         cmd_set_depth_write = (PFN_vkCmdSetDepthWriteEnableEXT)vkGetDeviceProcAddr(s.dev, "vkCmdSetDepthWriteEnableEXT");
         cmd_set_depth_compare = (PFN_vkCmdSetDepthCompareOpEXT)vkGetDeviceProcAddr(s.dev, "vkCmdSetDepthCompareOpEXT");
         s.eds = cmd_set_cull_mode && cmd_set_depth_test && cmd_set_depth_write && cmd_set_depth_compare;
+    }
+    if (s.rt.reason == RT_ON) {   // --rt-shadows
+#define LOAD_RT(fn) fn = (PFN_##fn)vkGetDeviceProcAddr(s.dev, #fn);
+        VK_RT_FNS(LOAD_RT)
+#define HAVE_RT(fn) &&fn
+        if (!(true VK_RT_FNS(HAVE_RT))) s.rt.reason = RT_OFF_SETUP;
     }
     wait_for_present = s.fg.pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(s.dev, "vkWaitForPresentKHR") : nullptr;
     create_render_pass2 = nullptr;
@@ -2849,6 +3049,10 @@ void next_slot() {
     s.cmd = cur().cmd;
 }
 
+VkShaderModule shader(const uint32_t *code, size_t bytes);
+// A geometry fragment variant: its --rt-shadows build (*_rt_frag: the ray-query lamp shadows, binding 9)
+// when the device has them (s.rt.on), else the plain one.
+#define GEOM_FS(name) (s.rt.on ? shader(name##_rt_frag, sizeof name##_rt_frag) : shader(name##_frag, sizeof name##_frag))
 VkShaderModule shader(const uint32_t *code, size_t bytes) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = bytes;
@@ -2886,22 +3090,25 @@ int create_texture_state() {
     // Binding 5: the lamp shadows' lights (LampShadow; the programs buffer when they are off).
     // Bindings 6 and 7: the world shadow map and its parameters (WorldShadow; white and the
     // programs buffer when off). Binding 8: the lamp shadows' wall map (white when off).
-    VkDescriptorSetLayoutBinding b[RENDERER_STAGES + 5];
+    // Binding 9 (--rt-shadows, s.rt.on only): the frame slot's top-level acceleration structure.
+    VkDescriptorSetLayoutBinding b[RENDERER_STAGES + 6];
     for (uint32_t i = 0; i <= RENDERER_STAGES + 1; i++)
         b[i] = {i, i < RENDERER_STAGES ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                 VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     b[RENDERER_STAGES + 2] = {RENDERER_STAGES + 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     b[RENDERER_STAGES + 3] = {RENDERER_STAGES + 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     b[RENDERER_STAGES + 4] = {RENDERER_STAGES + 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[RENDERER_STAGES + 5] = {RENDERER_STAGES + 5, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = RENDERER_STAGES + 5;
+    li.bindingCount = RENDERER_STAGES + (s.rt.on ? 6 : 5);
     li.pBindings = b;
     if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &s.set_layout) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout failed");
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAME_SETS * (RENDERER_STAGES + 2)},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * MAX_FRAME_SETS}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAME_SETS * (RENDERER_STAGES + 2)},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * MAX_FRAME_SETS},
+                                  {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAME_SETS}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = MAX_FRAME_SETS;
-    pi.poolSizeCount = 2;
+    pi.poolSizeCount = s.rt.on ? 3 : 2;
     pi.pPoolSizes = ps;
     for (int i = 0; i < s.nframes; i++)
         if (VKC(vkCreateDescriptorPool, s.dev, &pi, nullptr, &s.frames[i].set_pool) != VK_SUCCESS) return fail("vkCreateDescriptorPool failed");
@@ -3010,7 +3217,7 @@ bool geom_resources(uint32_t key, uint32_t var) {
         return false;
     }
     if (!s.vs) s.vs = shader(geom_vert, sizeof geom_vert);
-    if (!s.fs) s.fs = shader(geom_frag, sizeof geom_frag);
+    if (!s.fs) s.fs = GEOM_FS(geom);
     const bool soft = key & SOFT_KEY;
     const bool lit = (key & CHARLIT_KEY) && !soft;
     if (lit && !s.charlit.ok) {
@@ -3021,8 +3228,9 @@ bool geom_resources(uint32_t key, uint32_t var) {
     if (emit && !emit_layout) {
         // set 1: the mask in binding 0; lit: set 1 the lights, set 2 the mask
         VkDescriptorSetLayout sets[3] = {s.set_layout, lit ? s.charlit.set_layout : s.set_layout, s.set_layout};
-        // --eyes, --cloth: the material variants read one more vec4 (the eyes' openness)
-        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, lit && (cfg.eyes > 0 || cfg.cloth > 0) ? 48u : 32u};
+        // --eyes, --cloth: the material variants read one more vec4 (the eyes' openness); lit: the hair
+        // variants read --char-hair's shell words after it (renderer_set_hair_shell; zero without it)
+        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, lit ? 64u : 32u};
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         li.setLayoutCount = lit ? 3 : 2;
         li.pSetLayouts = sets;
@@ -3033,11 +3241,11 @@ bool geom_resources(uint32_t key, uint32_t var) {
             return false;
         }
     }
-    if (emit && !lit && !s.emit.fs) s.emit.fs = shader(geom_emit_frag, sizeof geom_emit_frag);
-    if (var == VAR_EMIT && lit && !s.emit.lit_fs) s.emit.lit_fs = shader(geom_lit_emit_frag, sizeof geom_lit_emit_frag);
-    if (relief && !hair && !skin && !s.relief.fs) s.relief.fs = shader(geom_lit_relief_frag, sizeof geom_lit_relief_frag);
-    if (hair && !skin && !relief && !s.hair.fs) s.hair.fs = shader(geom_lit_hair_frag, sizeof geom_lit_hair_frag);
-    if (hair && !skin && relief && !s.hair.relief_fs) s.hair.relief_fs = shader(geom_lit_relief_hair_frag, sizeof geom_lit_relief_hair_frag);
+    if (emit && !lit && !s.emit.fs) s.emit.fs = GEOM_FS(geom_emit);
+    if (var == VAR_EMIT && lit && !s.emit.lit_fs) s.emit.lit_fs = GEOM_FS(geom_lit_emit);
+    if (relief && !hair && !skin && !s.relief.fs) s.relief.fs = GEOM_FS(geom_lit_relief);
+    if (hair && !skin && !relief && !s.hair.fs) s.hair.fs = GEOM_FS(geom_lit_hair);
+    if (hair && !skin && relief && !s.hair.relief_fs) s.hair.relief_fs = GEOM_FS(geom_lit_relief_hair);
     const int sv = (relief ? 1 : 0) + (hair ? 2 : 0);
     const bool mat = var_mat(var);
     VkShaderModule *skin_fs = mat ? s.skinlit.mat_fs : s.skinlit.fs;
@@ -3046,7 +3254,14 @@ bool geom_resources(uint32_t key, uint32_t var) {
                                                 geom_lit_mat_frag,  geom_lit_relief_mat_frag,  geom_lit_hair_mat_frag,  geom_lit_relief_hair_mat_frag};
         static const size_t size[8] = {sizeof geom_lit_skin_frag, sizeof geom_lit_relief_skin_frag, sizeof geom_lit_hair_skin_frag, sizeof geom_lit_relief_hair_skin_frag,
                                        sizeof geom_lit_mat_frag,  sizeof geom_lit_relief_mat_frag,  sizeof geom_lit_hair_mat_frag,  sizeof geom_lit_relief_hair_mat_frag};
-        skin_fs[sv] = shader(code[sv + (mat ? 4 : 0)], size[sv + (mat ? 4 : 0)]);
+        static const uint32_t *const rt_code[8] = {geom_lit_skin_rt_frag, geom_lit_relief_skin_rt_frag, geom_lit_hair_skin_rt_frag,
+                                                   geom_lit_relief_hair_skin_rt_frag, geom_lit_mat_rt_frag, geom_lit_relief_mat_rt_frag,
+                                                   geom_lit_hair_mat_rt_frag, geom_lit_relief_hair_mat_rt_frag};
+        static const size_t rt_size[8] = {sizeof geom_lit_skin_rt_frag, sizeof geom_lit_relief_skin_rt_frag, sizeof geom_lit_hair_skin_rt_frag,
+                                          sizeof geom_lit_relief_hair_skin_rt_frag, sizeof geom_lit_mat_rt_frag, sizeof geom_lit_relief_mat_rt_frag,
+                                          sizeof geom_lit_hair_mat_rt_frag, sizeof geom_lit_relief_hair_mat_rt_frag};
+        const int k = sv + (mat ? 4 : 0);
+        skin_fs[sv] = s.rt.on ? shader(rt_code[k], rt_size[k]) : shader(code[k], size[k]);
     }
     if (!s.vs || !s.fs || (soft && !s.soft.fs) || (var == VAR_EMIT && !(lit ? s.emit.lit_fs : s.emit.fs)) || (relief && !hair && !skin && !s.relief.fs) ||
         (hair && !skin && !(relief ? s.hair.relief_fs : s.hair.fs)) || (skin && !skin_fs[sv])) {
@@ -3118,8 +3333,9 @@ VkPipeline make_geom_pipeline(uint32_t key, uint32_t var, const uint32_t *words,
     vp.viewportCount = 1;
     vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    // Depth clamp instead of near/far clipping, as the title's programs need it: their WVP constants
+    // Depth clamp instead of far clipping, as the title's programs need it: their WVP constants
     // use a far plane (about 50) closer than the objects they draw.
+    // The near plane still clips, through the vertex shaders' gl_ClipDistance (clip z, geom.vert).
     rs.depthClampEnable = s.depth_clamp ? VK_TRUE : VK_FALSE;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = (key >> 23) & 3;
@@ -4141,7 +4357,7 @@ VkDescriptorSet frame_set(const uint32_t tex[RENDERER_STAGES], std::unordered_ma
     ai.pSetLayouts = &s.set_layout;
     if (VKC(vkAllocateDescriptorSets, s.dev, &ai, &set) != VK_SUCCESS) return sets[key] = VK_NULL_HANDLE;
     VkDescriptorImageInfo ii[RENDERER_STAGES];
-    VkWriteDescriptorSet w[RENDERER_STAGES + 5];
+    VkWriteDescriptorSet w[RENDERER_STAGES + 6];
     for (int i = 0; i < RENDERER_STAGES; i++) {
         const bool surf = tex[i] != BASE_TEXTURE && (tex[i] & SURFACE_BIT);
         const Texture &t = tex[i] && tex[i] != BASE_TEXTURE && !surf && !is_movie(tex[i]) && tex[i] != PREV_TEXTURE ? s.textures[tex[i] - 1] : s.white;
@@ -4189,7 +4405,17 @@ VkDescriptorSet frame_set(const uint32_t tex[RENDERER_STAGES], std::unordered_ma
     w[RENDERER_STAGES + 4] = w[0];
     w[RENDERER_STAGES + 4].dstBinding = RENDERER_STAGES + 4;
     w[RENDERER_STAGES + 4].pImageInfo = &lw;
-    vkUpdateDescriptorSets(s.dev, RENDERER_STAGES + 5, w, 0, nullptr);
+    // --rt-shadows: this slot's top level (built by rt_record before any draw of the frame)
+    VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    wa.accelerationStructureCount = 1;
+    wa.pAccelerationStructures = &s.rt.slot[s.slot].tlas;
+    w[RENDERER_STAGES + 5] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[RENDERER_STAGES + 5].pNext = &wa;
+    w[RENDERER_STAGES + 5].dstSet = set;
+    w[RENDERER_STAGES + 5].dstBinding = RENDERER_STAGES + 5;
+    w[RENDERER_STAGES + 5].descriptorCount = 1;
+    w[RENDERER_STAGES + 5].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    vkUpdateDescriptorSets(s.dev, RENDERER_STAGES + (s.rt.on ? 6 : 5), w, 0, nullptr);
     return sets[key] = set;
 }
 
@@ -4375,6 +4601,7 @@ static void taa_free();
 static void fg_init();
 static void fg_free();
 static void taa_poses();
+static int taa_kept_checking();
 static void ae_collect();
 static void dof_collect();
 static void rain_init();
@@ -4414,6 +4641,10 @@ static void wshadow_init();
 static void wshadow_free();
 static void wshadow_record(VkDeviceSize index_offset, float sx, float sy, std::unordered_map<uint64_t, VkDescriptorSet> &sets);
 static void lshadow_update();
+static int rt_init();
+static void rt_free();
+static void rt_prepare(float sx, float sy);
+static void rt_record();
 static void skin_init();
 static void skin_free();
 static int skin_upload(VkDeviceSize index_offset);
@@ -4475,7 +4706,7 @@ int renderer_init(int w, int h) {
         s.fw = s.ow = cfg.fsr_w;
         s.fh = s.oh = cfg.fsr_h;
     }
-    if (load_loader() || create_instance() || pick_device() || create_device() || create_pipeline_cache() || create_targets() || create_commands() ||
+    if (load_loader() || create_instance() || pick_device() || create_device() || create_pipeline_cache() || create_targets() || create_commands() || rt_init() ||
         create_texture_state() || create_offscreen_passes() || create_default_pipelines() || make_white()) {
         char why[sizeof s.error];
         snprintf(why, sizeof why, "%s", s.error);
@@ -4513,6 +4744,10 @@ int renderer_init(int w, int h) {
     volfog_init();    // and renderer_volfog
     pipe_warm_start();   // after every *_init: the pre-warm thread only reads their resources
     if (s.surface && create_swapchain()) drop_present();
+    if (cfg.rt_shadows) {   // --rt-shadows: on, or why not (src/rt_shadows.h)
+        char line[256];
+        printf("%s\n", rt_shadows_line(line, sizeof line, s.rt.reason, s.name));
+    }
     return 0;
 }
 
@@ -4564,6 +4799,7 @@ void renderer_shutdown(void) {
         soft_free();
         charlit_free();
         lshadow_free();
+        rt_free();
         walls_free();
         wshadow_free();
         skin_free();
@@ -4630,6 +4866,12 @@ void renderer_begin(const uint32_t *base, int pitch_bytes) {
         Taa &t = s.taa;
         t.ids_prev.swap(t.ids_now);
         t.ids_now.clear();
+        t.kept_prev.swap(t.kept_now);   // valid only when that frame recorded its skinning pass
+        t.kept_now.clear();
+        t.kept_written = t.kept_recorded;
+        if (!t.kept_written) t.kept_prev.clear();
+        t.kept_recorded = false;
+        t.kept_nv = 0;
         t.pose_prev.swap(t.pose_now);
         t.pose_now.clear();
         t.seen.clear();
@@ -4651,6 +4893,7 @@ void renderer_begin(const uint32_t *base, int pitch_bytes) {
     s.skin.vcheck.clear();
     s.charlit.marked = false;
     s.lshadow.marked = false;
+    s.rt.marked = false;
     s.wshadow.marked = false;
     s.bloom.marked = false;
     s.filmic.marked = false;
@@ -4827,6 +5070,7 @@ void renderer_draw(const RViewport *vp, uint32_t flags, const RVertex *v, uint32
         memcpy(op.relief, s.relief.p, sizeof op.relief);
     }
     if (!(op.shape & EMIT_SHAPE)) op.hair_tex = s.hair.tex;   // --hair: taken up when the draw is lit as a character (relief_mark)
+    memcpy(op.hair_shell, s.hair.shell, sizeof op.hair_shell);   // --char-hair
     if (!(op.shape & EMIT_SHAPE)) op.skin_tex = s.skinlit.tex;   // --skin: likewise
     op.eye_open = s.skinlit.eye_open;
     op.split_depth = see_through_split(op);
@@ -4875,25 +5119,35 @@ void renderer_set_relief(uint32_t normal, uint32_t specular, uint32_t stage, flo
     s.relief.tex[1] = on ? specular : 0;
     s.relief.p[0] = strength;
     s.relief.p[1] = spec_strength;
-    s.relief.p[2] = (float)(stage + 4u * ((normal ? 1u : 0u) | (specular ? 2u : 0u) | (specular && s.relief.dry ? 4u : 0u) |
+    s.relief.p[2] = (float)(stage + 4u * ((normal ? 1u : 0u) | (specular ? 2u : 0u) | (specular && s.relief.dry && !s.relief.pbr ? 4u : 0u) |
+                                          (specular && s.relief.pbr ? 32u : 0u) |
                                           (normal && s.relief.height && s.relief.parallax > 0 ? 8u : 0u) |
                                           (specular && s.relief.dry && s.relief.glossy ? 16u : 0u)));
     s.relief.p[3] = baked;
 }
 void renderer_set_relief_dry(int on) { s.relief.dry = on != 0; }
 void renderer_set_relief_glossy(int on) { s.relief.glossy = on != 0; }
+void renderer_set_relief_pbr(int on) { s.relief.pbr = on != 0; }
 void renderer_set_parallax(float depth) { s.relief.parallax = depth > 0 ? depth : 0; }
 void renderer_set_relief_height(int on) { s.relief.height = on != 0; }
 uint32_t renderer_relief_count(void) { return s.relief.executed; }
 void renderer_set_hair(uint32_t mask) { s.hair.tex = cfg.hair > 0 ? mask : 0; }
 uint32_t renderer_hair_count(void) { return s.hair.executed; }
+void renderer_set_hair_shell(float t, float strands, float flags, float lod) {
+    const bool ok = cfg.hair > 0 && isfinite(t) && isfinite(strands) && isfinite(flags) && isfinite(lod);
+    s.hair.shell[0] = ok ? std::min(std::max(t, 0.0f), 1.0f) : 0.0f;
+    s.hair.shell[1] = ok ? std::min(std::max(strands, 0.0f), 8.0f) : 0.0f;
+    s.hair.shell[2] = ok ? flags : 0.0f;
+    s.hair.shell[3] = ok ? std::min(std::max(lod, 0.0f), 1.0f) : 0.0f;
+}
+uint32_t renderer_hair_shell_count(void) { return s.hair.shells; }
 void renderer_set_skin(uint32_t mask) { s.skinlit.tex = cfg.skin > 0 || cfg.eyes > 0 || cfg.cloth > 0 ? mask : 0; }
 void renderer_set_eye_open(float open) { s.skinlit.eye_open = open > 0 ? (open < 1 ? open : 1) : 0; }
 uint32_t renderer_skin_count(void) { return s.skinlit.executed; }
 uint32_t renderer_mat_count(void) { return s.skinlit.mat_executed; }
 
 void renderer_char_lights(const RLampLights *p) {
-    if (!s.charlit.ok || !p || !p->n || s.charlit.marked) return;
+    if (!s.charlit.ok || !p || !(p->n || (cfg.char_pbr > 0 && p->pbr_on)) || s.charlit.marked) return;
     s.charlit.marked = true;
     s.charlit.p = *p;
 }
@@ -4905,6 +5159,12 @@ void renderer_lamp_shadows(const RLampShadows *p) {
     s.lshadow.p = *p;
 }
 int renderer_lamp_shadows_on(void) { return s.dev && s.lshadow.ok; }
+void renderer_rt_frame(const RRtFrame *p) {
+    if (!s.rt.on || !p || s.rt.marked) return;
+    s.rt.marked = true;
+    s.rt.p = *p;
+}
+int renderer_rt_shadows_on(void) { return s.dev && s.rt.on; }
 static bool wet_material_image(Image *im, int w, int h, const uint16_t *data);   // an R16G16_UINT image
 static void lamp_bind_walls();
 static void wet_bind_walls();
@@ -5863,12 +6123,14 @@ static void exec_op(const Op &op, PassState &ps, std::unordered_map<uint64_t, Vk
             }
             if (rs != ps.bound_emit) vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &rs, 0, nullptr);
             ps.bound_emit = rs;
-            uint32_t pc[12] = {};
+            uint32_t pc[16] = {};
             memcpy(pc, op.push, 16);
             if (relief) memcpy(pc + 4, op.relief, 16);
             const bool mat = skin && (cfg.eyes > 0 || cfg.cloth > 0);   // the material variants: the eyes' openness after the relief's words
             if (mat) memcpy(pc + 8, &op.eye_open, 4);
-            vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, mat ? 48 : 32, pc);
+            if (hair && lit) memcpy(pc + 12, op.hair_shell, 16);   // --char-hair: the shell words (zero without it)
+            if (hair && lit && op.hair_shell[0] > 0) s.hair.shells++;
+            vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, hair && lit ? 64 : mat ? 48 : 32, pc);
         } else if (soft) {
             uint32_t pc[8];
             memcpy(pc, op.push, 16);
@@ -8506,7 +8768,8 @@ static bool taa_vel_create() {
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = t.vel_fs;
     st[1].pName = "main";
-    const VkVertexInputBindingDescription vb[2] = {{0, sizeof(RVertex), VK_VERTEX_INPUT_RATE_VERTEX}, {1, sizeof(RVertex), VK_VERTEX_INPUT_RATE_VERTEX}};
+    // binding 1: the previous positions (Skin.kept: vec4 each)
+    const VkVertexInputBindingDescription vb[2] = {{0, sizeof(RVertex), VK_VERTEX_INPUT_RATE_VERTEX}, {1, 16, VK_VERTEX_INPUT_RATE_VERTEX}};
     const VkVertexInputAttributeDescription va[2] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {1, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 2;
@@ -8587,10 +8850,12 @@ static void taa_vel_record(VkDeviceSize index_offset, float sx, float sy, size_t
         vkCmdSetScissor(s.cmd, 0, 1, &sc);
         const float pc[4] = {2 * t.jit[0] / v.width, 2 * t.jit[1] / v.height, 0, 0};
         vkCmdPushConstants(s.cmd, t.vel_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
-        const VkBuffer bufs[2] = {sl.dev.buf, sl.dev.buf};
-        const VkDeviceSize offs[2] = {sl.off[8], sl.off[8] + (VkDeviceSize)(d.prev - d.cur) * sizeof(RVertex)};
+        const int kb = d.kept == Taa::VEL_KEPT ? t.vel_prev_buf : t.vel_cur_buf;
+        if (kb < 0 || !k.kept[kb].buf) continue;
+        const VkBuffer bufs[2] = {sl.dev.buf, k.kept[kb].buf};
+        const VkDeviceSize offs[2] = {sl.off[8] + (VkDeviceSize)d.cur * sizeof(RVertex), (VkDeviceSize)d.prev * 16};
         vkCmdBindVertexBuffers(s.cmd, 0, 2, bufs, offs);
-        vkCmdDrawIndexed(s.cmd, op.index_count, 1, op.first_index, (int32_t)d.cur, 0);
+        vkCmdDrawIndexed(s.cmd, op.index_count, 1, op.first_index, 0, 0);
         t.vel_draws++;
     }
     vkCmdEndRenderPass(s.cmd);
@@ -10677,6 +10942,11 @@ struct CharLitUbo {
     float wto[3][4];   // light walls (light_walls_fill): view -> world rows
     float wall[4];     // the wall map: x0, y0, 1 / cell, 1 = test the walls
     float wallz[4];    // z0, zstep, the receiver's own wall (world units), -
+    float pbr[4];      // --char-pbr: x 1 = on, y the ambient's weight, z the diffuse normalisation, w the specular strength
+    float pbr_key[4];  // unit view direction towards the light, weight (RLampLights.pbr_*)
+    float pbr_fill[4];
+    float pbr_rim[4];
+    float pbr_up[4];   // world up in view space, -
     float hair[4];     // --hair: world up in view space, strength (RendererConfig.hair); world up for --skin too
     float skin[4];     // --skin: strength (RendererConfig.skin); --eyes, --cloth strengths, -
 };
@@ -10741,7 +11011,7 @@ static bool charlit_create() {
     pli.pPushConstantRanges = &pc;
     if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &c.layout) != VK_SUCCESS) return false;
     c.vs = shader(geom_lit_vert, sizeof geom_lit_vert);
-    c.fs = shader(geom_lit_frag, sizeof geom_lit_frag);
+    c.fs = GEOM_FS(geom_lit);
     return c.vs && c.fs;
 }
 // At renderer_init: the character lighting resources when RendererConfig.char_light is set. A
@@ -10773,6 +11043,16 @@ static void charlit_update() {
     u.opts[0] = p.title_shadow_full ? 1.0f : 0.0f;
     u.opts[1] = s.relief.parallax;   // --parallax depth (relief draws with flag 8)
     light_walls_fill(p, u.wto, u.wall, u.wallz);
+    if (cfg.char_pbr > 0 && p.pbr_on) {   // --char-pbr: the characters' key, fill and rim lights
+        u.pbr[0] = 1.0f;
+        u.pbr[1] = p.pbr_amb > 0 ? p.pbr_amb : 0.0f;
+        u.pbr[2] = p.pbr_norm > 0 ? p.pbr_norm : 1.0f;
+        u.pbr[3] = 1.0f;
+        memcpy(u.pbr_key, p.pbr_key, sizeof u.pbr_key);
+        memcpy(u.pbr_fill, p.pbr_fill, sizeof u.pbr_fill);
+        memcpy(u.pbr_rim, p.pbr_rim, sizeof u.pbr_rim);
+        memcpy(u.pbr_up, p.pbr_up, 3 * sizeof(float));
+    }
     if (cfg.hair > 0 || cfg.skin > 0 || cfg.eyes > 0 || cfg.cloth > 0) {   // the hair, skin and material variants' world up (view y when unknown) and strengths
         const float l = sqrtf(p.up_view[0] * p.up_view[0] + p.up_view[1] * p.up_view[1] + p.up_view[2] * p.up_view[2]);
         for (int k = 0; k < 3; k++) u.hair[k] = l > 1e-3f ? p.up_view[k] / l : k == 1 ? 1.0f : 0.0f;
@@ -10867,6 +11147,13 @@ static void lshadow_update() {
             u.wt[i][0] = l.weight < 0 ? 0 : l.weight > 1 ? 1 : l.weight;
         }
         c.executed = (uint32_t)u.params[3];
+        if (s.rt.trace) {   // --rt-shadows: rays this frame (rt_prepare), the light jitter of the frame
+            u.rt[0] = 1.0f;
+            rt_shadows_jitter(s.rt.frame, &u.rt[1]);
+            u.rt[3] = RT_LIGHT_SIZE;
+            memcpy(u.rt_row, s.rt.p.clip_to_world, sizeof u.rt_row);
+            memcpy(u.rt_vp, s.rt.vp, sizeof u.rt_vp);
+        }
     }
     c.loaded = c.executed != 0;
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -10877,6 +11164,356 @@ static void lshadow_update() {
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+// ---- Ray-traced lamp shadows (RendererConfig.rt_shadows, renderer_rt_frame; src/rt_shadows.h) ----
+
+// The frame's input caps: draws, compact vertices and indices (a draw past them is left out whole).
+const uint32_t RT_MAX_DRAWS = 1024, RT_MAX_VERTICES = 1u << 20, RT_MAX_INDICES = 3u << 20;
+
+// A buffer with a device address (memory allocated with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT):
+// host-visible, coherent and mapped (host), else device-local.
+static int rt_buffer(Buffer *b, VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = size;
+    bi.usage = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult r = VKC(vkCreateBuffer, s.dev, &bi, nullptr, &b->buf);
+    if (r != VK_SUCCESS) return fail("vkCreateBuffer (rt, %llu KiB): %s", (unsigned long long)(size >> 10), vk_result_name(r));
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(s.dev, b->buf, &req);
+    const VkMemoryPropertyFlags want = host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    int type = find_memory(req.memoryTypeBits, want);
+    if (type < 0 && !host) type = find_memory(req.memoryTypeBits, 0);
+    if (type < 0) return fail("no memory type for an rt buffer");
+    VkMemoryAllocateFlagsInfo fi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    fi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.pNext = &fi;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = (uint32_t)type;
+    if ((r = VKC(vkAllocateMemory, s.dev, &ai, nullptr, &b->mem)) != VK_SUCCESS)
+        return fail("vkAllocateMemory (rt, %llu KiB): %s", (unsigned long long)(req.size >> 10), vk_result_name(r));
+    vram_add(type, req.size, false, &b->vram, &b->cat);
+    VKC(vkBindBufferMemory, s.dev, b->buf, b->mem, 0);
+    if (host && (r = VKC(vkMapMemory, s.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map)) != VK_SUCCESS) return fail("vkMapMemory (rt): %s", vk_result_name(r));
+    b->size = size;
+    return 0;
+}
+static VkDeviceAddress rt_addr(const Buffer &b) {
+    VkBufferDeviceAddressInfo i{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    i.buffer = b.buf;
+    return vkGetBufferDeviceAddress(s.dev, &i);
+}
+// An acceleration structure of type over a new buffer of size bytes.
+static int rt_make_as(VkAccelerationStructureTypeKHR type, VkDeviceSize size, Buffer *buf, VkAccelerationStructureKHR *as) {
+    if (rt_buffer(buf, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false)) return -1;
+    VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+    ci.buffer = buf->buf;
+    ci.size = size;
+    ci.type = type;
+    return VKC(vkCreateAccelerationStructureKHR, s.dev, &ci, nullptr, as) == VK_SUCCESS ? 0 : fail("vkCreateAccelerationStructureKHR failed");
+}
+static void rt_free_as(Buffer *buf, VkAccelerationStructureKHR *as) {
+    if (*as) vkDestroyAccelerationStructureKHR(s.dev, *as, nullptr);
+    *as = VK_NULL_HANDLE;
+    free_buffer(buf);
+}
+// The bottom level's geometry: the compact positions (vec4: xyz read) and the rebased indices.
+static VkAccelerationStructureGeometryKHR rt_blas_geometry(const RtSlot &sl, uint32_t max_vertex) {
+    VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    VkAccelerationStructureGeometryTrianglesDataKHR &t = g.geometry.triangles;
+    t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+    t.vertexData.deviceAddress = sl.pos.buf ? rt_addr(sl.pos) : 0;
+    t.vertexStride = 16;
+    t.maxVertex = max_vertex;
+    t.indexType = VK_INDEX_TYPE_UINT32;
+    t.indexData.deviceAddress = sl.idx.buf ? rt_addr(sl.idx) : 0;
+    return g;
+}
+static VkAccelerationStructureGeometryKHR rt_tlas_geometry(const RtSlot &sl) {
+    VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    g.geometry.instances.data.deviceAddress = sl.inst.buf ? rt_addr(sl.inst) : 0;
+    return g;
+}
+static VkAccelerationStructureBuildSizesInfoKHR rt_sizes(VkAccelerationStructureTypeKHR type, const VkAccelerationStructureGeometryKHR &g, uint32_t prims) {
+    VkAccelerationStructureBuildGeometryInfoKHR bi{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+    bi.type = type;
+    bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+    bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bi.geometryCount = 1;
+    bi.pGeometries = &g;
+    VkAccelerationStructureBuildSizesInfoKHR sz{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+    vkGetAccelerationStructureBuildSizesKHR(s.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &prims, &sz);
+    return sz;
+}
+// The slot's buffers for nv compact vertices, ni indices and nr draws (grown by half again, never
+// shrunk); its bottom level and scratch follow the vertex and index capacities.
+static int rt_grow(RtSlot &sl, uint32_t nv, uint32_t ni, uint32_t nr) {
+    bool blas = false;
+    if (nv > sl.nv_cap) {
+        free_buffer(&sl.pos);
+        const uint32_t cap = nv + nv / 2 > 16384 ? nv + nv / 2 : 16384;
+        if (rt_buffer(&sl.pos, (VkDeviceSize)cap * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                      false))
+            return -1;
+        sl.nv_cap = cap;
+        blas = true;
+    }
+    if (ni > sl.ni_cap) {
+        free_buffer(&sl.idx);
+        const uint32_t cap = ni + ni / 2 > 49152 ? ni + ni / 2 : 49152;
+        if (rt_buffer(&sl.idx, (VkDeviceSize)cap * 4, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)) return -1;
+        sl.ni_cap = cap;
+        blas = true;
+    }
+    if (nr > sl.nr_cap) {
+        free_buffer(&sl.ranges);
+        const uint32_t cap = nr + nr / 2 > 64 ? nr + nr / 2 : 64;
+        if (rt_buffer(&sl.ranges, (VkDeviceSize)cap * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)) return -1;
+        sl.nr_cap = cap;
+    }
+    if (blas || !sl.blas) {
+        rt_free_as(&sl.blas_buf, &sl.blas);
+        free_buffer(&sl.scratch);
+        sl.tri_cap = sl.ni_cap / 3;
+        const VkAccelerationStructureBuildSizesInfoKHR bs = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, rt_blas_geometry(sl, sl.nv_cap - 1), sl.tri_cap);
+        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), 1);
+        const VkDeviceSize scratch = (bs.buildScratchSize > ts.buildScratchSize ? bs.buildScratchSize : ts.buildScratchSize) + s.rt.scratch_align;
+        if (rt_make_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, bs.accelerationStructureSize, &sl.blas_buf, &sl.blas))
+            return -1;
+        if (rt_buffer(&sl.scratch, scratch, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)) {
+            /* no BLAS without its scratch: the next frame retries the pair (!sl.blas) */
+            rt_free_as(&sl.blas_buf, &sl.blas);
+            return -1;
+        }
+    }
+    return 0;
+}
+static VkDeviceAddress rt_scratch(const RtSlot &sl) {
+    const VkDeviceAddress a = rt_addr(sl.scratch), k = s.rt.scratch_align;
+    return (a + k - 1) / k * k;
+}
+
+static void rt_free() {
+    Rt &r = s.rt;
+    for (RtSlot &sl : r.slot) {
+        rt_free_as(&sl.blas_buf, &sl.blas);
+        rt_free_as(&sl.tlas_buf, &sl.tlas);
+        free_buffer(&sl.pos);
+        free_buffer(&sl.idx);
+        free_buffer(&sl.ranges);
+        free_buffer(&sl.scratch);
+        free_buffer(&sl.inst);
+        sl = RtSlot();
+    }
+    if (r.pipe) vkDestroyPipeline(s.dev, r.pipe, nullptr);
+    if (r.layout) vkDestroyPipelineLayout(s.dev, r.layout, nullptr);
+    if (r.pool) vkDestroyDescriptorPool(s.dev, r.pool, nullptr);
+    if (r.set_layout) vkDestroyDescriptorSetLayout(s.dev, r.set_layout, nullptr);
+    const int reason = r.reason;
+    r = Rt();
+    r.reason = reason;
+}
+static bool rt_create() {
+    Rt &r = s.rt;
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR ap{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+    if (get_props2) {
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &ap;
+        get_props2(s.phys, &p2);
+        if (ap.minAccelerationStructureScratchOffsetAlignment > 0) r.scratch_align = ap.minAccelerationStructureScratchOffsetAlignment;
+    }
+    // rt_verts.comp: the frame's vertices, the draw ranges, the positions
+    VkDescriptorSetLayoutBinding b[3];
+    for (uint32_t i = 0; i < 3; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 3;
+    li.pBindings = b;
+    if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &r.set_layout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3u * MAX_FRAMES_IN_FLIGHT};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    if (VKC(vkCreateDescriptorPool, s.dev, &pi, nullptr, &r.pool) != VK_SUCCESS) return false;
+    VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 64};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &r.set_layout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &r.layout) != VK_SUCCESS) return false;
+    VkShaderModule cs = shader(rt_verts_comp, sizeof rt_verts_comp);
+    if (!cs) return false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
+    ci.layout = r.layout;
+    const bool piped = VKC(vkCreateComputePipelines, s.dev, s.pcache, 1, &ci, nullptr, &r.pipe) == VK_SUCCESS;
+    vkDestroyShaderModule(s.dev, cs, nullptr);
+    if (!piped) return false;
+    // Per slot: its set, the one-instance top level (built every frame, empty without casters) and
+    // the first input buffers.
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        RtSlot &sl = r.slot[i];
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = r.pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &r.set_layout;
+        if (VKC(vkAllocateDescriptorSets, s.dev, &ai, &sl.set) != VK_SUCCESS) return false;
+        if (rt_buffer(&sl.inst, sizeof(VkAccelerationStructureInstanceKHR),
+                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true))
+            return false;
+        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), 1);
+        if (rt_make_as(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, ts.accelerationStructureSize, &sl.tlas_buf, &sl.tlas) || rt_grow(sl, 1, 3, 1))
+            return false;
+    }
+    return true;
+}
+// At renderer_init, after the device and before the geometry set layout (create_texture_state): the
+// compute pipeline and the per-slot structures when the device has them (s.rt.reason RT_ON). A
+// failure frees them and leaves the march (RT_OFF_SETUP). Never fails the renderer.
+static int rt_init() {
+    if (s.rt.reason != RT_ON) return 0;
+    if (rt_create()) {
+        s.rt.on = true;
+        return 0;
+    }
+    rt_free();
+    s.rt.reason = RT_OFF_SETUP;
+    s.error[0] = 0;   // not the renderer's failure
+    return 0;
+}
+// Before lshadow_update (it writes LampShadowGpu.rt from s.rt.trace): the frame's caster draws as
+// the slot's input (indices, draw ranges, the instance), with the buffers grown to fit.
+static void rt_prepare(float sx, float sy) {
+    Rt &r = s.rt;
+    r.trace = false;
+    if (!r.on) return;
+    RtSlot &sl = r.slot[s.slot];
+    r.casters = 0;
+    if (!r.marked || !s.lshadow.marked || s.indices.empty()) return;
+    if (r.idx.size() < RT_MAX_INDICES) r.idx.resize(RT_MAX_INDICES);
+    if (r.ranges.size() < RT_MAX_DRAWS) r.ranges.resize(RT_MAX_DRAWS);
+    rt_blas_begin(&r.in, r.idx.data(), RT_MAX_INDICES, r.ranges.data(), RT_MAX_DRAWS, RT_MAX_VERTICES);
+    for (const Op &op : s.ops) {
+        if (op.kind != OP_DRAW || op.target[0] || op.target[1] || !(op.draw_flags & RENDERER_RT_CASTER) || op.index_count < 3 || op.vertex_offset < 0)
+            continue;
+        if (!r.casters) {   // the scene's viewport (the receivers' clip position from gl_FragCoord)
+            const float vw = op.vp.w * sx, vh = op.vp.h * sy;
+            r.vp[0] = op.vp.x * sx;
+            r.vp[1] = op.vp.y * sy;
+            r.vp[2] = vw > 0 ? 1.0f / vw : 0.0f;
+            r.vp[3] = vh > 0 ? 1.0f / vh : 0.0f;
+        }
+        rt_blas_add(&r.in, (uint32_t)op.vertex_offset, s.indices.data() + op.first_index, op.index_count);
+        r.casters++;
+    }
+    if (r.in.ni < 3) return;
+    if (rt_grow(sl, r.in.nv, r.in.ni, r.in.ndraws)) {
+        static int logged;
+        if (!logged++) printf("[rt-shadows] could not grow the acceleration structure to %u triangles: the march draws (%s)\n", r.in.ni / 3, s.error);
+        s.error[0] = 0;
+        return;
+    }
+    memcpy(sl.idx.map, r.idx.data(), (size_t)r.in.ni * 4);
+    uint32_t *rg = (uint32_t *)sl.ranges.map;
+    for (uint32_t i = 0; i < r.in.ndraws; i++) {
+        rg[4 * i] = r.ranges[i].src_first;
+        rg[4 * i + 1] = r.ranges[i].count;
+        rg[4 * i + 2] = r.ranges[i].dst_first;
+        rg[4 * i + 3] = 0;
+    }
+    VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+    ai.accelerationStructure = sl.blas;
+    VkAccelerationStructureInstanceKHR in{};
+    in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
+    in.mask = 0xFF;
+    in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    in.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(s.dev, &ai);
+    memcpy(sl.inst.map, &in, sizeof in);
+    r.trace = true;
+    if (!r.logged++)
+        printf("[rt-shadows] first traced frame: %u character draws, %u triangles over %u vertices (%u triangles left out)\n", r.casters, r.in.ni / 3,
+               r.in.nv, r.in.dropped);
+}
+// Outside a render pass, before the frame's first draw: with a traced frame the casters' world
+// positions (rt_verts.comp over the frame's vertices, after the skinning pre-pass's copies), the
+// bottom level over them, then the top level (empty without one), visible to the fragment shaders.
+static void rt_record() {
+    Rt &r = s.rt;
+    if (!r.on) return;
+    RtSlot &sl = r.slot[s.slot];
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    VkAccelerationStructureBuildGeometryInfoKHR bi{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+    bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+    bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bi.geometryCount = 1;
+    bi.scratchData.deviceAddress = rt_scratch(sl);
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    const VkAccelerationStructureBuildRangeInfoKHR *pr = &range;
+    if (r.trace) {
+        VkDescriptorBufferInfo bufs[3] = {{cur().geometry.buf, 0, VK_WHOLE_SIZE}, {sl.ranges.buf, 0, VK_WHOLE_SIZE}, {sl.pos.buf, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet w[3];
+        for (uint32_t i = 0; i < 3; i++) {
+            w[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[i].dstSet = sl.set;
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w[i].pBufferInfo = &bufs[i];
+        }
+        vkUpdateDescriptorSets(s.dev, 3, w, 0, nullptr);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;   // skin_record's copies, the host's vertices
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+        struct {
+            float row[3][4];
+            uint32_t ndraws, nv, pad[2];
+        } pc;
+        memcpy(pc.row, r.p.clip_to_world, sizeof pc.row);
+        pc.ndraws = r.in.ndraws;
+        pc.nv = r.in.nv;
+        pc.pad[0] = pc.pad[1] = 0;
+        vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, r.pipe);
+        vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, r.layout, 0, 1, &sl.set, 0, nullptr);
+        vkCmdPushConstants(s.cmd, r.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(s.cmd, (r.in.nv + 63) / 64, 1, 1);
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &mb, 0, nullptr, 0,
+                             nullptr);
+        const VkAccelerationStructureGeometryKHR g = rt_blas_geometry(sl, r.in.nv - 1);
+        bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        bi.dstAccelerationStructure = sl.blas;
+        bi.pGeometries = &g;
+        range.primitiveCount = r.in.ni / 3;
+        vkCmdBuildAccelerationStructuresKHR(s.cmd, 1, &bi, &pr);
+        // the bottom level (the top level's input) and the shared scratch
+        mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1,
+                             &mb, 0, nullptr, 0, nullptr);
+        r.frame++;
+    }
+    const VkAccelerationStructureGeometryKHR g = rt_tlas_geometry(sl);
+    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    bi.dstAccelerationStructure = sl.tlas;
+    bi.pGeometries = &g;
+    range = VkAccelerationStructureBuildRangeInfoKHR{};
+    range.primitiveCount = r.trace ? 1 : 0;
+    vkCmdBuildAccelerationStructuresKHR(s.cmd, 1, &bi, &pr);
+    mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0,
+                         nullptr);
 }
 
 // ---- Soft particles (RendererConfig.soft, renderer_soft) ----
@@ -14254,6 +14891,7 @@ static int record_frame(void) {
     s.emit.executed = 0;
     s.relief.executed = 0;
     s.hair.executed = 0;
+    s.hair.shells = 0;
     s.skinlit.executed = 0;
     s.skinlit.mat_executed = 0;
     s.soft.live = s.soft.in_pass = false;
@@ -14336,8 +14974,16 @@ static int record_frame(void) {
     vrs_begin();             // --vrs: the first frame's 1x1 image
     skin_record();   // before every pass that reads the frame's vertices
     charlit_update();
+    {   // --rt-shadows: before lshadow_update, which tells the shaders to trace; the scene's scale (--taa-upscale: its render size)
+        const bool up = s.taa.up && taa_at < s.ops.size();
+        rt_prepare(up ? (float)s.taa.rw / s.w : sx, up ? (float)s.taa.rh / s.h : sy);
+    }
     lshadow_update();
     gp_mark(GP_PREP);
+    if (s.rt.on) {   // --rt-shadows: the casters' acceleration structures, before every pass that draws receivers
+        rt_record();
+        gp_mark(GP_RT_BUILD);
+    }
     record_offscreen(sets, index_offset);
     gp_mark(GP_TARGETS);
     cover_record(index_offset);
@@ -14884,6 +15530,7 @@ static void skin_free() {
         if (sl.pool) vkDestroyDescriptorPool(s.dev, sl.pool, nullptr);
         if (sl.queries) vkDestroyQueryPool(s.dev, sl.queries, nullptr);
     }
+    for (Buffer &b : k.kept) free_buffer(&b);
     for (VkPipeline p : {k.skin, k.faces, k.normals})
         if (p) vkDestroyPipeline(s.dev, p, nullptr);
     if (k.layout) vkDestroyPipelineLayout(s.dev, k.layout, nullptr);
@@ -14939,10 +15586,10 @@ static bool skin_create() {
     k.timestamps = bits > 0 && props.limits.timestampPeriod > 0;
     k.ts_period = props.limits.timestampPeriod;
     k.ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
-    VkDescriptorSetLayoutBinding b[11];
-    for (uint32_t i = 0; i < 11; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutBinding b[12];
+    for (uint32_t i = 0; i < 12; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 11;
+    li.bindingCount = 12;
     li.pBindings = b;
     if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &k.set_layout) != VK_SUCCESS) return false;
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -14957,7 +15604,7 @@ static bool skin_create() {
     k.normals = skin_pipeline(skin_normals_comp, sizeof skin_normals_comp);
     if (!k.skin || !k.faces || !k.normals) return false;
     for (SkinSlot &sl : k.slot) {
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 11};
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 1;
         pi.poolSizeCount = 1;
@@ -15038,6 +15685,19 @@ static int skin_upload(VkDeviceSize index_offset) {
                                                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
             return -1;
     }
+    // --taa: the ring entry the frame keeps its positions in (every frame that used it, the last
+    // three recordings back at most, has completed: wait_slot). A frame keeping none binds the
+    // slot's own buffer instead (unwritten: no job has pad), so no frame in flight refers to an
+    // entry that is reallocated.
+    Buffer &kb = k.kept[k.kept_w];
+    const VkDeviceSize kept_len = (VkDeviceSize)s.taa.kept_nv * 16;
+    if (kept_len > kb.size) {
+        free_buffer(&kb);
+        VkDeviceSize size = 1 << 20;
+        while (size < kept_len) size *= 2;
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        if (taa_kept_checking() ? make_buffer(&kb, size, usage) : make_device_buffer(&kb, size, usage)) return -1;
+    }
     for (int i = 0; i < 6; i++)
         if (len[i]) memcpy((uint8_t *)sl.buf.map + sl.off[i], src[i], len[i]);
     VKC(vkResetDescriptorPool, s.dev, sl.pool, 0);
@@ -15047,12 +15707,13 @@ static int skin_upload(VkDeviceSize index_offset) {
     ai.pSetLayouts = &k.set_layout;
     if (VKC(vkAllocateDescriptorSets, s.dev, &ai, &k.set) != VK_SUCCESS) return fail("gpu skinning: descriptor set allocation failed");
     const Buffer &g = cur().geometry;
-    VkDescriptorBufferInfo bi[11];
+    VkDescriptorBufferInfo bi[12];
     for (int i = 0; i < 9; i++) bi[i] = {sl.dev.buf, sl.off[i], sl.len[i]};
     bi[9] = {g.buf, index_offset, s.indices.size() * 4};
     bi[10] = {sl.dev.buf, sl.off[9], sl.len[9]};
-    VkWriteDescriptorSet w[11];
-    for (uint32_t i = 0; i < 11; i++) {
+    bi[11] = kept_len ? VkDescriptorBufferInfo{kb.buf, 0, VK_WHOLE_SIZE} : VkDescriptorBufferInfo{sl.dev.buf, 0, 16};
+    VkWriteDescriptorSet w[12];
+    for (uint32_t i = 0; i < 12; i++) {
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w[i].dstSet = k.set;
         w[i].dstBinding = i;
@@ -15060,7 +15721,7 @@ static int skin_upload(VkDeviceSize index_offset) {
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(s.dev, 11, w, 0, nullptr);
+    vkUpdateDescriptorSets(s.dev, 12, w, 0, nullptr);
     return 0;
 }
 
@@ -15137,9 +15798,16 @@ static void skin_record() {
     for (size_t i = 0; i < k.njobs.size(); i++)
         rc.push_back({sl.off[9] + (VkDeviceSize)k.njobs[i].vfirst * 12, normal_offset + (VkDeviceSize)k.ndst[i] * 12, (VkDeviceSize)k.njobs[i].nv * 12});
     vkCmdCopyBuffer(s.cmd, sl.dev.buf, cur().geometry.buf, (uint32_t)rc.size(), rc.data());
-    skin_barrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
+    // (and --taa's kept positions, read as vertices by this frame's and the next frame's velocity pass)
+    skin_barrier(VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
                  VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     gp_mark(GP_SKIN_OUT);
+    if (s.taa.kept_nv) {   // the kept positions are this frame's: the next one reads them
+        s.taa.kept_recorded = true;
+        k.kept_r = k.kept_w;
+        k.kept_w = (k.kept_w + 1) % Skin::KEPT_RING;
+    }
     if (k.timestamps) {
         vkCmdWriteTimestamp(s.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sl.queries, 1);
         sl.stamped = true;
@@ -15155,8 +15823,11 @@ template <typename T> static void append_pod(std::vector<T> &v, const T *p, size
 }
 
 // --taa: the pose of a skinned draw with identity id (the n-th of that identity this frame) is kept
-// for the next frame; with last frame's, its job runs again with those constants (appended after
-// the frame's jobs) and the draw joins the velocity pass (taa_vel_record).
+// for the next frame, and (a draw the velocity pass takes: frame target, depth-tested) its output
+// positions too (the job's pad: Skin.kept). The draw joins the velocity pass (taa_vel_record) with
+// last frame's positions of that identity when they are kept and match (gsk_prev_source), else
+// with its job run again on last frame's constants (taa_poses: first frame of a kept identity, a
+// mesh switch), else not at all.
 static void taa_pose(uint64_t id, const float (*consts)[4], uint32_t op_index) {
     Taa &t = s.taa;
     Skin &k = s.skin;
@@ -15164,30 +15835,105 @@ static void taa_pose(uint64_t id, const float (*consts)[4], uint32_t op_index) {
     const size_t n = 192 * 4;
     t.ids_now[key] = (uint32_t)t.pose_now.size();
     append_pod(t.pose_now, &consts[0][0], n);
-    const auto it = t.ids_prev.find(key);
     const Op &op = s.ops[op_index];
-    if (it == t.ids_prev.end() || op.target[0] || op.target[1] || !(op.draw_flags & RENDERER_DEPTH_TEST)) return;
-    t.vel.push_back({op_index, (uint32_t)k.last_job, it->second});   // the job runs again only in a frame with a TAA op (taa_poses)
+    if (!t.vel_ok || op.target[0] || op.target[1] || !(op.draw_flags & RENDERER_DEPTH_TEST)) return;
+    RSkinJob &j = k.jobs[k.last_job];
+    const uint32_t sig = gsk_prev_sig(j.nins, j.nel);
+    j.pad = t.kept_nv + 1;   // vsh_skin.comp keeps its positions from there
+    t.kept_now[key] = GskPrevOut{t.kept_nv, j.nv, sig};
+    t.kept_nv += j.nv;
+    const auto kp = t.kept_prev.find(key);
+    const auto it = t.ids_prev.find(key);
+    switch (gsk_prev_source(kp == t.kept_prev.end() ? nullptr : &kp->second, t.kept_written, it != t.ids_prev.end(), j.nv, sig)) {
+    case GSK_PREV_KEPT: t.vel.push_back({op_index, (uint32_t)k.last_job, kp->second.at, Taa::VEL_KEPT, key}); break;
+    case GSK_PREV_RESKIN: t.vel.push_back({op_index, (uint32_t)k.last_job, it->second, Taa::VEL_RESKIN, key}); break;   // run in a frame with a TAA op only
+    default: break;
+    }
 }
 // At record_frame, before the skinning inputs are uploaded, in a frame with a TAA op: each pending
-// draw's job again with last frame's constants (output after the frame's jobs, not copied to the
-// frame); VelDraw then holds the current and previous outputs.
+// VEL_RESKIN draw's job again with last frame's constants (output after the frame's jobs, not
+// copied to the frame; its positions kept after the frame's own); VelDraw then holds the current
+// output and the previous positions (VEL_KEPT: in last frame's kept buffer, VEL_RESKIN: in this
+// frame's).
+static int taa_kept_checking() {
+    static const int on = getenv("XB_TAA_KEPT_CHECK") && atoi(getenv("XB_TAA_KEPT_CHECK")) > 0;
+    return on;
+}
+// XB_TAA_KEPT_CHECK: last frame's pairs, once the device is idle: the largest difference of the kept
+// and the re-skinned previous positions (NDC x, y; w relative), every 60 frames.
+static void taa_kept_check() {
+    Taa &t = s.taa;
+    Skin &k = s.skin;
+    static double worst_ndc, worst_w;
+    static uint64_t verts, draws;
+    static uint32_t frames;
+    if (t.check.empty()) return;
+    vkDeviceWaitIdle(s.dev);
+    for (const Taa::KeptCheck &c : t.check) {
+        const float *a = (const float *)k.kept[c.buf_a].map + (size_t)c.at_a * 4, *b = (const float *)k.kept[c.buf_b].map + (size_t)c.at_b * 4;
+        if (!k.kept[c.buf_a].map || !k.kept[c.buf_b].map) continue;
+        for (uint32_t v = 0; v < c.nv; v++, a += 4, b += 4) {
+            if (!(a[3] > 1e-3f) || !(b[3] > 1e-3f)) continue;   // behind the camera: clipped either way
+            const double dx = fabs(a[0] / a[3] - b[0] / b[3]), dy = fabs(a[1] / a[3] - b[1] / b[3]), dw = fabs(a[3] - b[3]) / fabs(b[3]);
+            worst_ndc = dx > worst_ndc ? dx : worst_ndc;
+            worst_ndc = dy > worst_ndc ? dy : worst_ndc;
+            worst_w = dw > worst_w ? dw : worst_w;
+        }
+        verts += c.nv;
+        draws++;
+    }
+    t.check.clear();
+    if (!(++frames % 60))
+        printf("[taa-check] kept vs re-skinned previous positions: %llu draws, %llu vertices, worst NDC %.3g, worst w %.3g (relative)\n",
+               (unsigned long long)draws, (unsigned long long)verts, worst_ndc, worst_w);
+}
 static void taa_poses() {
     Taa &t = s.taa;
     Skin &k = s.skin;
+    if (taa_kept_checking()) taa_kept_check();
+    t.vel_prev_buf = k.kept_r;
+    t.vel_cur_buf = k.kept_w;
+    t.vel_kept = t.vel_reskin = 0;
     for (Taa::VelDraw &d : t.vel) {
+        if (d.kept == Taa::VEL_KEPT) {
+            if (taa_kept_checking() && t.vel_prev_buf >= 0) {   // the old way too, to compare next frame
+                const auto it = t.ids_prev.find(d.key);
+                if (it != t.ids_prev.end()) {
+                    RSkinJob pj = k.jobs[d.cur];
+                    pj.consts = (uint32_t)(k.consts.size() / 4);
+                    append_pod(k.consts, &t.pose_prev[it->second], (size_t)192 * 4);
+                    pj.out_vertex = k.nverts;
+                    k.nverts += pj.nv;
+                    pj.pad = t.kept_nv + 1;
+                    t.check.push_back({t.vel_prev_buf, t.vel_cur_buf, d.prev, t.kept_nv, pj.nv});
+                    t.kept_nv += pj.nv;
+                    k.jobs.push_back(pj);
+                    k.dst.push_back(k.dst[d.cur]);
+                    k.prev.push_back(1);
+                }
+            }
+            d.cur = k.jobs[d.cur].out_vertex;
+            t.vel_kept++;
+            continue;
+        }
         RSkinJob pj = k.jobs[d.cur];
         const uint32_t cur = pj.out_vertex;
         pj.consts = (uint32_t)(k.consts.size() / 4);
         append_pod(k.consts, &t.pose_prev[d.prev], (size_t)192 * 4);
         pj.out_vertex = k.nverts;
         k.nverts += pj.nv;
+        pj.pad = t.kept_nv + 1;
+        d.prev = t.kept_nv;
+        t.kept_nv += pj.nv;
         k.jobs.push_back(pj);
         k.dst.push_back(k.dst[d.cur]);
         k.prev.push_back(1);
         d.cur = cur;
-        d.prev = pj.out_vertex;
+        t.vel_reskin++;
     }
+    static const int log = getenv("XB_TAA_KEPT_LOG") ? 1 : 0;
+    static uint32_t frames;
+    if (log && !(++frames % 300)) printf("[taa] velocity draws: %u from last frame's kept positions, %u re-skinned\n", t.vel_kept, t.vel_reskin);
 }
 
 extern "C" {
@@ -15218,6 +15964,7 @@ static int32_t draw_skinned(const RViewport *vp, uint32_t flags, const RSkinJob 
     renderer_draw(vp, flags, nullptr, job->nv, idx, ni);
     if (s.ops.size() == at) return -1;
     RSkinJob j = *job;
+    j.pad = 0;   // --taa sets it (taa_pose: its kept positions)
     auto p = k.prog_at.find(ins);
     if (p == k.prog_at.end()) {
         p = k.prog_at.emplace(ins, (uint32_t)(k.ins.size() / 4)).first;
@@ -15292,6 +16039,30 @@ int32_t renderer_draw_skinned_world_lit(const RViewport *vp, uint32_t flags, con
         op.push[3] = lights;
         relief_mark(op);
         op.shape &= ~(HAIR_SHAPE | SKIN_SHAPE);   // hair and skin are for characters
+    }
+    return first;
+}
+
+int32_t renderer_draw_skinned_lit(const RViewport *vp, uint32_t flags, const RSkinJob *job, const uint32_t (*ins)[4], const float (*consts)[4],
+                                  const uint8_t *data, uint32_t data_bytes, const uint32_t *idx, uint32_t ni, const float *normals) {
+    const bool lit = normals && s.skin.ok && s.charlit.ok && s.charlit.marked && !s.cur_target[0] && !s.cur_target[1] && job->nv && ni >= 3;
+    // --char-hair: a shell is only ever drawn lit with its hair mask (else it would cover the head)
+    if (s.hair.shell[0] > 0 && (!lit || !s.hair.tex)) return -1;
+    const size_t at = s.ops.size(), nn = s.normals.size();
+    if (lit) {   // the host normals at the draw's vertices (renderer_draw_lit's layout)
+        s.normals.resize(s.verts.size() * 3, 0.0f);
+        s.normals.insert(s.normals.end(), normals, normals + (size_t)job->nv * 3);
+    }
+    const int32_t first = renderer_draw_skinned(vp, flags, job, ins, consts, data, data_bytes, idx, ni, nullptr);
+    if (!lit) return first;
+    if (s.ops.size() == at) {   // nothing drawn: no normals either
+        s.normals.resize(nn);
+        return first;
+    }
+    Op &op = s.ops.back();
+    if (!(op.pipe_key & SOFT_KEY)) {   // character mode (push[3] 0): the hair and skin masks stay
+        op.pipe_key |= CHARLIT_KEY;
+        relief_mark(op);
     }
     return first;
 }

@@ -1,7 +1,9 @@
 -- Dirty fights, knock-off poses (after config_preload2, which has just registered every hat).
--- The game registers, per hat model, where the hat sits relative to the head joint in each
--- knock-down animation (CfgHat(anim, anim2, model, offset, rotation)); a hat without a pose for
--- the animation is put in the head joint's own frame: inside the head, turned the wrong way.
+-- The game registers, per hat model and character type, where the hat sits relative to the head
+-- joint when a Warrior wears it (CfgHat(slot, CfgChar id, model, offset, rotation)); a hat without
+-- a pose for its wearer is put in the head joint's own frame: inside the head, turned the wrong way.
+-- The game keeps 48 hats per slot; the runtime moves the ones past 48 to a free slot of the same
+-- character (runtime/src/hle_hatpose.h), so the poses added here are all found.
 -- The headgear this mod makes fly has no pose of its own (the game never throws it), so each
 -- gets the poses of the donors (the police cap dyn_cops_va, then the pimp's hat dyn_pimp_va for
 -- the pairs the cap lacks), as a change of the worn transform: the donor's pose P relative to

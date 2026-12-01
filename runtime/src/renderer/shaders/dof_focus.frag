@@ -7,9 +7,12 @@
 // side: a back turned to the camera and the speaker behind it are both sharp. Without, as before:
 // the view distances on a 9 x 7 grid over the centre (u 0.28-0.72, v 0.22-0.78), each weighted
 // toward the centre, their weighted 35th percentile (the nearer third) at both ends. Each end
-// (log2 distance) moves toward its target with time constant tau, or jumps to it on a snap.
+// (log2 distance) moves toward its target with time constant tau, or jumps to it on a snap or on a
+// content cut (something pops up 2x nearer in front of the characters, or goes).
 // With a speaker (--cutscene-dof-speaker: pc.spk), the range is his view distance widened by
-// char_margin instead (dof.c dof_speaker_range). Nothing drawn there (the sky): the range holds.
+// char_margin instead (dof.c dof_speaker_range), while characters are visible on the grid: a
+// speaker hidden behind a gang's title card does not hold the focus (dof_focus_source). Nothing
+// drawn there (the sky): the range holds.
 // Out: log2 near, log2 far, 3 (speaker) / 2 (characters) / 1 (centre meter) / 0 (nothing metered),
 // the frame's weight.
 #include "dof_common.glsl"
@@ -29,7 +32,8 @@ void main() {
         }
     vec2 target;
     float metered;
-    if (pc.spk.x > 0.0 && pc.spk.y > 0.0) {   // a speaker (dof.c dof_speaker_range): the range around him
+    if (pc.spk.x > 0.0 && pc.spk.y > 0.0 && cf > 0.0) {   // a speaker with characters visible (dof.c dof_focus_source,
+                                                           // dof_speaker_range): the range around him
         target = max(vec2(pc.spk.y / (1.0 + pc.half_.w), pc.spk.y * (1.0 + pc.half_.w)), vec2(pc.focus.x));
         metered = 3.0;
     } else if (cf > 0.0) {
@@ -63,7 +67,12 @@ void main() {
     vec2 r = prev.xy;
     if (metered > 0.0) {
         vec2 m = log2(target);
-        r = pc.focus.w > 0.5 ? m : r + (m - r) * (1.0 - exp(-min(pc.proj.w, 0.1) / pc.focus.z));
+        // a content cut without a camera cut (dof.c dof_focus_jump, DOF_JUMP_LOG2 1): the characters
+        // give way to the centre meter 2x nearer or more (a gang's title card: a board right in
+        // front of the camera hides them), or back to characters 2x farther or more (it went): snap
+        float move = ((m.x + m.y) - (r.x + r.y)) * 0.5;
+        bool jump = prev.z > 1.5 && metered < 1.5 ? move <= -1.0 : prev.z > 0.5 && prev.z < 1.5 && metered > 1.5 && move >= 1.0;
+        r = pc.focus.w > 0.5 || jump ? m : r + (m - r) * (1.0 - exp(-min(pc.proj.w, 0.1) / pc.focus.z));
     }
     o = vec4(r, metered, pc.proj.z);
 }

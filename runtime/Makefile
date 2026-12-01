@@ -48,10 +48,13 @@ BASISU_DEFS = -DBASISD_SUPPORT_KTX2=1 -DBASISD_SUPPORT_KTX2_ZSTD=1 -DBASISD_SUPP
 BASISU_CXXFLAGS = -std=c++17 -O2 -g1 -w -fno-strict-aliasing -fno-exceptions -fno-rtti -mstackrealign $(BASISU_DEFS)
 KTX2_OBJS = $(B)/ktx2.o $(B)/basisu_transcoder.o $(B)/zstddeclib.o
 
-all: $(B)/xbrun $(B)/xbeinfo $(B)/hle_audio_test $(B)/audio_test $(B)/audio3d_test $(B)/hle_d3d_test $(B)/yuv_test $(B)/renderer_test $(B)/geom_test $(B)/xtex_test $(B)/texpack_test $(B)/builtin_tex_test $(B)/pngraw $(B)/hle_input_test $(B)/input_map_test $(B)/kfile_test $(B)/vsh_test $(B)/psh_test $(B)/kxc_test $(B)/hle_xapi_test $(B)/fspatch_test $(B)/tee_test $(B)/nvset_test $(B)/hle_spawn_test $(B)/hle_fx_test $(B)/hle_gore_test $(B)/hle_ratefix_test $(B)/hle_skipintro_test $(B)/hle_drawdist_test $(B)/hle_textfix_test $(B)/hle_scriptfix_test $(B)/memmap_test $(B)/pacing_test $(B)/hle_sim60_test $(B)/hud_glass_test $(B)/rateprobe_test $(B)/hle_warp_test $(B)/hle_goto_test $(B)/hle_mods_test $(B)/hle_aidbg_test $(B)/hle_allies_test $(B)/hle_tactics_test $(B)/video_pads_test $(B)/kbm_glyphs_test $(B)/bloom_test $(B)/shadow_range_test $(B)/rain_test $(B)/ssao_test $(B)/meshpack_test $(B)/soft_particles_test $(B)/xact_extract $(B)/xact_extract_test $(B)/sndpack_test $(B)/movie_hd_test $(B)/resample_test $(B)/vp_pool_test $(B)/page_bitmap_test $(B)/hle_sim60_rates_test $(B)/reverb_test $(B)/audio_lead_test $(B)/filmic_test $(B)/auto_exposure_test $(B)/dof_test $(B)/sky_test $(B)/lamp_lights_test $(B)/level_lights_test $(B)/light_shafts_test $(B)/wet_streaks_test $(B)/materials_test $(B)/damp_test $(B)/neon_refl_test $(B)/char_light_test $(B)/hair_test $(B)/world_light_test $(B)/fire_light_test $(B)/lamp_shadow_test $(B)/world_shadow_test $(B)/gpu_skin_test $(B)/sharp_font_test $(B)/sharp_faces_test $(B)/neon_glow_test $(B)/kobj_test $(B)/vertex_sink_test $(B)/fps_overlay_test $(B)/pipe_cache_test $(B)/texload_test $(B)/vram_budget_test $(B)/perf_log_test $(B)/refresh_match_test $(B)/load_prof_test $(B)/mem_test $(B)/tri_check_test $(B)/diaglog_test $(B)/tex_race_test $(B)/gamma_ramp_test $(B)/normal_maps_test $(B)/fsr_test $(B)/cinema_bars_test $(B)/taa_test $(B)/framegen_test $(B)/combat_debug_test $(B)/anim_interp_test $(B)/hats_test $(B)/ktx2_test $(B)/volfog_test $(B)/sssr_test $(B)/steam_audio_test $(B)/hle_memreg_test $(B)/dynres_test $(B)/bench_test $(B)/colpatch_test $(B)/texlayer_test $(B)/hle_scars_test $(B)/hle_radar_test $(B)/hle_huspeed_test $(B)/hle_luagc_test $(B)/hle_diffmenu_test $(B)/vk_caps_test $(B)/disc_test $(B)/modassets_test $(B)/modsound_test $(B)/gamectl_test $(B)/modmenu_test $(B)/hle_modmenu_test $(B)/settings_model_test $(B)/settings_sync_test $(B)/settings_apply_test $(B)/settings_menu_test $(B)/hdr_test $(B)/photo_test
+all: $(B)/xbrun $(B)/xbeinfo $(B)/hle_audio_test $(B)/audio_test $(B)/audio3d_test $(B)/hle_d3d_test $(B)/yuv_test $(B)/renderer_test $(B)/geom_test $(B)/xtex_test $(B)/texpack_test $(B)/builtin_tex_test $(B)/pngraw $(B)/hle_input_test $(B)/input_map_test $(B)/kfile_test $(B)/vsh_test $(B)/psh_test $(B)/kxc_test $(B)/hle_xapi_test $(B)/fspatch_test $(B)/tee_test $(B)/nvset_test $(B)/hle_spawn_test $(B)/hle_fx_test $(B)/hle_gore_test $(B)/hle_ratefix_test $(B)/hle_skipintro_test $(B)/hle_drawdist_test $(B)/hle_textfix_test $(B)/hle_scriptfix_test $(B)/memmap_test $(B)/pacing_test $(B)/hle_sim60_test $(B)/hud_glass_test $(B)/rateprobe_test $(B)/hle_warp_test $(B)/hle_goto_test $(B)/hle_mods_test $(B)/hle_aidbg_test $(B)/hle_allies_test $(B)/hle_tactics_test $(B)/video_pads_test $(B)/kbm_glyphs_test $(B)/bloom_test $(B)/shadow_range_test $(B)/rain_test $(B)/ssao_test $(B)/meshpack_test $(B)/soft_particles_test $(B)/xact_extract $(B)/xact_extract_test $(B)/sndpack_test $(B)/movie_hd_test $(B)/resample_test $(B)/vp_pool_test $(B)/page_bitmap_test $(B)/hle_sim60_rates_test $(B)/reverb_test $(B)/audio_lead_test $(B)/filmic_test $(B)/auto_exposure_test $(B)/dof_test $(B)/sky_test $(B)/lamp_lights_test $(B)/level_lights_test $(B)/light_shafts_test $(B)/wet_streaks_test $(B)/materials_test $(B)/damp_test $(B)/neon_refl_test $(B)/char_light_test $(B)/char_pbr_test $(B)/char_hair_test $(B)/rt_shadows_test $(B)/hair_test $(B)/world_light_test $(B)/fire_light_test $(B)/lamp_shadow_test $(B)/world_shadow_test $(B)/gpu_skin_test $(B)/mesh_lod_test $(B)/sharp_font_test $(B)/sharp_faces_test $(B)/neon_glow_test $(B)/kobj_test $(B)/vertex_sink_test $(B)/fps_overlay_test $(B)/pipe_cache_test $(B)/texload_test $(B)/vram_budget_test $(B)/perf_log_test $(B)/refresh_match_test $(B)/load_prof_test $(B)/mem_test $(B)/tri_check_test $(B)/diaglog_test $(B)/tex_race_test $(B)/gamma_ramp_test $(B)/normal_maps_test $(B)/fsr_test $(B)/cinema_bars_test $(B)/taa_test $(B)/framegen_test $(B)/combat_debug_test $(B)/anim_interp_test $(B)/hats_test $(B)/hle_hatpose_test $(B)/ktx2_test $(B)/volfog_test $(B)/sssr_test $(B)/steam_audio_test $(B)/hle_memreg_test $(B)/dynres_test $(B)/bench_test $(B)/colpatch_test $(B)/texlayer_test $(B)/hle_scars_test $(B)/hle_radar_test $(B)/hle_huspeed_test $(B)/hle_luagc_test $(B)/hle_diffmenu_test $(B)/vk_caps_test $(B)/disc_test $(B)/modassets_test $(B)/modsound_test $(B)/gamectl_test $(B)/modmenu_test $(B)/hle_modmenu_test $(B)/settings_model_test $(B)/settings_sync_test $(B)/settings_apply_test $(B)/settings_menu_test $(B)/hdr_test $(B)/photo_test
 
-$(B)/xbrun: $(SRCS) $(PLAT) src/*.h src/renderer/vrs.h src/renderer/vk_caps.h src/fps_font.inc $(HOT_OBJS) $(RENDERER_OBJS) $(KTX2_OBJS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(PLAT) $(HOT_OBJS) $(RENDERER_OBJS) $(KTX2_OBJS) -lm $(RENDERER_LIBS)
+# The runtime's printf/fprintf(stdout|stderr)/puts/perror/_exit go through src/platform/outlog.c
+# (force-included, as on Windows): queued and written by a writer thread, so a logging guest or
+# render thread never waits on the disk (XBRUN_LOG_SYNC=1: direct writes).
+$(B)/xbrun: $(SRCS) $(PLAT) src/platform/outlog.c src/platform/outlog.h src/*.h src/renderer/vrs.h src/renderer/vk_caps.h src/fps_font.inc $(HOT_OBJS) $(RENDERER_OBJS) $(KTX2_OBJS) | $(B)
+	$(CC) $(CFLAGS) -include src/platform/outlog.h $(LDFLAGS) -o $@ $(SRCS) $(PLAT) src/platform/outlog.c $(HOT_OBJS) $(RENDERER_OBJS) $(KTX2_OBJS) -lm $(RENDERER_LIBS)
 
 $(B)/ktx2.o: src/ktx2.cpp src/ktx2.h src/texpack.h $(BASISU)/transcoder/basisu_transcoder.h | $(B)
 	$(CXX) $(CXXFLAGS) $(BASISU_DEFS) -c -o $@ src/ktx2.cpp
@@ -64,7 +67,9 @@ $(B)/hot_%.o: src/%.c src/*.h | $(B)
 	$(CC) $(CFLAGS) -O2 -fno-math-errno -c -o $@ $<
 
 GLSLANG ?= /home/linuxbrew/.linuxbrew/bin/glslangValidator
-$(B)/vk_renderer.o: src/renderer/vk_renderer.cpp src/renderer.h src/gamma_ramp.h $(B)/gamma_frag.h $(B)/output_frag.h $(B)/output_hdr_frag.h src/hdr.h src/renderer/vertex_sink.h src/ssao.h src/platform.h $(B)/geom_vert.h $(B)/geom_frag.h $(B)/glass_vert.h $(B)/glass_blur_frag.h $(B)/glass_comp_frag.h $(B)/cas_frag.h $(B)/fsr_easu_frag.h $(B)/fsr_rcas_frag.h src/fsr.h $(B)/bloom_down_frag.h $(B)/bloom_up_frag.h $(B)/bloom_comp_frag.h $(B)/filmic_frag.h $(B)/filmic_ae_frag.h $(B)/exposure_frag.h $(B)/ae_meter_frag.h $(B)/ae_adapt_frag.h $(B)/dof_focus_frag.h $(B)/dof_focus_ms_frag.h $(B)/dof_down_frag.h $(B)/dof_down_ms_frag.h $(B)/dof_gather_frag.h $(B)/dof_comp_frag.h $(B)/dof_comp_ms_frag.h $(B)/dof_copy_frag.h $(B)/rain_vert.h $(B)/rain_frag.h $(B)/ssao_ao_frag.h $(B)/ssao_ao_ms_frag.h $(B)/ssao_blur_frag.h $(B)/ssao_comp_frag.h $(B)/ssao_comp_ms_frag.h $(B)/ssao_blur_mask_frag.h $(B)/ssao_comp_ms_mask_frag.h $(B)/gtao_prefilter_comp.h $(B)/gtao_prefilter_ms_comp.h $(B)/gtao_main_comp.h $(B)/gtao_denoise_comp.h $(B)/gtao_denoise_mask_comp.h $(B)/gtao_temporal_comp.h $(B)/wet_frag.h $(B)/wet_ms_frag.h $(B)/sssr_hiz_frag.h $(B)/sssr_hiz_ms_frag.h $(B)/sssr_hiz_down_frag.h $(B)/sssr_surf_vert.h $(B)/sssr_surf_frag.h $(B)/rain_cover_vert.h $(B)/world_shadow_cut_vert.h $(B)/world_shadow_cut_frag.h $(B)/world_shadow_gate_comp.h $(B)/rain_cover_frag.h $(B)/splash_cover_frag.h $(B)/splash_cover_ms_frag.h $(B)/wet_cover_frag.h $(B)/wet_cover_ms_frag.h $(B)/char_mask_vert.h $(B)/splash_frag.h $(B)/splash_ms_frag.h $(B)/geom_soft_frag.h $(B)/geom_soft_ms_frag.h $(B)/geom_lit_vert.h $(B)/geom_lit_frag.h $(B)/geom_emit_frag.h $(B)/geom_lit_emit_frag.h $(B)/geom_lit_relief_frag.h $(B)/geom_lit_hair_frag.h $(B)/geom_lit_relief_hair_frag.h $(B)/geom_lit_skin_frag.h $(B)/geom_lit_relief_skin_frag.h $(B)/geom_lit_hair_skin_frag.h $(B)/geom_lit_relief_hair_skin_frag.h $(B)/geom_lit_mat_frag.h $(B)/geom_lit_relief_mat_frag.h $(B)/geom_lit_hair_mat_frag.h $(B)/geom_lit_relief_hair_mat_frag.h $(B)/vsh_skin_comp.h $(B)/skin_faces_comp.h $(B)/skin_normals_comp.h $(B)/sky_vert.h $(B)/sky_frag.h $(B)/skyline_frag.h src/lamp_lights.h src/volfog.h $(B)/lamp_frag.h $(B)/lamp_ms_frag.h $(B)/shafts_frag.h $(B)/shafts_ms_frag.h $(B)/volfog_polar_comp.h $(B)/volfog_inject_comp.h $(B)/volfog_integrate_comp.h $(B)/volfog_comp_frag.h $(B)/volfog_comp_ms_frag.h $(B)/contact_frag.h $(B)/contact_ms_frag.h $(B)/fps_overlay_frag.h src/fps_overlay.h $(B)/taa_resolve_frag.h $(B)/taa_resolve_ms_frag.h $(B)/taa_out_frag.h $(B)/taa_up_frag.h $(B)/taa_up_ms_frag.h $(B)/taa_out_up_frag.h $(B)/taa_vel_vert.h $(B)/taa_vel_frag.h $(B)/fg_mv_comp.h $(B)/fg_mv_ms_comp.h $(B)/fg_splat_comp.h $(B)/fg_interp_frag.h $(B)/fg_flow_comp.h $(B)/fg_hud_comp.h $(B)/fsr3_prepare_comp.h $(B)/fsr3_prepare_ms_comp.h $(B)/fsr3_pyramid_comp.h $(B)/fsr3_shading_comp.h $(B)/fsr3_reactivity_comp.h $(B)/fsr3_instability_comp.h $(B)/fsr3_accumulate_comp.h $(B)/fsr3_accumulate_ms_comp.h $(B)/fsr3_mask_frag.h $(B)/fsr3_mask_ms_frag.h src/renderer/vrs.h $(B)/vrs_rate_comp.h $(B)/taa_up_lite_frag.h src/renderer/vk_caps.h src/renderer/tex_lru.h | $(B)
+# --rt-shadows' shaders (rules below).
+RT_FRAG_HEADERS = $(B)/geom_rt_frag.h $(B)/geom_emit_rt_frag.h $(B)/geom_lit_rt_frag.h $(B)/geom_lit_emit_rt_frag.h $(B)/geom_lit_relief_rt_frag.h $(B)/geom_lit_hair_rt_frag.h $(B)/geom_lit_relief_hair_rt_frag.h $(B)/geom_lit_skin_rt_frag.h $(B)/geom_lit_relief_skin_rt_frag.h $(B)/geom_lit_hair_skin_rt_frag.h $(B)/geom_lit_relief_hair_skin_rt_frag.h $(B)/geom_lit_mat_rt_frag.h $(B)/geom_lit_relief_mat_rt_frag.h $(B)/geom_lit_hair_mat_rt_frag.h $(B)/geom_lit_relief_hair_mat_rt_frag.h $(B)/rt_verts_comp.h
+$(B)/vk_renderer.o: src/renderer/vk_renderer.cpp src/renderer.h src/gamma_ramp.h $(B)/gamma_frag.h $(B)/output_frag.h $(B)/output_hdr_frag.h src/hdr.h src/renderer/vertex_sink.h src/ssao.h src/platform.h $(B)/geom_vert.h $(B)/geom_frag.h $(B)/glass_vert.h $(B)/glass_blur_frag.h $(B)/glass_comp_frag.h $(B)/cas_frag.h $(B)/fsr_easu_frag.h $(B)/fsr_rcas_frag.h src/fsr.h $(B)/bloom_down_frag.h $(B)/bloom_up_frag.h $(B)/bloom_comp_frag.h $(B)/filmic_frag.h $(B)/filmic_ae_frag.h $(B)/exposure_frag.h $(B)/ae_meter_frag.h $(B)/ae_adapt_frag.h $(B)/dof_focus_frag.h $(B)/dof_focus_ms_frag.h $(B)/dof_down_frag.h $(B)/dof_down_ms_frag.h $(B)/dof_gather_frag.h $(B)/dof_comp_frag.h $(B)/dof_comp_ms_frag.h $(B)/dof_copy_frag.h $(B)/rain_vert.h $(B)/rain_frag.h $(B)/ssao_ao_frag.h $(B)/ssao_ao_ms_frag.h $(B)/ssao_blur_frag.h $(B)/ssao_comp_frag.h $(B)/ssao_comp_ms_frag.h $(B)/ssao_blur_mask_frag.h $(B)/ssao_comp_ms_mask_frag.h $(B)/gtao_prefilter_comp.h $(B)/gtao_prefilter_ms_comp.h $(B)/gtao_main_comp.h $(B)/gtao_denoise_comp.h $(B)/gtao_denoise_mask_comp.h $(B)/gtao_temporal_comp.h $(B)/wet_frag.h $(B)/wet_ms_frag.h $(B)/sssr_hiz_frag.h $(B)/sssr_hiz_ms_frag.h $(B)/sssr_hiz_down_frag.h $(B)/sssr_surf_vert.h $(B)/sssr_surf_frag.h $(B)/rain_cover_vert.h $(B)/world_shadow_cut_vert.h $(B)/world_shadow_cut_frag.h $(B)/world_shadow_gate_comp.h $(B)/rain_cover_frag.h $(B)/splash_cover_frag.h $(B)/splash_cover_ms_frag.h $(B)/wet_cover_frag.h $(B)/wet_cover_ms_frag.h $(B)/char_mask_vert.h $(B)/splash_frag.h $(B)/splash_ms_frag.h $(B)/geom_soft_frag.h $(B)/geom_soft_ms_frag.h $(B)/geom_lit_vert.h $(B)/geom_lit_frag.h $(B)/geom_emit_frag.h $(B)/geom_lit_emit_frag.h $(B)/geom_lit_relief_frag.h $(B)/geom_lit_hair_frag.h $(B)/geom_lit_relief_hair_frag.h $(B)/geom_lit_skin_frag.h $(B)/geom_lit_relief_skin_frag.h $(B)/geom_lit_hair_skin_frag.h $(B)/geom_lit_relief_hair_skin_frag.h $(B)/geom_lit_mat_frag.h $(B)/geom_lit_relief_mat_frag.h $(B)/geom_lit_hair_mat_frag.h $(B)/geom_lit_relief_hair_mat_frag.h $(B)/vsh_skin_comp.h $(B)/skin_faces_comp.h $(B)/skin_normals_comp.h $(B)/sky_vert.h $(B)/sky_frag.h $(B)/skyline_frag.h src/lamp_lights.h src/volfog.h $(B)/lamp_frag.h $(B)/lamp_ms_frag.h $(B)/shafts_frag.h $(B)/shafts_ms_frag.h $(B)/volfog_polar_comp.h $(B)/volfog_inject_comp.h $(B)/volfog_integrate_comp.h $(B)/volfog_comp_frag.h $(B)/volfog_comp_ms_frag.h $(B)/contact_frag.h $(B)/contact_ms_frag.h $(B)/fps_overlay_frag.h src/fps_overlay.h $(B)/taa_resolve_frag.h $(B)/taa_resolve_ms_frag.h $(B)/taa_out_frag.h $(B)/taa_up_frag.h $(B)/taa_up_ms_frag.h $(B)/taa_out_up_frag.h $(B)/taa_vel_vert.h $(B)/taa_vel_frag.h $(B)/fg_mv_comp.h $(B)/fg_mv_ms_comp.h $(B)/fg_splat_comp.h $(B)/fg_interp_frag.h $(B)/fg_flow_comp.h $(B)/fg_hud_comp.h $(B)/fsr3_prepare_comp.h $(B)/fsr3_prepare_ms_comp.h $(B)/fsr3_pyramid_comp.h $(B)/fsr3_shading_comp.h $(B)/fsr3_reactivity_comp.h $(B)/fsr3_instability_comp.h $(B)/fsr3_accumulate_comp.h $(B)/fsr3_accumulate_ms_comp.h $(B)/fsr3_mask_frag.h $(B)/fsr3_mask_ms_frag.h src/renderer/vrs.h $(B)/vrs_rate_comp.h $(B)/taa_up_lite_frag.h src/renderer/vk_caps.h src/renderer/tex_lru.h src/rt_shadows.h $(RT_FRAG_HEADERS) | $(B)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 # GLSL -> SPIR-V as a C array (uint32_t <name>[]) included by the renderer.
@@ -72,7 +77,7 @@ $(B)/geom_vert.h: src/renderer/shaders/geom.vert | $(B)
 	$(GLSLANG) -V --quiet --vn geom_vert -o $@ $<
 $(B)/geom_frag.h: src/renderer/shaders/geom.frag src/renderer/shaders/light_walls.glsl | $(B)
 	$(GLSLANG) -V --quiet --vn geom_frag -o $@ $<
-CHAR_LIT_GLSL = src/renderer/shaders/char_lit.glsl src/renderer/shaders/world_lit.glsl
+CHAR_LIT_GLSL = src/renderer/shaders/char_lit.glsl src/renderer/shaders/world_lit.glsl src/renderer/shaders/char_pbr.glsl
 $(B)/geom_lit_vert.h: src/renderer/shaders/geom.vert $(CHAR_LIT_GLSL) | $(B)
 	$(GLSLANG) -V --quiet -DCHAR_LIT --vn geom_lit_vert -o $@ $<
 $(B)/geom_lit_frag.h: src/renderer/shaders/geom.frag src/renderer/shaders/light_walls.glsl $(CHAR_LIT_GLSL) | $(B)
@@ -105,6 +110,42 @@ $(B)/geom_lit_hair_mat_frag.h: $(MAT_GLSL) | $(B)
 	$(GLSLANG) -V --quiet -DCHAR_LIT -DHAIR -DSKIN -DMAT --vn geom_lit_hair_mat_frag -o $@ $<
 $(B)/geom_lit_relief_hair_mat_frag.h: $(MAT_GLSL) | $(B)
 	$(GLSLANG) -V --quiet -DCHAR_LIT -DRELIEF -DHAIR -DSKIN -DMAT --vn geom_lit_relief_hair_mat_frag -o $@ $<
+# --rt-shadows (src/rt_shadows.h): every geometry fragment variant again with the ray-query lamp
+# shadows (-DRT_SHADOWS: GLSL 460 and SPIR-V for Vulkan 1.2, loaded only on a device with ray queries),
+# and the casters' world positions for the acceleration structure.
+RT_GLSLANG = $(GLSLANG) -V --quiet --glsl-version 460 --target-env vulkan1.2 -DRT_SHADOWS
+$(B)/geom_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG)  --vn geom_rt_frag -o $@ $<
+$(B)/geom_emit_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DEMIT --vn geom_emit_rt_frag -o $@ $<
+$(B)/geom_lit_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT --vn geom_lit_rt_frag -o $@ $<
+$(B)/geom_lit_emit_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DEMIT --vn geom_lit_emit_rt_frag -o $@ $<
+$(B)/geom_lit_relief_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF --vn geom_lit_relief_rt_frag -o $@ $<
+$(B)/geom_lit_hair_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DHAIR --vn geom_lit_hair_rt_frag -o $@ $<
+$(B)/geom_lit_relief_hair_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF -DHAIR --vn geom_lit_relief_hair_rt_frag -o $@ $<
+$(B)/geom_lit_skin_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DSKIN --vn geom_lit_skin_rt_frag -o $@ $<
+$(B)/geom_lit_relief_skin_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF -DSKIN --vn geom_lit_relief_skin_rt_frag -o $@ $<
+$(B)/geom_lit_hair_skin_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DHAIR -DSKIN --vn geom_lit_hair_skin_rt_frag -o $@ $<
+$(B)/geom_lit_relief_hair_skin_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF -DHAIR -DSKIN --vn geom_lit_relief_hair_skin_rt_frag -o $@ $<
+$(B)/geom_lit_mat_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DSKIN -DMAT --vn geom_lit_mat_rt_frag -o $@ $<
+$(B)/geom_lit_relief_mat_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF -DSKIN -DMAT --vn geom_lit_relief_mat_rt_frag -o $@ $<
+$(B)/geom_lit_hair_mat_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DHAIR -DSKIN -DMAT --vn geom_lit_hair_mat_rt_frag -o $@ $<
+$(B)/geom_lit_relief_hair_mat_rt_frag.h: $(MAT_GLSL) | $(B)
+	$(RT_GLSLANG) -DCHAR_LIT -DRELIEF -DHAIR -DSKIN -DMAT --vn geom_lit_relief_hair_mat_rt_frag -o $@ $<
+$(B)/rt_verts_comp.h: src/renderer/shaders/rt_verts.comp | $(B)
+	$(GLSLANG) -V --quiet --vn rt_verts_comp -o $@ $<
 $(B)/geom_soft_frag.h: src/renderer/shaders/geom.frag src/renderer/shaders/light_walls.glsl | $(B)
 	$(GLSLANG) -V --quiet -DSOFT --vn geom_soft_frag -o $@ $<
 $(B)/geom_soft_ms_frag.h: src/renderer/shaders/geom.frag src/renderer/shaders/light_walls.glsl | $(B)
@@ -511,13 +552,43 @@ $(B)/materials_test: tests/materials_test.c src/materials.c src/disc.c src/mater
 $(B)/level_lights_test: tests/level_lights_test.c src/level_lights.c src/level_lights.h src/lamp_lights.c src/lamp_lights.h | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/level_lights_test.c src/level_lights.c src/lamp_lights.c -lm
 # Game-independent --char-lighting option and smooth character normals test (src/char_light.c).
-$(B)/hair_test: tests/hair_test.c src/hair.c src/hair.h | $(B)
+$(B)/hair_test: tests/hair_test.c src/hair.c src/hair.h src/char_hair.h | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/hair_test.c src/hair.c -lm -lpthread
 $(B)/char_light_test: tests/char_light_test.c src/char_light.c src/char_light.h src/renderer.h | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/char_light_test.c src/char_light.c -lm
+# Game-independent --char-pbr options, BRDF, key / fill / rim lights and skinned normals test (src/char_pbr.c).
+$(B)/char_pbr_test: tests/char_pbr_test.c src/char_pbr.c src/char_pbr.h src/geom.c src/geom.h | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/char_pbr_test.c src/char_pbr.c src/geom.c -lm
+char-pbr-test: $(B)/char_pbr_test
+	./$(B)/char_pbr_test > $(B)/char_pbr_test.out
+test: char-pbr-test
+.PHONY: char-pbr-test
+# Game-independent --char-hair options, shell layers, level of detail, budget, hair triangles, compact mesh and strand direction test (src/char_hair.h).
+$(B)/char_hair_test: tests/char_hair_test.c src/char_hair.c src/char_hair.h | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/char_hair_test.c src/char_hair.c -lm
+char-hair-test: $(B)/char_hair_test
+	./$(B)/char_hair_test > $(B)/char_hair_test.out
+test: char-hair-test
+.PHONY: char-hair-test
+# Game-independent --rt-shadows options, activation decision, frame gate, lights, acceleration structure input and jitter test (src/rt_shadows.h).
+$(B)/rt_shadows_test: tests/rt_shadows_test.c src/rt_shadows.c src/rt_shadows.h src/renderer.h | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/rt_shadows_test.c src/rt_shadows.c -lm
+rt-shadows-test: $(B)/rt_shadows_test
+	./$(B)/rt_shadows_test > $(B)/rt_shadows_test.out
+test: rt-shadows-test
+.PHONY: rt-shadows-test
 # Game-independent --hat-fix / --hat-subdiv options, hat detection, smoothed normals and PN subdivision test (src/hats.c).
 $(B)/hats_test: tests/hats_test.c src/hats.c src/hats.h | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/hats_test.c src/hats.c -lm
+
+# Game-independent worn-hat pose table test (hle_hatpose.h): a planted table filled past a slot's
+# 48 entries, read back with the title's lookup. `make test` runs it.
+$(B)/hle_hatpose_test: tests/hle_hatpose_test.c src/hle_hatpose.c src/hle_hatpose.h | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/hle_hatpose_test.c src/hle_hatpose.c
+hatpose-test: $(B)/hle_hatpose_test
+	./$(B)/hle_hatpose_test > $(B)/hle_hatpose_test.out || { cat $(B)/hle_hatpose_test.out; exit 1; }
+test: hatpose-test
+.PHONY: hatpose-test
 
 # Game-independent --world-lighting option, program classifier, view normals and light mask test (src/world_light.c).
 $(B)/world_light_test: tests/world_light_test.c src/world_light.c src/world_light.h src/renderer.h $(B)/hot_vsh.o src/geom.c src/ssao.c | $(B)
@@ -534,6 +605,18 @@ $(B)/pipe_cache_test: tests/pipe_cache_test.cpp src/renderer/pipe_cache.h | $(B)
 # Game-independent --gpu-skinning option, program matcher, packing and adjacency test (src/gpu_skin.c).
 $(B)/gpu_skin_test: tests/gpu_skin_test.c src/gpu_skin.h src/vsh.h src/geom.h src/renderer.h $(B)/hot_gpu_skin.o $(B)/hot_vsh.o | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/gpu_skin_test.c $(B)/hot_gpu_skin.o $(B)/hot_vsh.o -lm
+gpu-skin-test: $(B)/gpu_skin_test
+	./$(B)/gpu_skin_test > $(B)/gpu_skin_test.out
+test: gpu-skin-test
+.PHONY: gpu-skin-test
+
+# Game-independent --mesh-pack-lod option, lens-scaled distance, hysteresis and per-character memory test (src/mesh_lod.c).
+$(B)/mesh_lod_test: tests/mesh_lod_test.c src/mesh_lod.c src/mesh_lod.h | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/mesh_lod_test.c src/mesh_lod.c -lm
+mesh-lod-test: $(B)/mesh_lod_test
+	./$(B)/mesh_lod_test > $(B)/mesh_lod_test.out
+test: mesh-lod-test
+.PHONY: mesh-lod-test
 
 # Game-independent --soft-particles options, particle draw signature and soft quad rule test (src/soft_particles.c).
 $(B)/soft_particles_test: tools/soft_particles_test.c src/soft_particles.c src/soft_particles.h | $(B)
@@ -562,13 +645,22 @@ $(B)/xbeinfo: tools/xbeinfo.c src/xbe.c src/xbe.h src/fspatch.c src/fspatch.h $(
 $(B)/tee_test: tools/tee_test.c src/platform/outlog.c src/platform/outlog.h | $(B)
 	$(CC) $(CFLAGS) -include src/platform/outlog.h -o $@ tools/tee_test.c src/platform/outlog.c -lpthread
 
+# Asynchronous log sink (src/platform/outlog.c): a slow sink never blocks printf, ring-full drops
+# with one summary line, exit/_exit/panic write the queued tail, XBRUN_LOG_SYNC=1 stays direct.
+$(B)/outlog_test: tests/outlog_test.c src/platform/outlog.c src/platform/outlog.h | $(B)
+	$(CC) $(CFLAGS) -include src/platform/outlog.h -o $@ tests/outlog_test.c src/platform/outlog.c -lpthread
+outlog-test: $(B)/outlog_test
+	./$(B)/outlog_test > $(B)/outlog_test.out || { cat $(B)/outlog_test.out; exit 1; }
+test: outlog-test
+.PHONY: outlog-test
+
 # Game-independent guest fs: patching test (hand-encoded instructions, fake KPCR).
 $(B)/fspatch_test: tools/fspatch_test.c src/fspatch.c src/fspatch.h $(PLAT) | $(B)
 	$(CC) $(CFLAGS) -o $@ tools/fspatch_test.c src/fspatch.c $(PLAT)
 
 # Game-independent HLE audio test (maps the audio library range, needs no game data).
-AUDIO_SRCS = src/audio.c src/steam_audio.c src/xact.c src/sndpack.c src/disc.c src/diaglog.c $(B)/hot_resample.o $(B)/hot_reverb.o $(PLAT)
-AUDIO_HDRS = src/diaglog.h src/steam_audio.h src/audio.h src/xact.h src/sndpack.h src/resample.h src/reverb.h src/platform.h
+AUDIO_SRCS = src/audio.c src/audio_stream.c src/steam_audio.c src/xact.c src/sndpack.c src/disc.c src/diaglog.c $(B)/hot_resample.o $(B)/hot_reverb.o $(PLAT)
+AUDIO_HDRS = src/audio_stream.h src/diaglog.h src/steam_audio.h src/audio.h src/xact.h src/sndpack.h src/resample.h src/reverb.h src/platform.h
 $(B)/hle_audio_test: tools/hle_audio_test.c src/hle_audio.c src/hle_thunk.S src/hle_audio.h $(AUDIO_SRCS) $(AUDIO_HDRS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hle_audio_test.c src/hle_audio.c src/hle_thunk.S $(AUDIO_SRCS) -lm
 
@@ -603,6 +695,16 @@ $(B)/resample_test: tests/resample_test.c $(AUDIO_SRCS) $(AUDIO_HDRS) | $(B)
 # mixer keeps (--audio-lead-ms), stalled and drifting devices, and the held-back DirectSound cursor.
 $(B)/audio_lead_test: tests/audio_lead_test.c $(AUDIO_SRCS) $(AUDIO_HDRS) | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/audio_lead_test.c $(AUDIO_SRCS) -lm
+
+# Streamed wave read-ahead (src/audio_stream.h): no disk I/O under the audio lock, silence on an
+# underrun, the same samples, loops and ends as the synchronous reader, safe voice teardown.
+$(B)/audio_stream_test: tests/audio_stream_test.c $(AUDIO_SRCS) $(AUDIO_HDRS) | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/audio_stream_test.c $(AUDIO_SRCS) -lm
+all: $(B)/audio_stream_test
+audio-stream-test: $(B)/audio_stream_test
+	./$(B)/audio_stream_test > $(B)/audio_stream_test.out || { cat $(B)/audio_stream_test.out; exit 1; }
+test: audio-stream-test
+.PHONY: audio-stream-test
 
 # Game-independent Steam Audio test (source in tests/): a missing library,
 # and with the library built by `make steam-audio` the HRTF render (right louder right) and its cost;
@@ -795,8 +897,8 @@ $(B)/hle_allies_test: tools/hle_allies_test.c src/hle_allies.c src/hle_allies.h 
 $(B)/hle_tactics_test: tools/hle_tactics_test.c src/hle_tactics.c src/hle_tactics.h src/hle_allies.c src/hle_allies.h src/hle_aidbg.h $(PLAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hle_tactics_test.c src/hle_tactics.c src/hle_allies.c $(PLAT) -lm
 
-$(B)/hle_mods_test: tools/hle_mods_test.c src/hle_mods.c src/hle_mods.h src/hle_scriptfix.c src/hle_scriptfix.h src/hle_gore.c src/hle_gore.h src/modini.c src/modini.h src/modcheck.c src/modcheck.h src/modsafe.c src/modsafe.h src/diaglog.c src/diaglog.h src/meshover.c src/meshover.h src/texlayer.c src/texlayer.h src/meshpack.c src/hle_devlua.c src/hle_devlua.h src/hle_warp.c src/hle_warp.h $(PLAT) | $(B) src/colpatch.c src/colpatch.h src/materials.c src/disc.c src/hle_scars.c src/hle_scars.h src/hle_radar.c src/hle_radar.h src/mem.c src/xtex.c src/hle_huspeed.c src/hle_huspeed.h src/hle_luagc.c src/hle_luagc.h src/hle_diffmenu.c src/hle_diffmenu.h $(MODASSETS_SRCS) src/modassets.h src/pyrand.h src/disc.h src/hle_modmenu.c src/hle_modmenu.h src/modmenu.c src/modmenu.h src/kbm_glyphs.c src/modsound.c src/modsound.h
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hle_mods_test.c src/hle_mods.c src/hle_scriptfix.c src/hle_gore.c src/modini.c src/modcheck.c src/modsafe.c src/diaglog.c src/meshover.c src/texlayer.c src/meshpack.c src/hle_devlua.c src/hle_warp.c $(PLAT) -lpthread src/colpatch.c src/materials.c src/disc.c -lm src/hle_scars.c src/hle_radar.c src/mem.c src/xtex.c src/hle_huspeed.c src/hle_luagc.c src/hle_diffmenu.c $(MODASSETS_SRCS) src/hle_modmenu.c src/modmenu.c src/kbm_glyphs.c src/modsound.c src/cinema_bars.c
+$(B)/hle_mods_test: tools/hle_mods_test.c src/hle_mods.c src/hle_mods.h src/hle_scriptfix.c src/hle_scriptfix.h src/hle_gore.c src/hle_gore.h src/modini.c src/modini.h src/modcheck.c src/modcheck.h src/modsafe.c src/modsafe.h src/diaglog.c src/diaglog.h src/meshover.c src/meshover.h src/texlayer.c src/texlayer.h src/meshpack.c src/hle_devlua.c src/hle_devlua.h src/hle_warp.c src/hle_warp.h $(PLAT) | $(B) src/colpatch.c src/colpatch.h src/materials.c src/disc.c src/hle_scars.c src/hle_scars.h src/hle_radar.c src/hle_radar.h src/mem.c src/xtex.c src/hle_huspeed.c src/hle_huspeed.h src/hle_luagc.c src/hle_luagc.h src/hle_hatpose.c src/hle_hatpose.h src/hle_diffmenu.c src/hle_diffmenu.h $(MODASSETS_SRCS) src/modassets.h src/pyrand.h src/disc.h src/hle_modmenu.c src/hle_modmenu.h src/modmenu.c src/modmenu.h src/kbm_glyphs.c src/modsound.c src/modsound.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hle_mods_test.c src/hle_mods.c src/hle_scriptfix.c src/hle_gore.c src/modini.c src/modcheck.c src/modsafe.c src/diaglog.c src/meshover.c src/texlayer.c src/meshpack.c src/hle_devlua.c src/hle_warp.c $(PLAT) -lpthread src/colpatch.c src/materials.c src/disc.c -lm src/hle_scars.c src/hle_radar.c src/mem.c src/xtex.c src/hle_huspeed.c src/hle_luagc.c src/hle_hatpose.c src/hle_diffmenu.c $(MODASSETS_SRCS) src/hle_modmenu.c src/modmenu.c src/kbm_glyphs.c src/modsound.c src/cinema_bars.c
 
 $(B)/hle_aidbg_test: tools/hle_aidbg_test.c src/hle_aidbg.c src/hle_aidbg.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -DHLE_AIDBG_TEST -o $@ tools/hle_aidbg_test.c src/hle_aidbg.c -lm
@@ -851,7 +953,7 @@ $(B)/hle_fx_test: src/hle_fx.c src/hle_fx.h src/mem.c src/mem.h src/diaglog.c sr
 	$(CC) $(CFLAGS) $(LDFLAGS) -DHLE_FX_TEST -o $@ src/hle_fx.c src/mem.c src/diaglog.c $(PLAT)
 
 # Game-independent HLE D3D test (maps the D3D8 library range, null video backend).
-HLE_D3D_SRCS = tools/hle_d3d_test.c src/hle_d3d.c src/render_rec.c src/render_wire.c src/mem_map.c src/hle_d3d_thunk.S src/video.c src/refresh_match.c src/hle_input.c src/input_ports.c src/input_map.c src/mem.c src/yuv.c src/geom.c src/xtex.c src/texpack.c src/texpack_stb.c src/builtin_tex.c src/vsh.c src/psh.c src/hle_spawn.c src/hle_fx.c src/hle_sim60.c src/pacing.c src/hle_xapi.c src/hud_glass.c src/rateprobe.c src/kbm_glyphs.c src/bloom.c src/shadow_range.c src/rain.c src/ssao.c src/meshpack.c src/meshover.c src/texlayer.c src/movie_hd.c $(PLAT) src/soft_particles.c src/filmic.c src/auto_exposure.c src/dof.c src/sky.c src/lamp_lights.c src/level_lights.c src/light_shafts.c src/volfog.c src/wet_streaks.c src/materials.c src/colpatch.c src/damp.c src/neon_refl.c src/sssr.c src/fire_light.c src/lamp_shadow.c src/world_shadow.c src/char_light.c src/hair.c src/hats.c src/world_light.c src/gpu_skin.c src/tri_check.c src/sharp_font.c src/sharp_faces.c src/neon_glow.c src/normal_maps.c src/fps_overlay.c src/texload.c src/vram_budget.c src/perf_log.c src/load_prof.c src/diaglog.c src/tex_race.c src/gamma_ramp.c src/fsr.c src/cinema_bars.c src/taa.c src/dynres.c src/bench.c src/framegen.c src/anim_interp.c src/combat_debug.c src/combat_data.c src/hle_warp.c src/disc.c src/hle_modmenu.c src/modmenu.c src/hle_devlua.c src/render_ipc.c
+HLE_D3D_SRCS = tools/hle_d3d_test.c src/hle_d3d.c src/render_rec.c src/render_wire.c src/mem_map.c src/hle_d3d_thunk.S src/video.c src/refresh_match.c src/hle_input.c src/input_ports.c src/input_map.c src/mem.c src/yuv.c src/geom.c src/xtex.c src/texpack.c src/texpack_stb.c src/builtin_tex.c src/vsh.c src/psh.c src/hle_spawn.c src/hle_fx.c src/hle_sim60.c src/pacing.c src/hle_xapi.c src/hud_glass.c src/rateprobe.c src/kbm_glyphs.c src/bloom.c src/shadow_range.c src/rain.c src/ssao.c src/meshpack.c src/mesh_lod.c src/meshover.c src/texlayer.c src/movie_hd.c $(PLAT) src/soft_particles.c src/filmic.c src/auto_exposure.c src/dof.c src/sky.c src/lamp_lights.c src/level_lights.c src/light_shafts.c src/volfog.c src/wet_streaks.c src/materials.c src/colpatch.c src/damp.c src/neon_refl.c src/sssr.c src/fire_light.c src/lamp_shadow.c src/rt_shadows.c src/world_shadow.c src/char_light.c src/char_pbr.c src/hair.c src/hats.c src/world_light.c src/gpu_skin.c src/tri_check.c src/sharp_font.c src/sharp_faces.c src/neon_glow.c src/normal_maps.c src/fps_overlay.c src/texload.c src/vram_budget.c src/perf_log.c src/load_prof.c src/diaglog.c src/tex_race.c src/gamma_ramp.c src/fsr.c src/cinema_bars.c src/taa.c src/dynres.c src/bench.c src/framegen.c src/anim_interp.c src/combat_debug.c src/combat_data.c src/hle_warp.c src/disc.c src/hle_modmenu.c src/modmenu.c src/hle_devlua.c src/render_ipc.c
 $(B)/hle_d3d_test: $(HLE_D3D_SRCS) src/hle_d3d.h src/hle_spawn.h src/hle_fx.h src/hle_input.h src/input_map.h src/video.h src/mem.h src/yuv.h src/geom.h src/xtex.h src/texpack.h src/meshpack.h src/vsh.h src/psh.h src/renderer.h src/renderer/vk_caps.h src/kbm_glyphs.h src/movie_hd.h src/gpu_skin.h $(RENDERER_OBJS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(HLE_D3D_SRCS) $(RENDERER_OBJS) -lm $(RENDERER_LIBS)
 
@@ -1009,7 +1111,7 @@ $(B)/memmap_test.exe: tools/memmap_test.c src/platform.h $(WPLAT) src/platform/o
 # Linked under a temporary name and renamed once pe_flags.py has set the header flags, so a
 # failed flag step leaves no TheWarriors.exe that make would later take as up to date. Its
 # resources: the same manifest, the icon (tools/icon/make_icon.py) and the version info.
-WEXE_RC = src/thewarriors.rc src/platform/asinvoker.manifest ../assets/icon/wonder-wheel.ico
+WEXE_RC = src/thewarriors.rc src/platform/asinvoker.manifest ../assets/icon/wr-tile.ico ../assets/icon/wr-bare.ico
 $(B)/TheWarriors.exe: src/platform/win32_loader.c tools/pe_flags.py $(WEXE_RC) | $(WB)
 	$(WCC) -O1 -Wall -Wextra -c -o $(WB)/win32_loader.o src/platform/win32_loader.c
 	$(WCC) -nostdlib -Wl,--image-base=0x10000 -Wl,--no-dynamicbase -Wl,--entry=xbrun_loader_start@0 \

@@ -6,7 +6,6 @@ X(page_game, "Game", "Juego")
 X(page_controls, "Controls", "Controles")
 X(page_mods, "Mods", "Mods")
 X(page_options, "Options", "Opciones")
-X(launcher_caps, "LAUNCHER", "LANZADOR")
 X(profile_caps, "PROFILE", "PERFIL")
 X(play, "PLAY", "JUGAR")
 X(running_caps, "RUNNING", "EN CURSO")
@@ -167,7 +166,6 @@ X(delete_profile_q, "Delete the profile \"%s\"?", "¿Eliminar el perfil \"%s\"?"
 X(delete_btn, "Delete", "Eliminar")
 X(new_btn, "New", "Nuevo")
 X(duplicate, "Duplicate", "Duplicar")
-X(eyebrow, "NATIVE PC PORT  ·  XBOX VERSION", "PORT NATIVO PARA PC  ·  VERSIÓN DE XBOX")
 X(sum_display, "DISPLAY", "PANTALLA")
 X(sum_perf, "PERFORMANCE", "RENDIMIENTO")
 X(sum_lang, "LANGUAGE", "IDIOMA")
@@ -968,6 +966,22 @@ X(cloth, "Clothing materials", "Materiales de ropa")
 X(cloth_desc,
   "Clothes react to light by material: leather vests shine with highlights broken by their creases, jeans get a low sheen and cotton stays matte. Stays dark at night. Needs character lighting.",
   "La ropa reacciona a la luz según su material: los chalecos de cuero brillan con reflejos que se cortan en sus arrugas, la mezclilla tiene un brillo tenue y el algodón se mantiene mate. Sigue oscuro de noche. Necesita la iluminación de personajes.")
+/* Realistic lighting and hair definition (Display > Lighting, under character lighting after Clothing
+ * materials; Quality and Balanced): --char-pbr with the char-maps folder next to the game (add_char_maps_pack) */
+X(char_pbr, "Realistic lighting", "Iluminación realista")
+X(char_pbr_desc,
+  "People are lit like in a modern game: a key, fill and rim light shape faces and bodies, also away from lamps, and skin, leather and denim each catch the light their own way. Uses the character maps in the game folder. Needs character lighting.",
+  "Las personas se iluminan como en un juego actual: una luz principal, una de relleno y una de contorno dan forma a las caras y los cuerpos, también lejos de los faroles, y la piel, el cuero y la mezclilla reflejan la luz cada uno a su manera. Usa los mapas de personajes de la carpeta del juego. Necesita la iluminación de personajes.")
+X(char_maps_missing, "Needs the character maps folder (char-maps).", "Necesita la carpeta de mapas de personajes (char-maps).")
+X(rt_shadows, "Ray-traced shadows (RTX)", "Sombras con ray tracing (RTX)")
+X(rt_shadows_desc,
+  "The lamp shadows of the characters are traced with rays on graphics cards with ray tracing: they follow the real shape of legs and arms, and cost a little less than the usual ones. Without ray tracing the game keeps the usual shadows. Needs the 64-bit renderer.",
+  "Las sombras de los personajes bajo los faroles se calculan con rayos en tarjetas con ray tracing: siguen la forma real de piernas y brazos, y cuestan un poco menos que las de siempre. Sin ray tracing el juego mantiene las sombras de siempre. Necesita el renderizador de 64 bits.")
+X(rt_shadows_needs_render64, "Needs the 64-bit renderer (Options).", "Necesita el renderizador de 64 bits (Opciones).")
+X(char_hair, "Hair definition", "Definición del pelo")
+X(char_hair_desc,
+  "Keeps each character's original hair and gives it definition: highlights run along the painted strands instead of lying flat on them. Needs realistic lighting.",
+  "Conserva el pelo original de cada personaje y le da definición: los brillos siguen los mechones pintados en lugar de quedar planos sobre ellos. Necesita la iluminación realista.")
 /* Metal and glass highlights (Display, Quality only): reads the relief pack's material channels */
 X(dry_highlights, "Metal and glass highlights", "Brillos en metal y vidrio")
 X(dry_highlights_desc,
@@ -1148,6 +1162,21 @@ X(mods_no_folder, "The mods folder does not exist.", "La carpeta de mods no exis
 X(mod_by, "by %s", "por %s")
 X(mod_changes_save, "Changes save data", "Cambia la partida guardada")
 X(mod_skipped, "Skipped: %s", "Omitido: %s")
+X(mods_none_on,
+  "No mod is switched on, so the game starts without mods. Choosing the folder does not turn them on: switch on the ones you want above.",
+  "Ningún mod está activado, así que el juego se inicia sin mods. Elegir la carpeta no los activa: activa arriba los que quieras.")
+X(mods_missing_on, "Switched on but not in this folder (they will not run): %s",
+  "Activados pero no están en esta carpeta (no se ejecutarán): %s")
+X(mods_nested, "No mods directly in this folder, but this folder inside it holds mods: %s",
+  "No hay mods directamente en esta carpeta, pero esta carpeta dentro de ella sí tiene mods: %s")
+X(mods_is_one_mod, "The chosen folder was a single mod's own folder, so the folder that holds it is used instead: %s",
+  "La carpeta elegida era la de un solo mod, así que se usa la carpeta que lo contiene: %s")
+X(mods_use_folder, "Use that folder", "Usar esa carpeta")
+X(mods_archives,
+  "These are archives, not mods yet: %s. Extract each one here, so every mod has its own folder with its mod.ini.",
+  "Estos son archivos comprimidos, todavía no mods: %s. Extrae cada uno aquí, para que cada mod tenga su propia carpeta con su mod.ini.")
+X(mods_no_ini, "These folders have no mod.ini, so they are not mods: %s. A mod's mod.ini must be directly inside its folder.",
+  "Estas carpetas no tienen mod.ini, así que no son mods: %s. El mod.ini de un mod debe estar directamente dentro de su carpeta.")
 X(mods_preparing, "Preparing mods: %s", "Preparando mods: %s")
 X(mods_preparing_n, "Preparing mods… %d of %d", "Preparando mods… %d de %d")
 X(mod_assets_failed,

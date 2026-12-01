@@ -30,6 +30,8 @@ extern int rr_active;
 int render_rec_option(int argc, char **argv, int *i);
 /* At the runtime's exit: closes an open recording and prints its reports. */
 void render_rec_exit(void);
+/* 1 while --render-process helper is running: the 64-bit helper process holds the renderer (game side). */
+int render_rec_helper_on(void);
 /* With the loopback: 1 when calls of this RW_ID_* do not wait for their result (the caller gets a
  * placeholder: GPU-skinned draws); the replay does not compare them. */
 int render_rec_result_later(uint32_t id);

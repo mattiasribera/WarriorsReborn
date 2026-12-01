@@ -177,4 +177,29 @@ float dof_coc_speaker(const RDof *p, float near, float far, float d, int charact
 /* The sharp range around a speaker at view distance d: d / (1 + char_margin) to d x (1 + char_margin),
  * both at least focus_min. */
 void dof_speaker_range(const RDof *p, float d, float range[2]);
+/* The filmic anchor (renderer_filmic, and the depth of field run inside it): 1 when a frame op ends
+ * the 3D scene, so the anchor goes after it. A back-buffer draw (back) that is depth-tested or a
+ * rain layer of the title, not a cutscene letterbox bar. In a frame running the depth of field
+ * (dof), only a draw through the perspective camera (cam3d: hle_d3d's FrameOp.cam3d, photo mode's
+ * 3D-vs-2D rule) or a rain layer counts: the title draws some screen-space overlays with the depth
+ * test on, and the blur must not reach them. */
+int dof_scene_draw(int back, int depth_test, int rain, int bar, int cam3d, int dof);
+/* A content cut without a camera cut (a gang's title card: l9_mintro puts a board right in front of
+ * the camera, hiding the characters): 1 when the characters' range (cur_src 2 characters, 3 speaker)
+ * gives way to the centre meter (src 1) whose target's middle (log2, the mean of tgt[0..1]) is at
+ * least DOF_JUMP_LOG2 nearer than the current range's (cur[0..1]): something popped up in front of
+ * them; or back, from the meter to characters at least DOF_JUMP_LOG2 farther: it went. The focus
+ * then snaps (dof_focus_step's snap; shaders/dof_focus.frag) instead of pulling over tau, so the card
+ * is sharp from its first frame and the shot behind it the frame it goes. 0 otherwise: either source
+ * 0 (nothing metered), the same kind (characters moving, the speaker's pulls), or the other direction
+ * (a character walking off the grid with the background behind, and back: a smooth pull, no flapping
+ * at the grid's edge). */
+#define DOF_JUMP_LOG2 1.0f
+int dof_focus_jump(int cur_src, int src, const float cur[2], const float tgt[2]);
+/* The focus source of a frame (shaders/dof_focus.frag): 3 the speaker's range (speaker: the tracker
+ * has one) while characters are visible on the character grid (chars), 2 the characters' range, 1 the
+ * centre meter (meter: something drawn there), 0 nothing metered. A speaker hidden behind something
+ * (no character visible: a gang's title card in front of them) does not hold the focus, and the
+ * composite softens the other characters (dof_coc_speaker) only while the source is 3. */
+int dof_focus_source(int speaker, int chars, int meter);
 #endif

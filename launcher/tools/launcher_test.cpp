@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 
 using namespace launcher;
 
@@ -314,7 +315,7 @@ static void test_recommended(const std::string &scratch) {
                              "--resolution", "1920x1080", "--widescreen", "--fullscreen", "--msaa", "2", "--taa", "--aniso", "16",
                              "--stats", "--sim60", "--hud-hd-glass", "--taa-upscale", "ultra", "--dynres", "auto", "--vrs", "auto",
                              "--shadow-scale", "2", "--shadow-soft", "--shadow-range", "--bloom", "--rain-hd", "--rain-hd-puddles", "--wet-light-streaks", "--materials", "--damp-streets", "--ssao", "--ssao-mode", "gtao",
-                             "--contact-shadows", "--lamp-lights", "--neon-glow", "--neon-reflections", "--char-lighting", "--hair", "--skin", "--eyes", "--cloth", "--world-lighting", "--normal-maps", "--dry-highlights", "--parallax", "--fire-light", "--level-lights", "--world-shadows", "--light-shafts", "--volfog", "--volfog-quality", "high", "--filmic", "--auto-exposure", "--cutscene-dof", "--sky-hd", "--sharp-faces", "--skip-intro"});
+                             "--contact-shadows", "--lamp-lights", "--neon-glow", "--neon-reflections", "--char-lighting", "--hair", "--skin", "--eyes", "--cloth", "--char-pbr", "--char-hair", "--char-hair-shells", "0", "--world-lighting", "--normal-maps", "--dry-highlights", "--parallax", "--fire-light", "--level-lights", "--world-shadows", "--light-shafts", "--volfog", "--volfog-quality", "high", "--filmic", "--auto-exposure", "--cutscene-dof", "--sky-hd", "--sharp-faces", "--skip-intro"});
     CHECK(join(a) == want, "recommended: validated command line (%s)", display_command(a, false).c_str());
 
     Profile q = recommended_profile(path_join(scratch, "no-packs"));
@@ -526,6 +527,188 @@ static void test_appimage_data_dir(const std::string &scratch) {
     unsetenv("WARRIORS_DATA_DIR");
     CHECK(!adopt_bundled_xbrun(stale, image, false) && stale.xbrun == "TheWarriors.exe",
           "appimage: outside the AppImage the profile is kept");
+}
+
+/* #9: portable folders. A path inside the base folder becomes relative to it; anything else is
+ * kept as it is. Windows paths compare without case and with either separator. */
+static void test_portable_path() {
+    struct Case { const char *path, *base; bool windows; const char *want; };
+    static const Case cases[] = {
+        {"/games/w/disc", "/games/w", false, "disc"},
+        {"/games/w/disc", "/games/w/", false, "disc"},
+        {"/games/w/packs/tex hd/", "/games/w", false, "packs/tex hd/"},
+        {"/games/w", "/games/w", false, "."},
+        {"/games/other/disc", "/games/w", false, "/games/other/disc"},
+        {"/games/wx/disc", "/games/w", false, "/games/wx/disc"},
+        {"/Games/w/disc", "/games/w", false, "/Games/w/disc"},
+        {"/games/w/../other/disc", "/games/w", false, "/games/w/../other/disc"},
+        {"/disc", "/", false, "disc"},
+        {"disc", "/games/w", false, "disc"},
+        {"", "/games/w", false, ""},
+        {"/games/w/disc", "", false, "/games/w/disc"},
+        {"/games/w/disc", "relative/base", false, "/games/w/disc"},
+        {"C:\\Games\\W\\disc", "C:\\Games\\W", true, "disc"},
+        {"c:/games/w\\packs/hd", "C:\\Games\\W\\", true, "packs/hd"},
+        {"C:\\Games\\W\\TheWarriors.exe", "c:\\games\\w", true, "TheWarriors.exe"},
+        {"D:\\disc", "D:\\", true, "disc"},
+        {"D:\\Games\\W\\disc", "C:\\Games\\W", true, "D:\\Games\\W\\disc"},
+        {"C:\\Games\\Wx\\disc", "C:\\Games\\W", true, "C:\\Games\\Wx\\disc"},
+        {"C:\\Games\\W\\..\\x", "C:\\Games\\W", true, "C:\\Games\\W\\..\\x"},
+        {"\\\\nas\\share\\W\\disc", "\\\\nas\\share\\W", true, "disc"},
+        {"//nas/share/W/hdd", "\\\\NAS\\share\\W", true, "hdd"},
+        {"C:\\games\\w\\disc", "C:\\Games\\W", false, "C:\\games\\w\\disc"},
+    };
+    for (const Case &c : cases) {
+        std::string got = portable_path(c.path, c.base, c.windows);
+        CHECK(got == c.want, "portable: %s in %s (%s) -> %s", c.path, c.base, c.windows ? "windows" : "posix", got.c_str());
+    }
+    CHECK(is_absolute_path("/a") && is_absolute_path("C:\\a") && is_absolute_path("c:/a") && is_absolute_path("\\\\nas\\s")
+          && !is_absolute_path("a/b") && !is_absolute_path("") && !is_absolute_path("."), "portable: absolute paths");
+}
+
+/* Every path a profile stores: the game program relative to the launcher's folder, the others
+ * relative to the folder the game runs in (game_dir); outside those folders they stay absolute. An
+ * old profiles file with absolute paths reads the same and is written back relative. */
+static void test_portable_profile(const std::string &scratch) {
+    unsetenv("WARRIORS_DATA_DIR");
+    const std::string here = exe_dir();
+    Profile p;
+    p.xbrun = path_join(here, "xbrun");
+    p.disc = path_join(here, "disc");
+    p.hdd = path_join(here, "hdd");
+    p.texture_pack = path_join(path_join(here, "packs"), "hd");
+    p.sound_pack = path_join(here, "sounds");
+    p.glyph_packs = path_join(here, "glyph-packs");
+    p.neon_masks = path_join(here, "neon-masks");
+    p.mods_dir = path_join(here, "mods");
+    p.input_config = path_join(here, "keys.cfg");
+    const std::string keymap = keymap_path(p), mods = mods_path(p), dir = game_dir(p);
+    Profile outside = p;
+    outside.sound_pack = "/elsewhere/sounds";
+    CHECK(make_paths_portable(p, false), "portable profile: absolute paths inside the folder changed");
+    CHECK(p.xbrun == "xbrun" && p.disc == "disc" && p.hdd == "hdd" && p.texture_pack == path_join("packs", "hd")
+          && p.sound_pack == "sounds" && p.glyph_packs == "glyph-packs" && p.neon_masks == "neon-masks"
+          && p.mods_dir == "mods" && p.input_config == "keys.cfg",
+          "portable profile: every stored path relative (%s, %s, %s)", p.xbrun.c_str(), p.disc.c_str(), p.texture_pack.c_str());
+    CHECK(xbrun_path(p) == path_join(here, "xbrun") && game_dir(p) == dir && keymap_path(p) == keymap && mods_path(p) == mods,
+          "portable profile: the paths resolve to the same files (%s)", keymap_path(p).c_str());
+    CHECK(!make_paths_portable(p, false), "portable profile: a second pass changes nothing");
+    make_paths_portable(outside, false);
+    CHECK(outside.sound_pack == "/elsewhere/sounds" && outside.disc == "disc", "portable profile: a path outside stays absolute");
+
+    /* A game program outside the launcher's folder: it stays absolute, the rest follows its folder. */
+    Profile other;
+    other.xbrun = "/opt/port/xbrun";
+    other.disc = "/opt/port/disc";
+    other.hdd = path_join(here, "hdd");
+    make_paths_portable(other, false);
+    CHECK(other.xbrun == "/opt/port/xbrun" && other.disc == "disc" && other.hdd == path_join(here, "hdd"),
+          "portable profile: relative to the game's folder, not the launcher's (%s)", other.disc.c_str());
+
+    /* The AppImage: the data folder is the game's folder. */
+    std::string data = path_join(scratch, "portable-data");
+    make_dir(data);
+    setenv("WARRIORS_DATA_DIR", data.c_str(), 1);
+    Profile img;
+    img.xbrun = "xbrun";
+    img.disc = path_join(data, "disc");
+    img.texture_pack = path_join(here, "packs");
+    make_paths_portable(img, false);
+    CHECK(img.xbrun == "xbrun" && img.disc == "disc" && img.texture_pack == path_join(here, "packs"),
+          "portable profile: the AppImage's paths relative to its data folder (%s)", img.disc.c_str());
+    unsetenv("WARRIORS_DATA_DIR");
+
+    /* An old profiles file with absolute paths: read as before, written back relative. */
+    std::string text = "[profile old]\nxbrun = " + path_join(here, "xbrun") + "\ndisc = " + path_join(here, "disc")
+                       + "\nhdd = /mnt/saves\n";
+    ProfileFile f;
+    CHECK(parse_ini(text, f, nullptr) && f.profiles.size() == 1 && f.profiles[0].disc == path_join(here, "disc"),
+          "portable profile: an old file's absolute paths still read");
+    make_paths_portable(f.profiles[0], false);
+    std::string out = write_ini(f);
+    CHECK(out.find("xbrun = xbrun\n") != std::string::npos && out.find("disc = disc\n") != std::string::npos
+          && out.find("hdd = /mnt/saves\n") != std::string::npos, "portable profile: written back relative");
+}
+
+/* The exact command line Play starts for xbrun and the folder it runs in (game_launch_argv,
+ * game_dir) for representative profiles: Windows and POSIX, absolute and relative paths, with and
+ * without the AppImage's WARRIORS_DATA_DIR. The launcher's folder prints as <launcher>, the data
+ * folder as <data>. */
+static void test_launch_argv_golden(const std::string &scratch) {
+    const std::string here = exe_dir(), data = path_join(scratch, "golden-data");
+    make_dir(data);
+    auto show = [&](const Profile &p, bool playstation) {
+        std::string s = "cwd=" + game_dir(p) + " argv=" + join(game_launch_argv(p, {}, GpuDetection(), playstation, here));
+        for (const auto &r : {std::make_pair(data, std::string("<data>")), std::make_pair(here, std::string("<launcher>"))})
+            for (size_t at; (at = s.find(r.first)) != std::string::npos;) s.replace(at, r.first.size(), r.second);
+        return s;
+    };
+    struct Case { const char *what; bool appimage, playstation; Profile p; const char *want; };
+    std::vector<Case> cases;
+    auto add = [&](const char *what, bool appimage, bool playstation, void (*set)(Profile &), const char *want) {
+        Case c{what, appimage, playstation, Profile(), want};
+        set(c.p);
+        cases.push_back(c);
+    };
+    add("windows absolute", false, false, [](Profile &p) {
+        p.xbrun = "C:\\Games\\Warriors\\TheWarriors.exe";
+        p.disc = "C:\\Games\\Warriors\\disc\\";
+        p.hdd = "C:\\Games\\Warriors\\hdd";
+        p.texture_pack = "D:\\Packs\\hd";
+        p.widescreen = true;
+    }, "cwd=C:\\Games\\Warriors argv=C:\\Games\\Warriors\\TheWarriors.exe|C:\\Games\\Warriors\\disc\\default.xbe|"
+       "C:\\Games\\Warriors\\disc|--hdd|C:\\Games\\Warriors\\hdd|--texture-pack|D:\\Packs\\hd|--widescreen");
+    add("windows portable", false, false, [](Profile &p) {
+        p.xbrun = "TheWarriors.exe";
+        p.disc = "disc";
+        p.hdd = "hdd";
+        p.texture_pack = "packs\\hd";
+        p.input_config = "keys.cfg";
+    }, "cwd=<launcher> argv=<launcher>/TheWarriors.exe|disc/default.xbe|disc|--hdd|hdd|--texture-pack|packs\\hd|"
+       "--input-config|keys.cfg");
+    add("posix absolute", false, true, [](Profile &p) {
+        p.xbrun = "/opt/port/xbrun";
+        p.disc = "/games/warriors/disc";
+        p.sound_pack = "/games/sounds";
+        p.button_icons = "auto";
+    }, "cwd=/opt/port argv=/opt/port/xbrun|/games/warriors/disc/default.xbe|/games/warriors/disc|--sound-pack|"
+       "/games/sounds|--button-icons|auto|--pad-icons|ps-black");
+    add("posix portable", false, false, [](Profile &p) {
+        p.xbrun = "xbrun";
+        p.disc = "disc";
+        p.mods_dir = "my mods";
+        p.mods = "hd-faces";
+    }, "cwd=<launcher> argv=<launcher>/xbrun|disc/default.xbe|disc|--mods|my mods|--mod|hd-faces");
+    add("appimage portable", true, false, [](Profile &p) {
+        p.xbrun = "xbrun";
+        p.disc = "disc";
+        p.hdd = "hdd";
+    }, "cwd=<data> argv=<launcher>/xbrun|disc/default.xbe|disc|--hdd|hdd");
+    add("appimage absolute packs", true, false, [](Profile &p) {
+        p.xbrun = "xbrun";
+        p.disc = "/run/media/deck/sd/warriors/disc";
+        p.texture_pack = "/run/media/deck/sd/packs/hd";
+    }, "cwd=<data> argv=<launcher>/xbrun|/run/media/deck/sd/warriors/disc/default.xbe|/run/media/deck/sd/warriors/disc|"
+       "--texture-pack|/run/media/deck/sd/packs/hd");
+    for (const Case &c : cases) {
+        if (c.appimage) setenv("WARRIORS_DATA_DIR", data.c_str(), 1);
+        else unsetenv("WARRIORS_DATA_DIR");
+        std::string got = show(c.p, c.playstation);
+        CHECK(got == c.want, "launch argv golden: %s\n       want %s\n       got  %s", c.what, c.want, got.c_str());
+    }
+
+    /* An absolute profile inside the launcher's folder and its portable form start the same game:
+     * the same program and folder, the paths relative to that folder. */
+    unsetenv("WARRIORS_DATA_DIR");
+    Profile abs;
+    abs.xbrun = path_join(here, "xbrun");
+    abs.disc = path_join(here, "disc");
+    abs.hdd = path_join(here, "hdd");
+    CHECK(show(abs, false) == "cwd=<launcher> argv=<launcher>/xbrun|<launcher>/disc/default.xbe|<launcher>/disc|--hdd|<launcher>/hdd",
+          "launch argv golden: absolute inside the folder (%s)", show(abs, false).c_str());
+    make_paths_portable(abs, false);
+    CHECK(show(abs, false) == "cwd=<launcher> argv=<launcher>/xbrun|disc/default.xbe|disc|--hdd|hdd",
+          "launch argv golden: the same profile made portable (%s)", show(abs, false).c_str());
 }
 
 
@@ -783,14 +966,14 @@ static void test_presets(const std::string &scratch) {
     apply_preset(g, Preset::Gaming, inst);
     CHECK(opts(g) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
                      "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--taa-upscale|ultra|--dynres|auto|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
-                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
+                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
           "preset: gaming (%s)", opts(g).c_str());
     /* Ultra: Quality at full resolution with the lamps' character shadows. */
     Profile u;
     apply_preset(u, Preset::Ultra, inst);
     CHECK(opts(u) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
                      "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
-                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
+                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
           "preset: ultra (%s)", opts(u).c_str());
     CHECK(detect_preset(u) == Preset::Ultra && std::string(preset_key(Preset::Ultra)) == "ultra" && preset_from_key("ultra") == Preset::Ultra,
           "preset: ultra detected, key ultra");
@@ -1011,7 +1194,7 @@ static void test_balanced_preset(const std::string &scratch) {
     Profile b;
     apply_preset(b, Preset::Balanced, inst);
     CHECK(opts(b) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
-                     "--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|"
+                     "--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|"
                      "--draw-distance|1.5|--prop-detail|2|--fx-scale|2|--skip-intro",
           "balanced: command line (%s)", opts(b).c_str());
     CHECK(detect_preset(b) == Preset::Balanced, "balanced: detected");
@@ -3893,6 +4076,205 @@ static void test_relief_pack() {
           "relief pack: Quality with the folder ends with it (%s)", join(g).c_str());
 }
 
+/* Realistic lighting (--char-pbr, char_pbr) and Hair definition (--char-hair --char-hair-shells 0,
+ * char_hair) under Character lighting: saved as char_pbr / char_hair, on in Quality, Ultra and
+ * Balanced (like character lighting), off in Performance and Integrated; passed only with character
+ * lighting on, hair only with realistic lighting; a profile saved before the keys keeps its preset;
+ * a typed --char-pbr moves into its field (its strength stays typed), a typed --char-hair stays
+ * typed (alone it means the runtime's shells, not the launcher's 0). */
+/* Ray-traced shadows (--rt-shadows, rt_shadows) under the lamp shadows: passed only with the 64-bit
+ * renderer and the lamp shadows on, saved as rt_shadows, off by default and in every preset, not part
+ * of the preset match; a typed --rt-shadows moves into its field. */
+static void test_rt_shadows_key() {
+    Profile p;
+    p.render64 = p.lamp_shadows = p.rt_shadows = true;
+    const std::string o = opts(p);
+    CHECK(o.find("--lamp-shadows|--rt-shadows") != std::string::npos, "rt shadows: after the lamp shadows (%s)", o.c_str());
+    Profile no64 = p; no64.render64 = false;
+    CHECK(opts(no64).find("--rt-shadows") == std::string::npos, "rt shadows: not without the 64-bit renderer");
+    Profile nolamp = p; nolamp.lamp_shadows = false;
+    CHECK(opts(nolamp).find("--rt-shadows") == std::string::npos, "rt shadows: not without the lamp shadows");
+    Profile off = p; off.rt_shadows = false;
+    CHECK(opts(off).find("--rt-shadows") == std::string::npos, "rt shadows: absent when off");
+    CHECK(!Profile().rt_shadows, "rt shadows: off by default");
+    ProfileFile f, g;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    CHECK(parse_ini(write_ini(f), g, &warn) && g.profiles.size() == 1 && g.profiles[0].rt_shadows && warn.empty(),
+          "rt shadows: ini round trip");
+    CHECK(write_ini(f).find("\nrt_shadows = true\n") != std::string::npos, "rt shadows: saved as rt_shadows");
+    for (Preset preset : {Preset::Laptop, Preset::Integrated, Preset::Balanced, Preset::Gaming, Preset::Ultra}) {
+        Profile q;
+        apply_preset(q, preset, "");
+        CHECK(!q.rt_shadows, "rt shadows: off in preset %s", preset_key(preset));
+        q.rt_shadows = true;
+        CHECK(detect_preset(q) == preset, "rt shadows: not part of the %s match", preset_key(preset));
+    }
+}
+
+static void test_char_pbr_keys() {
+    ProfileFile f, g;
+    Profile p;
+    p.char_lighting = p.char_pbr = p.char_hair = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    CHECK(parse_ini(write_ini(f), g, &warn) && g.profiles.size() == 1 && g.profiles[0].char_pbr && g.profiles[0].char_hair && warn.empty(),
+          "char pbr: ini round trip");
+    CHECK(write_ini(f).find("\nchar_pbr = true\n") != std::string::npos && write_ini(f).find("\nchar_hair = true\n") != std::string::npos,
+          "char pbr: saved as char_pbr and char_hair");
+    CHECK(!Profile().char_pbr && !Profile().char_hair, "char pbr: both off by default");
+    CHECK(opts(p) == "--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0", "char pbr: the flags after character lighting (%s)", opts(p).c_str());
+    Profile pbr;
+    pbr.char_lighting = pbr.char_pbr = true;
+    CHECK(opts(pbr) == "--char-lighting|--char-pbr", "char pbr: realistic lighting alone (%s)", opts(pbr).c_str());
+    Profile nc = p;
+    nc.char_lighting = false;
+    CHECK(opts(nc) == "", "char pbr: nothing without character lighting (%s)", opts(nc).c_str());
+    Profile hair_only;
+    hair_only.char_lighting = hair_only.char_hair = true;
+    CHECK(opts(hair_only) == "--char-lighting", "char pbr: hair definition left out without realistic lighting (%s)", opts(hair_only).c_str());
+    Profile all;
+    all.char_lighting = all.hair = all.skin = all.eyes = all.cloth = all.char_pbr = all.char_hair = true;
+    CHECK(opts(all) == "--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0",
+          "char pbr: after hair, skin, eyes and cloth (%s)", opts(all).c_str());
+    for (Preset preset : {Preset::Gaming, Preset::Ultra, Preset::Balanced, Preset::Laptop, Preset::Integrated}) {
+        const bool want = preset == Preset::Gaming || preset == Preset::Ultra || preset == Preset::Balanced;
+        Profile q;
+        apply_preset(q, preset, "");
+        CHECK(q.char_pbr == want && q.char_hair == want, "char pbr: preset %s (on in Quality, Ultra and Balanced)", preset_key(preset));
+        for (bool Profile::*field : {&Profile::char_pbr, &Profile::char_hair}) {
+            Profile t = q;
+            t.*field = !(t.*field);
+            CHECK(detect_preset(t) == Preset::Custom, "char pbr: a toggle changed in preset %s is custom", preset_key(preset));
+        }
+        Profile o;
+        apply_preset(o, preset, "");
+        o.preset = preset_key(preset);
+        ProfileFile of, og;
+        of.profiles.push_back(o);
+        std::string ini = write_ini(of);
+        for (const char *k : {"char_pbr", "char_hair"}) {
+            const std::string line = std::string("\n") + k + (want ? " = true\n" : " = false\n");
+            const size_t at = ini.find(line);
+            CHECK(at != std::string::npos, "char pbr: %s written", k);
+            if (at != std::string::npos) ini.erase(at + 1, line.size() - 1);
+        }
+        CHECK(parse_ini(ini, og, nullptr) && og.profiles.size() == 1 && og.profiles[0].char_pbr == want && og.profiles[0].char_hair == want &&
+                  og.profiles[0].preset == preset_key(preset),
+              "char pbr: a %s profile saved before the keys keeps its preset", preset_key(preset));
+    }
+    Profile c;
+    c.preset = "custom";
+    c.char_lighting = true;
+    ProfileFile cf, cg;
+    cf.profiles.push_back(c);
+    std::string cini = write_ini(cf);
+    for (const char *k : {"\nchar_pbr = false\n", "\nchar_hair = false\n"}) {
+        const size_t at = cini.find(k);
+        if (at != std::string::npos) cini.erase(at + 1, strlen(k) - 1);
+    }
+    CHECK(parse_ini(cini, cg, nullptr) && cg.profiles.size() == 1 && !cg.profiles[0].char_pbr && !cg.profiles[0].char_hair,
+          "char pbr: an older custom profile stays off");
+    Profile m;
+    m.extra_args = "--char-pbr --char-pbr-strength 1.5 --char-hair";
+    CHECK(migrate_extra_args(m) == 1 && m.char_pbr && !m.char_hair && m.extra_args == "--char-pbr-strength 1.5 --char-hair",
+          "char pbr: --char-pbr moved out of extra_args, its strength and --char-hair stay typed (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-char-pbr";
+    migrate_extra_args(m);
+    CHECK(!m.char_pbr && m.extra_args.empty(), "char pbr: --no-char-pbr moved too");
+    CHECK(std::string(tr(S::char_pbr, Lang::En)) == "Realistic lighting" && std::string(tr(S::char_pbr, Lang::Es)) == "Iluminación realista" &&
+              std::string(tr(S::char_hair, Lang::En)) == "Hair definition" && std::string(tr(S::char_hair, Lang::Es)) == "Definición del pelo" &&
+              std::string(tr(S::char_maps_missing, Lang::En)) == "Needs the character maps folder (char-maps)." &&
+              std::string(tr(S::char_maps_missing, Lang::Es)) == "Necesita la carpeta de mapas de personajes (char-maps)." &&
+              std::string(tr(S::char_pbr_desc, Lang::Es)) != "" && std::string(tr(S::char_hair_desc, Lang::Es)) != "" &&
+              std::string(tr(S::char_pbr_desc, Lang::En)) != "" && std::string(tr(S::char_hair_desc, Lang::En)) != "",
+          "char pbr: the toggles' labels and hint in Spanish and English");
+}
+
+/* The character maps pack of Realistic lighting: the char-maps folder next to the game (else
+ * char-maps-all). With --char-pbr in argv, add_relief_pack also adds it as a texture pack before the
+ * relief pack (the first pack holding a map wins) with --normal-maps; without the folder, or with
+ * the runtime's pack limit reached, --char-pbr and the launcher's hair definition are taken out. */
+static void test_char_maps_pack(const std::string &scratch) {
+    const std::string base = path_join(scratch, "char-maps-game"), maps = path_join(base, "char-maps"),
+                      all = path_join(base, "char-maps-all"), relief = path_join(base, "relief-pack");
+    for (const std::string &d : {maps, all, relief}) remove(d.c_str());   /* empty folders of an earlier run */
+    make_dir(base);
+    CHECK(find_char_maps(base).empty(), "char maps: neither folder, none found");
+    make_dir(all);
+    CHECK(find_char_maps(base) == all, "char maps: char-maps-all found (%s)", find_char_maps(base).c_str());
+    make_dir(maps);
+    CHECK(find_char_maps(base) == maps, "char maps: char-maps preferred over char-maps-all (%s)", find_char_maps(base).c_str());
+
+    const std::string head = "xbrun|d/default.xbe|d|";
+    std::vector<std::string> a = {"xbrun", "d/default.xbe", "d", "--texture-pack", "tp", "--char-lighting", "--char-pbr", "--char-hair", "--char-hair-shells", "0",
+                                  "--normal-maps", "--texture-pack", relief};
+    CHECK(add_char_maps_pack(a, maps, relief) == CharMapsPack::Added &&
+              join(a) == head + "--texture-pack|tp|--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0|--normal-maps|--texture-pack|" + maps +
+                             "|--texture-pack|" + relief,
+          "char maps: before the relief pack, --normal-maps not doubled (%s)", join(a).c_str());
+    CHECK(add_char_maps_pack(a, maps, relief) == CharMapsPack::Listed, "char maps: not added twice");
+    std::vector<std::string> b = {"xbrun", "d/default.xbe", "d", "--char-lighting", "--char-pbr", "--skip-intro"};
+    CHECK(add_char_maps_pack(b, maps, relief) == CharMapsPack::Added &&
+              join(b) == head + "--char-lighting|--char-pbr|--normal-maps|--skip-intro|--texture-pack|" + maps,
+          "char maps: no relief pack, appended with --normal-maps (%s)", join(b).c_str());
+    std::vector<std::string> n = {"xbrun", "d/default.xbe", "d", "--char-lighting", "--char-pbr", "--char-hair", "--char-hair-shells", "0", "--skip-intro"};
+    CHECK(add_char_maps_pack(n, "", relief) == CharMapsPack::Missing && join(n) == head + "--char-lighting|--skip-intro",
+          "char maps: missing, realistic lighting and hair definition taken out (%s)", join(n).c_str());
+    std::vector<std::string> off = {"xbrun", "d/default.xbe", "d", "--char-lighting", "--normal-maps", "--char-hair"};
+    CHECK(add_char_maps_pack(off, maps, relief) == CharMapsPack::None && join(off) == head + "--char-lighting|--normal-maps|--char-hair",
+          "char maps: realistic lighting off, nothing changes (%s)", join(off).c_str());
+    std::vector<std::string> full = {"xbrun", "d/default.xbe", "d", "--char-lighting", "--char-pbr", "--char-hair", "--char-hair-shells", "0"};
+    for (int i = 0; i < 8; i++) full.insert(full.end(), {"--texture-pack", "p" + std::to_string(i)});
+    const size_t before = full.size();
+    CHECK(add_char_maps_pack(full, maps, relief) == CharMapsPack::Full && full.size() == before - 4 &&
+              std::count(full.begin(), full.end(), std::string("--texture-pack")) == 8 &&
+              std::find(full.begin(), full.end(), std::string("--char-pbr")) == full.end(),
+          "char maps: 8 packs already, dropped with its flags, never a 9th (%s)", join(full).c_str());
+
+    /* through add_relief_pack (game_launch_argv): the folders next to the relief pack */
+    Profile q;
+    apply_preset(q, Preset::Gaming, "");
+    std::vector<std::string> gq = build_argv(q);
+    add_relief_pack(gq, relief, false);   /* relief-pack missing: relief's --normal-maps out, the maps' back in */
+    CHECK(join(gq).find("--char-pbr|--normal-maps|--char-hair|--char-hair-shells|0|") != std::string::npos &&
+              gq[gq.size() - 2] == "--texture-pack" && gq.back() == maps,
+          "char maps: Quality without relief-pack keeps the maps (%s)", join(gq).c_str());
+    make_dir(relief);
+    std::vector<std::string> gr = build_argv(q);
+    add_relief_pack(gr, relief, true);
+    CHECK(join(gr).find("--texture-pack|" + maps + "|--texture-pack|" + relief) != std::string::npos &&
+              std::count(gr.begin(), gr.end(), std::string("--normal-maps")) == 1,
+          "char maps: Quality with both folders, the maps before the relief (%s)", join(gr).c_str());
+    Profile bal;
+    apply_preset(bal, Preset::Balanced, "");
+    std::vector<std::string> gb = build_argv(bal);
+    add_relief_pack(gb, relief, true);
+    CHECK(join(gb).find("--texture-pack|" + relief) == std::string::npos && join(gb).find("--texture-pack|" + maps) != std::string::npos &&
+              join(gb).find("--normal-maps") != std::string::npos,
+          "char maps: Balanced (relief off) gets the maps but not the relief pack (%s)", join(gb).c_str());
+    /* 7 packs: the relief pack is the 8th, so the maps are dropped */
+    std::vector<std::string> seven = build_argv(q);
+    for (int i = 0; i < 7; i++) seven.insert(seven.end(), {"--texture-pack", "p" + std::to_string(i)});
+    add_relief_pack(seven, relief, true);
+    CHECK(std::count(seven.begin(), seven.end(), std::string("--texture-pack")) == 8 && seven.back() == relief &&
+              std::find(seven.begin(), seven.end(), std::string("--char-pbr")) == seven.end(),
+          "char maps: the relief pack fills the limit, the maps dropped (%s)", join(seven).c_str());
+    /* the relief alone, as before: the maps folder next to it changes nothing without --char-pbr */
+    std::vector<std::string> r = {"xbrun", "d/default.xbe", "d", "--normal-maps"};
+    add_relief_pack(r, relief, true);
+    CHECK(join(r) == head + "--normal-maps|--texture-pack|" + relief, "char maps: relief alone unchanged (%s)", join(r).c_str());
+    std::vector<std::string> r2 = {"xbrun", "d/default.xbe", "d", "--normal-maps"};
+    add_relief_pack(r2, path_join(path_join(scratch, "no-such-game"), "relief-pack"), false);
+    CHECK(join(r2) == "xbrun|d/default.xbe|d", "char maps: relief missing still takes --normal-maps out (%s)", join(r2).c_str());
+    /* the folder gone: realistic lighting and hair definition left out at launch */
+    std::vector<std::string> gone = build_argv(q);
+    add_relief_pack(gone, path_join(path_join(scratch, "no-such-game"), "relief-pack"), false);
+    CHECK(join(gone).find("--char-pbr") == std::string::npos && join(gone).find("--char-hair") == std::string::npos &&
+              join(gone).find("--normal-maps") == std::string::npos,
+          "char maps: no folder next to the game, no realistic lighting arguments (%s)", join(gone).c_str());
+}
+
 /* Wet light reflections (--wet-light-streaks): saved as wet_light_streaks, passed only with better
  * rain; a profile saved before it existed as Quality loads with it on and keeps its preset. */
 static void test_wet_light_streaks_key() {
@@ -4976,6 +5358,61 @@ static void test_mods(const std::string &scratch) {
     CHECK(t.mods == "extra-hats,trophies,gone", "mods: an id missing from the folder stays enabled (%s)", t.mods.c_str());
     t.mods = "trophies, Bad Id,trophies";
     CHECK(mods_enabled(t).size() == 1, "mods: invalid and repeated ids ignored");
+
+    /* GitHub issue #10 "Mods not activating": why no mod will load from the chosen folder */
+    Profile none = d;
+    ModsAdvice adv = mods_advice(l, mods_enabled(none));
+    CHECK(adv.hint == ModsHint::NoneOn && adv.missing.empty(), "mods advice: mods found but none switched on");
+    none.mods = "gone";
+    adv = mods_advice(l, mods_enabled(none));
+    CHECK(adv.hint == ModsHint::NoneOn && join(adv.missing) == "gone",
+          "mods advice: only an id missing from the folder is on (%s)", join(adv.missing).c_str());
+    none.mods = "trophies,gone";
+    adv = mods_advice(l, mods_enabled(none));
+    CHECK(adv.hint == ModsHint::None && join(adv.missing) == "gone", "mods advice: one mod on, the missing id still listed");
+    CHECK(mods_advice(mods_scan(path_join(scratch, "no such mods")), {}).hint == ModsHint::None,
+          "mods advice: nothing extra for a missing folder (the page says it does not exist)");
+
+    /* mods extracted one level deeper: "Mods/mods/10-hats" */
+    std::string outer = path_join(scratch, "Mods outer");
+    make_dir(outer);
+    make_dir(path_join(outer, "mods"));
+    make_dir(path_join(path_join(outer, "mods"), "10-hats"));
+    write_file(path_join(path_join(outer, "mods"), "10-hats/mod.ini"), "id = extra-hats\nname = More hats\nversion = 0.9\n");
+    write_file(path_join(outer, "readme.txt"), "x");
+    ModList nested = mods_scan(outer);
+    adv = mods_advice(nested, {});
+    CHECK(nested.folder_ok && nested.mods.empty() && adv.hint == ModsHint::Nested && adv.folder == path_join(outer, "mods"),
+          "mods advice: a folder holding the mods folder suggests it (%s)", adv.folder.c_str());
+
+    /* the folder of one mod picked instead of the folder holding it */
+    ModList one = mods_scan(path_join(dir, "10-hats"));
+    adv = mods_advice(one, {});
+    CHECK(one.mods.empty() && adv.hint == ModsHint::IsOneMod && adv.folder == dir,
+          "mods advice: one mod's own folder suggests its parent (%s)", adv.folder.c_str());
+
+    /* downloaded archives not extracted */
+    std::string zips = path_join(scratch, "Mods zips");
+    make_dir(zips);
+    write_file(path_join(zips, "10-extra-hats.zip"), "PK");
+    write_file(path_join(zips, "trophies.7z"), "7z");
+    write_file(path_join(zips, "notes.txt"), "x");
+    ModList zl = mods_scan(zips);
+    adv = mods_advice(zl, {});
+    CHECK(zl.mods.empty() && adv.hint == ModsHint::Archives && join(zl.archives) == "10-extra-hats.zip|trophies.7z",
+          "mods advice: archives to extract (%s)", join(zl.archives).c_str());
+    CHECK(mods_scan(dir).archives.empty(), "mods: no archives in an extracted folder");
+
+    /* folders without a mod.ini are named, so a wrong layout is visible */
+    std::string loose = path_join(scratch, "Mods loose");
+    make_dir(loose);
+    make_dir(path_join(loose, "extra-hats-main"));
+    write_file(path_join(path_join(loose, "extra-hats-main"), "extend.lua"), "--");
+    ModList ll = mods_scan(loose);
+    adv = mods_advice(ll, {});
+    CHECK(ll.mods.empty() && adv.hint == ModsHint::NoModIni && join(ll.no_ini) == "extra-hats-main",
+          "mods advice: a folder without mod.ini (%s)", join(ll.no_ini).c_str());
+    CHECK(mods_scan(dir).no_ini.empty(), "mods: every folder of a good mods folder has a mod.ini");
 }
 
 /* Mod safety (docs/MODDING.md "Safety"): the runtime's save backups for mods listed and restored,
@@ -5126,6 +5563,9 @@ int main() {
     test_glyph_auto(scratch);
     test_find_game_exe(scratch);
     test_appimage_data_dir(scratch);
+    test_portable_path();
+    test_portable_profile(scratch);
+    test_launch_argv_golden(scratch);
     test_argv_v2();
     test_ini_v2();
     test_migration();
@@ -5182,6 +5622,9 @@ int main() {
     test_eyes_cloth_keys();
     test_parallax_key();
     test_relief_pack();
+    test_char_pbr_keys();
+    test_rt_shadows_key();
+    test_char_maps_pack(scratch);
     test_sky_hd_key();
     test_sharp_fonts_key();
     test_audio_3d_keys();

@@ -123,9 +123,10 @@ void mat_light(vec3 col, float fw, vec3 l, float ndl) {
         float fres = 0.25 + 0.75 * f2 * f2 * f1;
         float s = 0.0;
         if (m_le > 0.0) s += m_le * LEATHER_SPEC * (0.6 + fres) * mat_pow(dot(m_nb, h), LEATHER_E) * smoothstep(-0.1, 0.3, dot(m_nb, l));
-        if (m_de > 0.0) s += m_de * DENIM_SHEEN * mat_pow(dot(m_n, h), DENIM_E) * (1.0 - DENIM_TWILL + 2.0 * DENIM_TWILL * m_twill);
+        // under --char-pbr denim and cotton take char_pbr.glsl's sheen lobe instead (no stacked shine)
+        if (m_de > 0.0 && lit.pbr.x <= 0.0) s += m_de * DENIM_SHEEN * mat_pow(dot(m_n, h), DENIM_E) * (1.0 - DENIM_TWILL + 2.0 * DENIM_TWILL * m_twill);
         m_spec += col * (fw * vis * s);
-        if (m_co > 0.0) {
+        if (m_co > 0.0 && lit.pbr.x <= 0.0) {
             float rim = 1.0 - abs(dot(m_n, m_v));
             m_sheen += col * (fw * m_co * COTTON_VELVET * rim * rim * rim * smoothstep(-0.2, 0.4, ndl));
         }

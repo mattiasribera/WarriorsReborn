@@ -1,5 +1,6 @@
 /* --hair: see hair.h. */
 #include "hair.h"
+#include "char_hair.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -220,9 +221,17 @@ static int tri_slot(const HairMesh *m, const uint32_t *t) {
 }
 /* The strand direction of a triangle in texel space: down the head (or, on the crown, back from the
  * face) in its plane, through the triangle's texture mapping. */
-static void tri_flow(const HairMesh *m, const uint32_t *t, const float *fn, const float *fwd, uint32_t mw, uint32_t mh, float out[2]) {
+static int flow_crown;   /* hair_set_flow_crown */
+void hair_set_flow_crown(int on) { __atomic_store_n(&flow_crown, on != 0, __ATOMIC_RELAXED); }
+/* crown: --char-hair's crown (NULL: --hair's flow) */
+static void tri_flow(const HairMesh *m, const uint32_t *t, const float *fn, const float *fwd, const float *crown, uint32_t mw, uint32_t mh,
+                     float out[2]) {
     float d[3] = {fn[0] * fn[2], fn[1] * fn[2], -1 + fn[2] * fn[2]};   /* (0, 0, -1) minus its normal part */
-    if (norm3(d) < 0.3f) {
+    if (crown) {
+        const float c[3] = {(m->pos[t[0]][0] + m->pos[t[1]][0] + m->pos[t[2]][0]) / 3, (m->pos[t[0]][1] + m->pos[t[1]][1] + m->pos[t[2]][1]) / 3,
+                            (m->pos[t[0]][2] + m->pos[t[1]][2] + m->pos[t[2]][2]) / 3};
+        char_hair_strand_dir(c, fn, crown, fwd, d);
+    } else if (norm3(d) < 0.3f) {
         const float b[3] = {-fwd[0], -fwd[1], 0}, k = dot3(fn, b);
         d[0] = b[0] - k * fn[0], d[1] = b[1] - k * fn[1], d[2] = b[2] - k * fn[2];
         norm3(d);
@@ -379,6 +388,9 @@ uint32_t hair_mask_add(uint32_t *mask, uint32_t mw, uint32_t mh, const HairMesh 
         for (int j = 0; j < 3; j++) z0 = fminf(z0, m->pos[tv[j]][2]), z1 = fmaxf(z1, m->pos[tv[j]][2]);
     }
     const float zr = z1 > z0 ? z1 - z0 : 1;
+    /* --char-hair: the crown, the top of the hair a little behind the head's centre */
+    const float crown[3] = {centre[0] - fwd[0] * 0.2f * zr, centre[1] - fwd[1] * 0.2f * zr, z1};
+    const float *cr = __atomic_load_n(&flow_crown, __ATOMIC_RELAXED) && z1 > z0 ? crown : NULL;
     TexCtx c = {mw, gw, gh, gf, 0, 0, 0, {0, 1}, albedo, hist};
     uint32_t faces = 0;
     for (uint32_t t = 0; t < nt; t++) {
@@ -393,7 +405,7 @@ uint32_t hair_mask_add(uint32_t *mask, uint32_t mw, uint32_t mh, const HairMesh 
         sub3(m->pos[tv[2]], m->pos[tv[0]], e2);
         fn[0] = e1[1] * e2[2] - e1[2] * e2[1], fn[1] = e1[2] * e2[0] - e1[0] * e2[2], fn[2] = e1[0] * e2[1] - e1[1] * e2[0];
         if (norm3(fn) < 1e-12f) continue;
-        tri_flow(m, tv, fn, fwd, mw, mh, c.dir);
+        tri_flow(m, tv, fn, fwd, cr, mw, mh, c.dir);
         c.ha = (m->pos[tv[0]][2] - z0) / zr, c.hb = (m->pos[tv[1]][2] - z0) / zr, c.hc = (m->pos[tv[2]][2] - z0) / zr;
         raster(m->uv[tv[0]], m->uv[tv[1]], m->uv[tv[2]], mw, mh, hair_texel, &c);
     }

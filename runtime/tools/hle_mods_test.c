@@ -576,19 +576,24 @@ int main(void) {
     else if (stat("mods/10-extra-hats/mod.ini", &sb) == 0) bundled = "mods";
     if (!bundled) printf("note: bundled mods/ not found from here; skipped\n");
     else {
-        ModInfo bm[21];
-        int bw = 0, n = modini_scan(bundled, bm, 21, count_warn, &bw);
-        CHECK(n == 20 && bw == 0, "bundled: 20 valid mods");
-        CHECK(n == 20 && !strcmp(bm[16].id, "jukebox") && !strcmp(bm[17].id, "cowboy-hat") && bm[17].nhooks == 1 &&
-                  !bm[17].hooks[0].script[0] && !strcmp(bm[17].hooks[0].file, "cowboyhat.lua") && !bm[17].saves,
+        ModInfo bm[22];
+        int bw = 0, n = modini_scan(bundled, bm, 22, count_warn, &bw);
+        CHECK(n == 21 && bw == 0, "bundled: 21 valid mods");
+        CHECK(n == 21 && !strcmp(bm[17].id, "jukebox") && !strcmp(bm[18].id, "cowboy-hat") && bm[18].nhooks == 1 &&
+                  !bm[18].hooks[0].script[0] && !strcmp(bm[18].hooks[0].file, "cowboyhat.lua") && !bm[18].saves,
               "bundled: cowboy-hat = boot cowboyhat.lua, saves = no, loaded after dirty-fights and extra-hats (folder order)");
-        CHECK(n == 20 && !strcmp(bm[18].id, "no-combo-slowmo") && bm[18].nhooks == 1 && !bm[18].hooks[0].script[0] &&
-                  !strcmp(bm[18].hooks[0].file, "noslowmo.lua") && !bm[18].saves && !strcmp(bm[18].min_runtime, "1.10"),
+        CHECK(n == 21 && !strcmp(bm[19].id, "no-combo-slowmo") && bm[19].nhooks == 1 && !bm[19].hooks[0].script[0] &&
+                  !strcmp(bm[19].hooks[0].file, "noslowmo.lua") && !bm[19].saves && !strcmp(bm[19].min_runtime, "1.10"),
               "bundled: no-combo-slowmo = boot noslowmo.lua, saves = no, min_runtime 1.10 (ModComboSlowMo)");
-        CHECK(n == 20 && !strcmp(bm[19].id, "cheats") && bm[19].nhooks == 2 && !strcmp(bm[19].hooks[0].script, "global") &&
-                  !strcmp(bm[19].hooks[0].file, "cheats.lua") && !strcmp(bm[19].hooks[1].script, "level95") &&
-                  !strcmp(bm[19].hooks[1].file, "rearm.lua") && bm[19].saves && !strcmp(bm[19].min_runtime, "1.11"),
+        CHECK(n == 21 && !strcmp(bm[20].id, "cheats") && bm[20].nhooks == 2 && !strcmp(bm[20].hooks[0].script, "global") &&
+                  !strcmp(bm[20].hooks[0].file, "cheats.lua") && !strcmp(bm[20].hooks[1].script, "level95") &&
+                  !strcmp(bm[20].hooks[1].file, "rearm.lua") && bm[20].saves && !strcmp(bm[20].min_runtime, "1.11"),
               "bundled: cheats = after.global cheats.lua + after.level95 rearm.lua, saves = yes, min_runtime 1.11 (ModMenuValues, ModMenuKey)");
+        CHECK(n == 21 && !strcmp(bm[16].id, "new-bloods") && bm[16].nhooks == 4 && !bm[16].hooks[0].script[0] &&
+                  !strcmp(bm[16].hooks[0].file, "newbloods.lua") && !strcmp(bm[16].hooks[1].script, "level95") &&
+                  !strcmp(bm[16].hooks[2].script, "level95_clubhouse") && !strcmp(bm[16].hooks[2].file, "hideout.lua") &&
+                  !strcmp(bm[16].hooks[3].script, "level95_coney") && !strcmp(bm[16].hooks[3].file, "streets.lua") && !bm[16].saves,
+              "bundled: new-bloods = boot newbloods.lua, after.level95 + after.level95_clubhouse hideout.lua, after.level95_coney streets.lua, saves = no");
         for (int i = 0; i < n; i++)
             for (int h = 0; h < bm[i].nhooks; h++) {
                 char p[400];
@@ -607,30 +612,30 @@ int main(void) {
               !strcmp(bm[1].hooks[0].file, "config.lua") && !strcmp(bm[1].hooks[1].script, "level95") && !bm[1].saves &&
               !bm[1].meshes[0],
               "bundled: hideout-trophies = boot config.lua, after.level95, saves = no, no meshes folder (assets.ini)");
-        CHECK(n == 20 && !strcmp(bm[11].id, "dirty-clothes") && bm[11].nhooks == 3 && !bm[11].hooks[0].script[0] &&
+        CHECK(n == 21 && !strcmp(bm[11].id, "dirty-clothes") && bm[11].nhooks == 3 && !bm[11].hooks[0].script[0] &&
                   !strcmp(bm[11].hooks[1].script, "level*") && !strcmp(bm[11].hooks[2].script, "level95") && !bm[11].saves &&
                   !bm[11].meshes[0] && !strcmp(bm[11].version, "1.3"),
               "bundled: dirty-clothes 1.3 = boot clothes.lua, after.level* start.lua, after.level95 hideout.lua, saves = no, no meshes folder (assets.ini)");
-        CHECK(n == 20 && !strcmp(bm[6].id, "gym-records") && bm[6].nhooks == 2 && !strcmp(bm[6].hooks[0].script, "level95") &&
+        CHECK(n == 21 && !strcmp(bm[6].id, "gym-records") && bm[6].nhooks == 2 && !strcmp(bm[6].hooks[0].script, "level95") &&
               !strcmp(bm[6].hooks[1].script, "level95_workout") && !strcmp(bm[6].hooks[0].file, "records.lua") && !bm[6].saves,
               "bundled: gym-records = after.level95 and after.level95_workout, saves = no");
-        CHECK(n == 20 && !strcmp(bm[10].id, "scars") && bm[10].nhooks == 2 && !strcmp(bm[10].hooks[0].file, "scars.lua") &&
+        CHECK(n == 21 && !strcmp(bm[10].id, "scars") && bm[10].nhooks == 2 && !strcmp(bm[10].hooks[0].file, "scars.lua") &&
               !strcmp(bm[10].hooks[1].file, "scars.lua") && !strcmp(bm[10].hooks[1].script, "level*") && !bm[10].hooks[0].script[0] && !bm[10].saves,
               "bundled: scars = boot and after.level* scars.lua, saves = no");
-        CHECK(n == 20 && !strcmp(bm[9].id, "wounds") && bm[9].nhooks == 1 && !bm[9].hooks[0].script[0] &&
+        CHECK(n == 21 && !strcmp(bm[9].id, "wounds") && bm[9].nhooks == 1 && !bm[9].hooks[0].script[0] &&
               !strcmp(bm[9].hooks[0].file, "wounds.lua") && !bm[9].saves && !strcmp(bm[9].min_runtime, "1.5"),
               "bundled: wounds = boot wounds.lua, saves = no, min_runtime 1.5 (ModSprint)");
-        CHECK(n == 20 && !strcmp(bm[14].id, "own-crate") && bm[14].nhooks == 1 && !strcmp(bm[14].hooks[0].script, "level95") &&
+        CHECK(n == 21 && !strcmp(bm[14].id, "own-crate") && bm[14].nhooks == 1 && !strcmp(bm[14].hooks[0].script, "level95") &&
                   !strcmp(bm[14].hooks[0].file, "crate.lua") && !bm[14].saves && !strcmp(bm[14].min_runtime, "1.7") && !bm[14].meshes[0],
               "bundled: own-crate = after.level95 crate.lua, min_runtime 1.7, saves = no, no meshes folder (assets.ini + own/)");
-        CHECK(n == 20 && !strcmp(bm[12].id, "police-memory") && bm[12].nhooks == 1 && !bm[12].hooks[0].script[0] &&
+        CHECK(n == 21 && !strcmp(bm[12].id, "police-memory") && bm[12].nhooks == 1 && !bm[12].hooks[0].script[0] &&
               !strcmp(bm[12].hooks[0].file, "police_memory.lua") && !bm[12].saves,
               "bundled: police-memory = boot police_memory.lua, saves = no");
-        CHECK(n == 20 && !strcmp(bm[15].id, "radar-colors") && bm[15].nhooks == 2 && !bm[15].hooks[0].script[0] &&
+        CHECK(n == 21 && !strcmp(bm[15].id, "radar-colors") && bm[15].nhooks == 2 && !bm[15].hooks[0].script[0] &&
                   !strcmp(bm[15].hooks[0].file, "radar_colors.lua") && !strcmp(bm[15].hooks[1].script, "config_preload2") &&
                   !strcmp(bm[15].hooks[1].file, "radar_colors.lua") && !bm[15].saves && !strcmp(bm[15].min_runtime, "1.9"),
               "bundled: radar-colors = boot and after.config_preload2 radar_colors.lua, saves = no, min_runtime 1.9 (ModRadarColor)");
-        CHECK(n == 20 && !strcmp(bm[7].id, "sparring") && bm[7].nhooks == 3 && !bm[7].hooks[0].script[0] &&
+        CHECK(n == 21 && !strcmp(bm[7].id, "sparring") && bm[7].nhooks == 3 && !bm[7].hooks[0].script[0] &&
                   !strcmp(bm[7].hooks[0].file, "sparring.lua") && !strcmp(bm[7].hooks[1].script, "level95") &&
                   !strcmp(bm[7].hooks[1].file, "hideout.lua") && !strcmp(bm[7].hooks[2].script, "level1*") &&
                   !strcmp(bm[7].hooks[2].file, "fight.lua") && !bm[7].saves && !strcmp(bm[7].collision, "ring.col") &&

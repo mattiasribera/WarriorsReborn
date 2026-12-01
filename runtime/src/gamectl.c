@@ -416,6 +416,13 @@ static int start(uint32_t n) {
         }
         if (!strcmp(o->name, "turbo")) turbo = v[0] != 0;
         else if (!strcmp(o->name, "tri-check")) hle_d3d_tri_check = v[0] != 0;
+        else if (!strcmp(o->name, "char-pbr")) hle_d3d_char_pbr.on = v[0] != 0;
+        else if (!strcmp(o->name, "char-hair")) hle_d3d_char_hair.on = v[0] != 0;
+        else if (!strcmp(o->name, "rt-shadows")) hle_d3d_rt_shadows.live = v[0] != 0;
+        else if (!strcmp(o->name, "mesh-pack-lod")) {
+            if (v[0] >= 0.5f) hle_d3d_mesh_lod.dist = v[0];
+            hle_d3d_mesh_lod.on = v[0] >= 0.5f;
+        }
         else if (!strcmp(o->name, "spin")) input_set_spin(v[0] != 0);
         else if (!strcmp(o->name, "mash")) input_set_mash(v[0] != 0);
         else if (!strcmp(o->name, "right-stick")) input_set_auto_stick((int16_t)lrintf(v[0] * 32767), (int16_t)lrintf(v[1] * 32767));
@@ -700,7 +707,34 @@ static void serve(int fd) {
         have -= (size_t)(nl + 1 - buf);
         memmove(buf, nl + 1, have);
         if (!req.line[0] || (req.line[0] == '\r' && !req.line[1])) continue;
-        if (!strncmp(req.line, "photo", 5) && (!req.line[5] || req.line[5] == ' ')) {
+        if (!strncmp(req.line, "opt char-pbr ", 13)) {
+            /* --char-pbr's A/B switch: answered here too, so it works while photo mode holds the game */
+            req.line[strcspn(req.line, "\r")] = 0;
+            const char *v = req.line + 13;
+            const int ok = !strcmp(v, "0") || !strcmp(v, "1");
+            if (ok) hle_d3d_char_pbr.on = v[0] == '1';
+            req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
+                                             ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"char-pbr\",\"value\":\"%s\"}\n"
+                                                : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"char-pbr takes 0 or 1, not '%s'\"}\n", v);
+        } else if (!strncmp(req.line, "opt char-hair ", 14)) {
+            /* --char-hair's A/B switch, likewise */
+            req.line[strcspn(req.line, "\r")] = 0;
+            const char *v = req.line + 14;
+            const int ok = !strcmp(v, "0") || !strcmp(v, "1");
+            if (ok) hle_d3d_char_hair.on = v[0] == '1';
+            req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
+                                             ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"char-hair\",\"value\":\"%s\"}\n"
+                                                : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"char-hair takes 0 or 1, not '%s'\"}\n", v);
+        } else if (!strncmp(req.line, "opt rt-shadows ", 15)) {
+            /* --rt-shadows' A/B switch, likewise (off: the lamp shadows' march) */
+            req.line[strcspn(req.line, "\r")] = 0;
+            const char *v = req.line + 15;
+            const int ok = !strcmp(v, "0") || !strcmp(v, "1");
+            if (ok) hle_d3d_rt_shadows.live = v[0] == '1';
+            req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
+                                             ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"rt-shadows\",\"value\":\"%s\"}\n"
+                                                : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"rt-shadows takes 0 or 1, not '%s'\"}\n", v);
+        } else if (!strncmp(req.line, "photo", 5) && (!req.line[5] || req.line[5] == ' ')) {
             /* photo mode (hle_photo.h): answered here, not at a Swap (the game is frozen in photo mode) */
             req.line[strcspn(req.line, "\r")] = 0;
             req.reply_len = hle_photo_command(req.line + 5, req.reply, sizeof req.reply);

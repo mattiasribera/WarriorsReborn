@@ -20,8 +20,8 @@ SDL2_INCLUDE = $(SDL2_DEVEL)/include/SDL2
 SDL2_LINUX_LIB ?= /usr/lib/i386-linux-gnu/libSDL2-2.0.so.0
 SDL2_WIN_LIB = $(SDL2_DEVEL)/lib/libSDL2.dll.a
 
-CORE_SRCS = src/profile.cpp src/command.cpp src/xbe_check.cpp src/iso.cpp src/platform.cpp src/png.cpp src/titleimage.cpp src/i18n.cpp src/keymap.cpp src/backup.cpp src/report.cpp src/uiscale.cpp src/uirules.cpp src/padmap.cpp src/gpu.cpp src/vram.cpp src/mods.cpp src/settings_sync.cpp
-CORE_HDRS = src/profile.h src/command.h src/xbe_check.h src/iso.h src/platform.h src/png.h src/titleimage.h src/i18n.h src/i18n_strings.h src/keymap.h src/backup.h src/report.h src/uiscale.h src/uirules.h src/padmap.h src/gpu.h src/vram.h src/async.h src/mods.h src/settings_sync.h ../runtime/src/modini.h ../runtime/src/modcheck.h ../runtime/src/settings_model.h
+CORE_SRCS = src/profile.cpp src/command.cpp src/xbe_check.cpp src/iso.cpp src/platform.cpp src/png.cpp src/titleimage.cpp src/i18n.cpp src/keymap.cpp src/backup.cpp src/report.cpp src/uiscale.cpp src/uirules.cpp src/padmap.cpp src/gpu.cpp src/vram.cpp src/mods.cpp src/settings_sync.cpp src/scn.cpp src/xlev.cpp src/coney.cpp src/home_scene.cpp src/kit_layout.cpp
+CORE_HDRS = src/profile.h src/command.h src/xbe_check.h src/iso.h src/platform.h src/png.h src/titleimage.h src/i18n.h src/i18n_strings.h src/keymap.h src/backup.h src/report.h src/uiscale.h src/uirules.h src/padmap.h src/gpu.h src/vram.h src/async.h src/mods.h src/settings_sync.h src/scn.h src/xlev.h src/coney.h src/home_scene.h src/kit_layout.h ../runtime/src/modini.h ../runtime/src/modcheck.h ../runtime/src/settings_model.h
 # The runtime's mod.ini parser and mod safety checks (C), shared so both read mods the same way (src/mods.h).
 CC = zig cc -target x86-linux-gnu.2.34
 WCC = zig cc -target x86-windows-gnu
@@ -41,12 +41,14 @@ IMGUI_SRCS = $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_tables.cp
              $(IMGUI)/imgui_impl_sdl2.cpp $(IMGUI)/imgui_impl_sdlrenderer2.cpp $(IMGUI)/imgui_stdlib.cpp
 # The GPU tier table (data/gpu_tiers.txt, src/gpu.h), generated and embedded like the fonts.
 TIERS = $(B)/gpu_tiers.cpp
-GUI_SRCS = src/main.cpp src/gui.cpp src/theme.cpp
-GUI_HDRS = src/gui.h src/theme.h
+GUI_SRCS = src/main.cpp src/gui.cpp src/theme.cpp src/kit.cpp
+GUI_HDRS = src/gui.h src/theme.h src/kit.h
 # The fonts, embedded so the launcher stays one self-contained file (third_party/inter, OFL), and
 # the port's icon for the window (tools/icon/make_icon.py).
 FONTS = third_party/inter/Inter-Regular.ttf third_party/inter/Inter-SemiBold.ttf
-ICON = ../assets/icon/wonder-wheel.ico
+ICON = ../assets/icon/wr-tile.ico
+# The WR mark of the sidebar (the bare mark, no tile).
+MARK = ../assets/icon/wr-bare.ico
 # The launcher's version in About and the bug report: git describe of the nearest release tag
 # without its "v", or RELEASE_VERSION without a tag or outside a checkout (see runtime/Makefile).
 RELEASE_VERSION = 0.1.9.1
@@ -61,7 +63,7 @@ SDL2_CHECK = @test -f $(SDL2_INCLUDE)/SDL.h || { echo "SDL2 headers not found in
 IMGUI_OBJS = $(patsubst $(IMGUI)/%.cpp,$(B)/imgui_%.o,$(IMGUI_SRCS))
 WIMGUI_OBJS = $(patsubst $(IMGUI)/%.cpp,$(WB)/imgui_%.o,$(IMGUI_SRCS))
 
-all: $(B)/launcher_test $(B)/renderer_warning_test $(B)/settings_test $(B)/warriors-launcher
+all: $(B)/launcher_test $(B)/renderer_warning_test $(B)/settings_test $(B)/scn_test $(B)/xlev_test $(B)/coney_test $(B)/home_scene_test $(B)/kit_layout_test $(B)/warriors-launcher
 
 windows: $(B)/warriors-launcher.exe
 
@@ -85,6 +87,24 @@ $(B)/renderer_warning_test: tests/renderer_warning_test.cpp $(CORE_SRCS) $(CORE_
 
 # Game-independent in-game settings test: the runtime's settings model
 # against profile.cpp, build_argv and apply_preset.
+# Pure-data readers of the Coney Island art (scn.h, xlev.h, coney.h), on synthetic inputs.
+$(B)/scn_test: tests/scn_test.cpp src/scn.cpp src/scn.h | $(B)
+	$(CXX) $(CXXFLAGS) -o $@ tests/scn_test.cpp src/scn.cpp -lc++
+
+$(B)/xlev_test: tests/xlev_test.cpp src/xlev.cpp src/xlev.h $(ENGINE_OBJS) | $(B)
+	$(CXX) $(CXXFLAGS) -o $@ tests/xlev_test.cpp src/xlev.cpp $(ENGINE_OBJS) -lc++
+
+$(B)/coney_test: tests/coney_test.cpp src/coney.cpp src/coney.h src/xlev.cpp src/scn.cpp $(ENGINE_OBJS) | $(B)
+	$(CXX) $(CXXFLAGS) -o $@ tests/coney_test.cpp src/coney.cpp src/xlev.cpp src/scn.cpp $(ENGINE_OBJS) -lc++
+
+# The Home scene's pure part (home_scene.h): wheel turn, neons, cart bulbs, rasterizer, motion curves.
+$(B)/home_scene_test: tests/home_scene_test.cpp $(CORE_SRCS) $(CORE_HDRS) $(TIERS) $(B)/modini.o $(B)/modcheck.o $(B)/settings_model.o $(ENGINE_OBJS) | $(B)
+	$(CXX) $(CXXFLAGS) -o $@ tests/home_scene_test.cpp $(CORE_SRCS) $(TIERS) $(B)/modini.o $(B)/modcheck.o $(B)/settings_model.o $(ENGINE_OBJS) -lc++
+
+# The component kit's pure part (kit_layout.h): option plate layout, station band capitals.
+$(B)/kit_layout_test: tests/kit_layout_test.cpp src/kit_layout.cpp src/kit_layout.h | $(B)
+	$(CXX) $(CXXFLAGS) -o $@ tests/kit_layout_test.cpp src/kit_layout.cpp -lc++
+
 $(B)/settings_test: tests/settings_test.cpp $(CORE_SRCS) $(CORE_HDRS) $(TIERS) $(B)/modini.o $(B)/modcheck.o $(B)/settings_model.o $(ENGINE_OBJS) | $(B)
 	$(CXX) $(CXXFLAGS) -o $@ tests/settings_test.cpp $(CORE_SRCS) $(TIERS) $(B)/modini.o $(B)/modcheck.o $(B)/settings_model.o $(ENGINE_OBJS) -lc++
 
@@ -120,9 +140,9 @@ $(B)/warriors-launcher: $(GUI_SRCS) $(GUI_HDRS) $(CORE_SRCS) $(CORE_HDRS) $(TIER
 	$(CXX) $(CXXFLAGS) $(GUI_FLAGS) -o $@ $(GUI_SRCS) $(CORE_SRCS) $(TIERS) $(IMGUI_OBJS) $(B)/fonts.o $(B)/modini.o $(B)/modcheck.o $(B)/settings_model.o $(ENGINE_OBJS) $(SDL2_LINUX_LIB) -lc++ \
 	    -Wl,-rpath,'$$ORIGIN'
 
-$(B)/fonts.cpp: tools/embed_files.py $(FONTS) $(ICON) | $(B)
+$(B)/fonts.cpp: tools/embed_files.py $(FONTS) $(ICON) $(MARK) Makefile | $(B)
 	python3 tools/embed_files.py $@ inter_regular=third_party/inter/Inter-Regular.ttf \
-	    inter_semibold=third_party/inter/Inter-SemiBold.ttf icon_ico=$(ICON)
+	    inter_semibold=third_party/inter/Inter-SemiBold.ttf icon_ico=$(ICON) mark_ico=$(MARK)
 
 $(B)/fonts.o: $(B)/fonts.cpp
 	$(CXX) $(CXXFLAGS) -g0 -c -o $@ $<
@@ -135,7 +155,7 @@ $(B)/imgui_%.o: $(IMGUI)/%.cpp $(IMGUI)/*.h | $(B)
 	$(CXX) $(CXXFLAGS) $(IMGUI_FLAGS) -c -o $@ $<
 
 # GUI subsystem (no console window); --smoke still reports through its exit code.
-# src/launcher.rc: the port's icon (assets/icon/wonder-wheel.ico).
+# src/launcher.rc: the port's icon (assets/icon/wr-tile.ico).
 WRC = src/launcher.rc $(ICON)
 $(B)/warriors-launcher.exe: $(GUI_SRCS) $(GUI_HDRS) $(CORE_SRCS) $(CORE_HDRS) $(TIERS) $(WIMGUI_OBJS) $(WB)/fonts.o $(WB)/modini.o $(WB)/modcheck.o $(WB)/settings_model.o $(WENGINE_OBJS) $(WRC) | $(WB)
 	$(WCXX) $(WCXXFLAGS) $(GUI_FLAGS) -Wl,--subsystem,windows -o $@ $(GUI_SRCS) $(CORE_SRCS) $(TIERS) $(WIMGUI_OBJS) $(WB)/fonts.o $(WB)/modini.o $(WB)/modcheck.o $(WB)/settings_model.o $(WENGINE_OBJS) src/launcher.rc \

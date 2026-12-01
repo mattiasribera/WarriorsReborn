@@ -20,7 +20,7 @@
 
 /* Source of a voice: appends up to max frames (interleaved s16, the voice's channel count) to
  * dst and returns how many it wrote; 0 = end of the sound. Called by the mixer with the audio
- * lock held. */
+ * lock held, so it must not wait for disk I/O (streamed waves read ahead: src/audio_stream.h). */
 typedef int (*AudioFill)(void *ctx, int16_t *dst, int max);
 
 typedef struct AudioVoice AudioVoice;
@@ -106,6 +106,11 @@ int32_t audio_ds_default_headroom(uint32_t flags);
 /* Voices (create/destroy/set_* take the lock themselves). A new voice is stopped. */
 AudioVoice *voice_new(int channels, uint32_t rate, AudioFill fill, void *ctx);
 void voice_free(AudioVoice *v);
+/* Per-source setup and teardown: a voice created with fill calls attach(ctx) once created, and
+ * release(ctx) from voice_free once the mixer can no longer call fill (the voice is unlinked under
+ * the lock), before the caller frees ctx. One registration (xact.c: streamed wave read-ahead);
+ * other fills (DirectSound buffers, mod sounds) are untouched. */
+void audio_set_fill_hooks(AudioFill fill, void (*attach)(void *ctx), void (*release)(void *ctx));
 void voice_play(AudioVoice *v, int on);       /* on=0 stops; the source position is kept */
 int voice_playing(const AudioVoice *v);       /* 0 once the source reported its end */
 /* Output frame (audio_frames_mixed) at the end of the mixer chunk in which the voice's source ran

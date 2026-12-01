@@ -20,6 +20,7 @@
 #include "mods.h"
 #include "profile.h"
 #include "report.h"
+#include "scn.h"
 #include "settings_sync.h"
 #include "xbe_check.h"
 
@@ -119,6 +120,19 @@ struct LogViewState {
     std::string notice;
 };
 
+/* The Home scene's art as main.cpp uploads it (renderer texture handles as ImTextureID values, 0:
+ * none) and the scene that animates it. The game pieces (wheel, neon rings, sign, scene) come from
+ * the player's game folder off the UI thread (home_scene.h home_bake); until they are in, or
+ * without a game, the scene is drawn without the wheel. */
+struct HomeArt {
+    uint64_t wheel = 0, neon[4] = {}, sign = 0;   /* wheel: blended; neon (slots a..d) and sign: additive */
+    Scene scene;
+    uint64_t soft = 0, soft_add = 0;              /* a white radial falloff, blended / additive */
+    uint64_t grain = 0;                           /* film grain tile, GRAIN_TILE pixels square */
+    uint64_t mark = 0;                            /* the WR mark (assets/icon/wr-bare.ico) */
+    bool still = false;                           /* --capture: one representative still (t 0, neons lit) */
+};
+
 struct App {
     std::string ini_path, log_dir;
     ProfileFile file;
@@ -147,6 +161,7 @@ struct App {
     ModList mods;
     std::string mods_dir;
     double mods_time = -1;
+    std::string mods_notice;   /* the Mods page's note after it fixed the chosen folder (issue #10) */
     /* The Mods page's save backups for mods (<hdd>/mods-backups, mods.h) and the restore choice. */
     BackupState mods_backups;
     int mods_restore_pick = 0;
@@ -180,6 +195,7 @@ struct App {
     PadMapState padmap;
     bool rumble_test = false;           /* set by the Controls page, consumed by main.cpp */
     std::string background_note;        /* where the background came from, or why it is plain */
+    HomeArt home;                       /* the Home scene's textures and scene (main.cpp) */
     /* The graphics card, probed once per run on a worker from the window's start (app_gpu_start;
      * at once for a first-run profile, before the window), the preset it recommends and the
      * profile that got it (Home says why while it still matches). */
@@ -267,6 +283,12 @@ void app_shutdown(App &app);
 /* --capture of the disc image step: a chosen image (fake numbers, no file read) and, when
  * extracting, a worker part-way through. */
 void app_capture_iso_demo(App &app, bool extracting);
+
+/* The side of the film grain tile main.cpp makes for HomeArt::grain. */
+constexpr int GRAIN_TILE = 128;
+/* Whether the window shows the animated Home scene: main.cpp then paces its frames to about 30 a
+ * second (an event still wakes it at once), so the animation costs little CPU. */
+bool app_animating(const App &app);
 
 /* One frame of the launcher window. */
 void app_draw(App &app, double now);

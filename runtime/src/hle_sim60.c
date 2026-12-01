@@ -37,14 +37,17 @@
 #define CAVE_FFORM 0x00010ca0u    /* FollowFormation period */
 #define CAVE_FOBJ1 0x00010cc0u    /* FollowObject period, constructor 0x1f0930 */
 #define CAVE_FOBJ2 0x00010ce0u    /* FollowObject period, constructor 0x1f5b70 */
-#define CAVE_ROOTROT 0x00010d00u  /* animation root rotation: half angle per update */
 #define K_QUAT_ID 0x00010d40u     /* (0, 0, 0, 1): the identity quaternion, 16 bytes */
 #define CAVE_TURN 0x00010d50u     /* turn-rate cap wrapper: half the cap per update */
 #define CAVE_HELD 0x00010d70u     /* held-button test: a poll counter (144 bytes, four entries) */
 #define HELD_COUNTS 0x00010e00u   /* 256 one-byte poll counters (pad record offset + button bit) */
 #define CAVE_TAP 0x00010f00u      /* tap test: reads the counted run on a release (100 bytes) */
 #define CAVE_HITLIFE 0x00010f70u  /* weapon hit spheres: lifetime stored doubled (19 bytes) */
-#define CAVE_RRSEL 0x00010f90u    /* root rotation: the 30 Hz sample on odd steps (74 bytes) */
+#define K_SHAKE_DECAY 0x00010f90u     /* sqrt(0.6): camera shake fade per 60 Hz update */
+#define K_SHAKE_APPROACH 0x00010f94u  /* 1 - sqrt(0.35): camera shake rise per 60 Hz update */
+#define F_SHAKE_DECAY 0x3f464bf8u
+#define F_SHAKE_APPROACH 0x3ed118c2u
+#define CAVE_SHAKE 0x00010fa0u    /* camera shake jitter: a new random offset on even steps (32 bytes) */
 /* Per-character root rotation cache (64 x 32 bytes: quaternion, step). Past the end of the image
  * (SizeOfImage ends at 0x5d41e0); map_image rounds the mapping up to 0x5d5000, the title never
  * references 0x5d41e0-0x5d4fff, so the page tail is zero and unused. */
@@ -53,6 +56,13 @@
 #define CAVE_KEYSEG 0x005d4a80u   /* after it: key interval of a half-frame sample (93 bytes) */
 #define CAVE_CAMCUT 0x005d4b00u   /* after it: scene track cuts at half frames (215 bytes) */
 #define CAVE_COUNTER 0x005d4c00u  /* AI table: the Blocking goal's counter roll on even steps (23 bytes) */
+#define CAVE_RRPAIR 0x005d4c40u   /* after it: root rotation of a 60 Hz pair (367 bytes) */
+#define CAVE_ROOTKEY 0x005d4dc0u  /* after it: root rotation key of a half-frame tick (75 bytes) */
+#define K_RECOVER 0x005d4ea0u     /* after it: sqrt(1.002), the hit recovery factor per 60 Hz update */
+#define F_RECOVER 0x3f8020c0u
+#define CAVE_RRSKIP 0x005d4ec0u   /* after it: small turns of a scripted pair (29 bytes) */
+#define CAVE_RRPRE 0x005d4ee0u    /* after it: the w == 1.0f check before the pair selector (70 bytes) */
+#define CAVE_RRSTALE 0x005d4f70u  /* after it: a re-root repeated on the half tick (94 bytes) */
 /* call rel32 from the instruction at va (5 bytes) to target. */
 #define CALL(va, target) 0xe8, B4((uint32_t)(target) - ((uint32_t)(va) + 5u))
 /* mov r32,N (opcode b8+r, imm32) used as a divisor of the brain age: N -> 2N. */
@@ -118,6 +128,28 @@ const Sim60Patch sim60_table[] = {
     {"human fade", 0x0016dc30u, 8, {0x80, 0xf9, 0x0a, 0x76, 0x1e, 0x80, 0xe9, 0x0a}, {0x80, 0xf9, 0x0a, 0x76, 0x1e, 0x80, 0xe9, 0x05}},
     /* End of the world update: the cameras step by max(dt, 1/30). */
     OPERAND("camera dt floor", 0x0016e0bfu, 0xf3, 0x0f, 0x10, 0x0d, K_1_30, K_1_60),
+    /* Camera shake (Cam_ICamera FUN_00037330, run by every camera's update once per world update;
+     * started by the camera's SetShake, vtable +0xa8 -> FUN_00039b80, from the animation event 0x20
+     * of a clip such as the sprint's footfalls (FUN_00013d70), landings and hits). Per update and
+     * per entry: the intensity +0x1b0 rises to the target +0x198 by 0.65 of the gap while the
+     * timer +0x1a4 runs, then fades x0.6 (zero below 0.001); the timer drops by the rate +0x190 x
+     * min(dt x 54, 1). Then a new random offset o = 0.5 (rand - 0.5) + 0.5 o, x intensity, is
+     * added to the camera. At 60 Hz the jitter had twice the frequency and the pulses rose, faded
+     * and ended twice as fast: the sprint shake looked too fast. The rise and fade per update
+     * become 1 - sqrt(0.35) and sqrt(0.6), the timer step min(dt x 54, 0.5) (the same per second,
+     * also in slow motion), and on odd steps the random draw is skipped: the camera gets the
+     * offset of the last even step, a new one 30 times a second as at 30 Hz. */
+    MULSS_XMM0("shake rise", 0x000373e4u, 0x0041b824u, K_SHAKE_APPROACH),
+    MULSS_XMM0("shake fade", 0x00037413u, 0x0041b820u, K_SHAKE_DECAY),
+    OPERAND("shake timer step", 0x00037507u, 0xf3, 0x0f, 0x10, 0x0d, K_1, K_1_2),
+    {"shake rise constant", K_SHAKE_APPROACH, 4, {0, 0, 0, 0}, {B4(F_SHAKE_APPROACH)}},
+    {"shake fade constant", K_SHAKE_DECAY, 4, {0, 0, 0, 0}, {B4(F_SHAKE_DECAY)}},
+    /* mov ecx,0x5a6f18 (the random generator) before the first draw -> the cave: odd step: xmm1 =
+     * 1.0 (the offset's w) and on to the offset add at 0x3772c; even: the draw as shipped. */
+    {"shake jitter gate", 0x00037629u, 5, {0xb9, 0x18, 0x6f, 0x5a, 0x00}, {JMP(0x00037629u, CAVE_SHAKE)}},
+    {"shake jitter cave", CAVE_SHAKE, 32, {0},
+     {TEST_STEP_ODD, 0x75, 0x0a, 0xb9, 0x18, 0x6f, 0x5a, 0x00, JMP(CAVE_SHAKE + 14u, 0x0003762eu),
+      0xf3, 0x0f, 0x10, 0x0d, B4(K_1), JMP(CAVE_SHAKE + 27u, 0x0003772cu)}},
     /* Litter pool 1 (FUN_0008bc00, first call of the world update; 64 pieces of 0x70 bytes):
      * position += velocity (units/s) * 1/30 per update. Everything else is counted in updates and
      * doubles below, so the litter moves, falls, tumbles and respawns as at 30 Hz. The wind kick
@@ -294,62 +326,120 @@ const Sim60Patch sim60_table[] = {
      {JMP(0x001f5bdau, CAVE_FOBJ2), 0x90, 0x90, 0x90}},
     {"FollowObject cave 2", CAVE_FOBJ2, 15, {0},
      {0xf3, 0x0f, 0x11, 0x40, 0x28, 0x01, 0xd2, 0x89, 0x50, 0x2c, JMP(CAVE_FOBJ2 + 10u, 0x001f5be2u)}},
-    /* Animation root motion: the human update FUN_0016adb0 takes
-     * the clip's root delta (character vtable +0x58 = FUN_001610a0, records at 0x571e80 + anim *
-     * 0x464: a translation that is integrated with dt, and a rotation quaternion per 1/30 s) and
-     * FUN_00164f50 multiplies the rotation into the character's facing once per world update. With
-     * char+0x250 == -1 it scales the angle by dt * 30 first; otherwise (scripted clips: cutscene
-     * walks, turns to marks) the quaternion is applied as it is, so at 60 Hz every scripted turn was
-     * twice as far per second while the walk speed stayed right: the mission 7 opening Warriors
-     * curved past their marks and an NPC walked through the player. The cave applies the square
-     * root of the quaternion, (q + 1) / |q + 1| (half the angle about the same axis): two 60 Hz
-     * updates turn exactly as far as one 30 Hz update, also in slow motion. The replaced bytes copy
-     * the quaternion (+0x10 of the record) to the local at [esp+0x10]; no branch lands inside. */
-    {"root rotation gate", 0x00165123u, 30,
-     {0x83, 0xc6, 0x10, 0x8b, 0x16, 0x8b, 0x46, 0x04, 0x8b, 0x4e, 0x08, 0x89, 0x54, 0x24, 0x10,
-      0x8b, 0x56, 0x0c, 0x89, 0x44, 0x24, 0x14, 0x89, 0x4c, 0x24, 0x18, 0x89, 0x54, 0x24, 0x1c},
-     {JMP(0x00165123u, CAVE_ROOTROT), 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-      0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}},
-    /* add esi,0x10; movups xmm0,[esi]; movups xmm1,[K_QUAT_ID]; addps xmm0,xmm1 (q + 1);
-     * movaps xmm1,xmm0; mulps xmm1,xmm1; movhlps xmm2,xmm1; addps xmm1,xmm2; movaps xmm2,xmm1 */
-    {"root rotation cave", CAVE_ROOTROT, 31, {0},
-     {0x83, 0xc6, 0x10, 0x0f, 0x10, 0x06, 0x0f, 0x10, 0x0d, B4(K_QUAT_ID), 0x0f, 0x58, 0xc1, 0x0f, 0x28, 0xc8,
-      0x0f, 0x59, 0xc9, 0x0f, 0x12, 0xd1, 0x0f, 0x58, 0xca, 0x0f, 0x28, 0xd1}},
-    /* shufps xmm2,xmm2,0x55; addss xmm1,xmm2 (|q + 1|^2); sqrtss xmm1,xmm1; shufps xmm1,xmm1,0;
-     * divps xmm0,xmm1; movups [esp+0x10],xmm0; jmp back after the replaced copy */
-    {"root rotation cave 2", CAVE_ROOTROT + 31u, 29, {0},
-     {0x0f, 0xc6, 0xd2, 0x55, 0xf3, 0x0f, 0x58, 0xca, 0xf3, 0x0f, 0x51, 0xc9, 0x0f, 0xc6, 0xc9, 0x00,
-      0x0f, 0x5e, 0xc1, 0x0f, 0x11, 0x44, 0x24, 0x10, JMP(CAVE_ROOTROT + 55u, 0x00165141u)}},
-    {"identity quaternion", K_QUAT_ID, 16, {0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, B4(0x3f800000u)}},
-    /* Root rotation sampling: the root delta FUN_00164f50 gets
-     * (a local copy of the clip record) holds the rotation of the 1/30 s key frame its sample time
-     * falls in, so the two 60 Hz updates of one 30 Hz update usually read the same key and the
-     * halves add up. Where a clip loops or switches between the two samples (the 32-degree last
-     * key of a loop on the even step, the new loop's 0 on the odd one) only one half was applied,
-     * and a zero-angle sample skips the rotation code altogether: Luther's fight in l84_c7 (scene
-     * clips, char+0x250 = 2181) ended 25 degrees off after a few such boundaries, his root motion
-     * walked sideways and the knife missed him. Even steps sample the same clip times as the 30 Hz
-     * world (the step counter is even on its updates). Before the angle test (0x165097, no branch
-     * lands inside the 9 bytes) a scripted clip's quaternion is stored per character slot
-     * (char+0x7a & 63) with the step count on even steps, and on an odd step the stored one
-     * replaces the sample when it is from the step before: the 60 Hz pair applies two halves of
-     * the 30 Hz sample. char+0x250 == -1 clips (dt-scaled) are left as they are. */
+    /* Animation root rotation: the
+     * human update FUN_0016adb0 takes the clip's root delta (character vtable +0x58 = FUN_001610a0,
+     * records at 0x571e80 + anim * 0x464: a translation that is integrated with dt, and a rotation
+     * quaternion per 1/30 s, the pose's bone 0 key) and FUN_00164f50 multiplies the rotation into the
+     * character's facing once per world update. With char+0x250 == -1 it scales the angle by dt * 30
+     * first; otherwise (scripted clips: cutscene walks, turns to marks, lying and carried bodies) the
+     * quaternion is applied as it is: at 60 Hz every scripted turn would be twice as far per second.
+     * A 60 Hz pair is the half-frame tick k + 0.5 and the whole tick k + 1 (the 30 Hz update): the
+     * pose interpolates towards key k + 1 on the first and reaches it on the second, so the facing
+     * has to turn the same way. Before the angle test (0x165097, no branch lands inside the 9 bytes)
+     * a scripted clip's sample s goes through a cave: on the half-frame (odd) step it applies
+     * h = (s + 1) / |s + 1| (half the angle about the same axis) and keeps h with the step count per
+     * character slot (char+0x7a & 63); on the whole (even) step after it, s x conj(h), so the pair
+     * turns exactly as far as the 30 Hz update also when the two samples differ (a loop or a clip
+     * switch inside the pair); a whole step without its half step applies s. An earlier pairing
+     * (the whole tick, then the half tick after it) turned one tick behind the pose: where a clip
+     * re-roots (the root bone jumps while the clip turns the facing back by as much, invisible at
+     * 30 Hz) lying, kneeling and carried bodies jumped for two ticks (l80_c7, l93_c5, l99_c7). The
+     * angle test then sees the applied quaternion (the identity skips the rotation code).
+     * w = min(w, 1) keeps acos defined. */
     {"root rotation sample gate", 0x00165097u, 9, {0x8b, 0x56, 0x1c, 0x52, CALL(0x0016509bu, 0x00036970u)},
-     {JMP(0x00165097u, CAVE_RRSEL), 0x90, 0x90, 0x90, 0x90}},
-    /* cmp dword [ebx+0x250],-1; je tail; movsx eax,word [ebx+0x7a]; and eax,63; shl eax,5;
-     * add eax,RR_CACHE; mov ecx,[0x5825fc]; test cl,1; jnz odd; movups xmm0,[esi+0x10] */
-    {"root rotation sample", CAVE_RRSEL, 39, {0},
-     {0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x74, 0x33, 0x0f, 0xbf, 0x43, 0x7a, 0x83, 0xe0, 0x3f,
-      0xc1, 0xe0, 0x05, 0x05, B4(RR_CACHE), 0x8b, 0x0d, 0xfc, 0x25, 0x58, 0x00, 0xf6, 0xc1, 0x01, 0x75,
-      0x0c, 0x0f, 0x10, 0x46, 0x10}},
-    /* movups [eax],xmm0; mov [eax+0x10],ecx; jmp tail; odd: dec ecx; cmp [eax+0x10],ecx; jne tail;
-     * movups xmm0,[eax]; movups [esi+0x10],xmm0 */
-    {"root rotation sample 2", CAVE_RRSEL + 39u, 21, {0},
-     {0x0f, 0x11, 0x00, 0x89, 0x48, 0x10, 0xeb, 0x0d, 0x49, 0x39, 0x48, 0x10, 0x75, 0x07, 0x0f, 0x10, 0x00,
-      0x0f, 0x11, 0x46, 0x10}},
-    /* tail: the replaced mov edx,[esi+0x1c]; push edx; call 0x36970; jmp 0x1650a0 */
-    {"root rotation sample 3", CAVE_RRSEL + 60u, 14, {0},
-     {0x8b, 0x56, 0x1c, 0x52, CALL(CAVE_RRSEL + 64u, 0x00036970u), JMP(CAVE_RRSEL + 69u, 0x001650a0u)}},
+     {JMP(0x00165097u, CAVE_RRPRE), 0x90, 0x90, 0x90, 0x90}},
+    {"root rotation pairs", CAVE_RRPAIR, 40, {0},
+     {0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x0f, 0x84, 0x54, 0x01, 0x00, 0x00, 0x0f, 0xbf, 0x43, 0x7a, 0x83, 0xe0, 0x3f, 0xc1, 0xe0, 0x05, 0x05, 0x00, 0x42, 0x5d, 0x00, 0x8b, 0x0d, 0xfc, 0x25, 0x58, 0x00, 0x0f, 0x10, 0x46, 0x10, 0xf6, 0xc1}},
+    {"root rotation pairs 2", CAVE_RRPAIR + 40u, 40, {0},
+     {0x01, 0x74, 0x37, 0x0f, 0x10, 0x0d, 0x40, 0x0d, 0x01, 0x00, 0x0f, 0x58, 0xc1, 0x0f, 0x28, 0xc8, 0x0f, 0x59, 0xc9, 0x0f, 0x12, 0xd1, 0x0f, 0x58, 0xca, 0x0f, 0x28, 0xd1, 0x0f, 0xc6, 0xd2, 0x55, 0xf3, 0x0f, 0x58, 0xca, 0xf3, 0x0f, 0x51, 0xc9}},
+    {"root rotation pairs 3", CAVE_RRPAIR + 80u, 40, {0},
+     {0x0f, 0xc6, 0xc9, 0x00, 0x0f, 0x5e, 0xc1, 0x0f, 0x11, 0x00, 0x89, 0x48, 0x10, 0xe9, 0xfb, 0x00, 0x00, 0x00, 0x49, 0x39, 0x48, 0x10, 0x0f, 0x85, 0xf5, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x20, 0xf3, 0x0f, 0x10, 0x68, 0x04, 0xf3, 0x0f, 0x10}},
+    {"root rotation pairs 4", CAVE_RRPAIR + 120u, 40, {0},
+     {0x70, 0x08, 0xf3, 0x0f, 0x10, 0x78, 0x0c, 0xf3, 0x0f, 0x10, 0x5e, 0x10, 0xf3, 0x0f, 0x59, 0xdc, 0xf3, 0x0f, 0x10, 0x4e, 0x14, 0xf3, 0x0f, 0x59, 0xcd, 0xf3, 0x0f, 0x58, 0xd9, 0xf3, 0x0f, 0x10, 0x4e, 0x18, 0xf3, 0x0f, 0x59, 0xce, 0xf3, 0x0f}},
+    {"root rotation pairs 5", CAVE_RRPAIR + 160u, 40, {0},
+     {0x58, 0xd9, 0xf3, 0x0f, 0x10, 0x4e, 0x1c, 0xf3, 0x0f, 0x59, 0xcf, 0xf3, 0x0f, 0x58, 0xd9, 0xf3, 0x0f, 0x5d, 0x1d, 0xc8, 0xff, 0x40, 0x00, 0xf3, 0x0f, 0x10, 0x46, 0x10, 0xf3, 0x0f, 0x59, 0xc7, 0xf3, 0x0f, 0x10, 0x4e, 0x1c, 0xf3, 0x0f, 0x59}},
+    {"root rotation pairs 6", CAVE_RRPAIR + 200u, 40, {0},
+     {0xcc, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x14, 0xf3, 0x0f, 0x59, 0xce, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x18, 0xf3, 0x0f, 0x59, 0xcd, 0xf3, 0x0f, 0x58, 0xc1, 0xf3, 0x0f, 0x11, 0x00, 0xf3, 0x0f, 0x10, 0x46, 0x14}},
+    {"root rotation pairs 7", CAVE_RRPAIR + 240u, 40, {0},
+     {0xf3, 0x0f, 0x59, 0xc7, 0xf3, 0x0f, 0x10, 0x4e, 0x1c, 0xf3, 0x0f, 0x59, 0xcd, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x18, 0xf3, 0x0f, 0x59, 0xcc, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x10, 0xf3, 0x0f, 0x59, 0xce, 0xf3}},
+    {"root rotation pairs 8", CAVE_RRPAIR + 280u, 40, {0},
+     {0x0f, 0x58, 0xc1, 0xf3, 0x0f, 0x11, 0x40, 0x04, 0xf3, 0x0f, 0x10, 0x46, 0x18, 0xf3, 0x0f, 0x59, 0xc7, 0xf3, 0x0f, 0x10, 0x4e, 0x1c, 0xf3, 0x0f, 0x59, 0xce, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x10, 0xf3, 0x0f, 0x59, 0xcd, 0xf3}},
+    {"root rotation pairs 9", CAVE_RRPAIR + 320u, 37, {0},
+     {0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x10, 0x4e, 0x14, 0xf3, 0x0f, 0x59, 0xcc, 0xf3, 0x0f, 0x58, 0xc1, 0xf3, 0x0f, 0x11, 0x40, 0x08, 0xf3, 0x0f, 0x11, 0x58, 0x0c, 0x0f, 0x10, 0x00, 0x0f, 0x11, 0x46, 0x10, 0x8b, 0x56, 0x1c, 0x52}},
+    /* tail: the replaced mov edx,[esi+0x1c]; push edx (above); then the small-turn cave below */
+    {"root rotation pairs tail", CAVE_RRPAIR + 357u, 10, {0},
+     {JMP(CAVE_RRPAIR + 357u, CAVE_RRSKIP), 0x90, 0x90, 0x90, 0x90, 0x90}},
+    /* Small turns: after the acos (0x36970) of w the title skips the rotation when the angle
+     * 2 acos(w) is exactly 0 (0x1650bb), and otherwise sends a scripted clip (char+0x250 != -1) to
+     * 0x165123, which multiplies the quaternion into the facing as it is. A 30 Hz step of about
+     * 0.07 degrees (idle and walking cutscene clips turn by such steps) has w 3 ulps below 1; its
+     * halves h and s x conj(h) have w rounding to 1.0f, so the angle came out 0 and both halves
+     * were dropped: the facing drifted by whole steps (l84_sw_mercy: Mercy 1.1 degrees off within
+     * 10 s, then 0.13 -> 0.24 m off her 30 Hz place, walking hand in hand with Swan). A scripted
+     * clip now goes to the multiply without the zero test; free movement (+0x250 == -1, the angle
+     * scaled by dt x 30) keeps the title's path. Samples the title skips at 30 Hz (w exactly
+     * 1.0f, still a few hundredths of a degree about z) are skipped on both ticks by the check
+     * below, before the pair selector, so the pair turns exactly when the 30 Hz update does.
+     * call 0x36970; cmp [ebx+0x250],-1; jne +5; jmp 0x1650a0; fstp st0; add esp,4; jmp 0x165123 */
+    {"small turns cave", CAVE_RRSKIP, 29, {0},
+     {CALL(CAVE_RRSKIP, 0x00036970u), 0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x75, 0x05,
+      JMP(CAVE_RRSKIP + 14u, 0x001650a0u), 0xdd, 0xd8, 0x83, 0xc4, 0x04, JMP(CAVE_RRSKIP + 24u, 0x00165123u)}},
+    /* The angle test's gate lands here. A sample with w != 1.0f, or the whole tick of a slot whose
+     * half tick kept h on the step before (the pair has to complete as s x conj(h) even when the
+     * whole tick's sample is the identity: a clip switch inside the pair), goes to the pair selector;
+     * any other sample with w == 1.0f (and free movement with it) takes the title's own path, which
+     * skips it as the 30 Hz update does, and keeps no half. cmp dword [esi+0x1c],1.0f; jne pair;
+     * cmp [ebx+0x250],-1; je title; eax = (slot & 63) x 32; ecx = step; odd: title;
+     * [RR_CACHE + eax + 0x10] == step - 1: pair; title: mov edx,[esi+0x1c]; push edx;
+     * call 0x36970; jmp 0x1650a0 */
+    {"small turns check", CAVE_RRPRE, 40, {0},
+     {0x81, 0x7e, 0x1c, B4(0x3f800000u), 0x0f, 0x85, B4(CAVE_RRSTALE - (CAVE_RRPRE + 13u)),
+      0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x74, 0x22, 0x0f, 0xbf, 0x43, 0x7a, 0x83, 0xe0, 0x3f,
+      0xc1, 0xe0, 0x05, 0x8b, 0x0d, 0xfc, 0x25, 0x58, 0x00, 0xf6, 0xc1}},
+    {"small turns check 2", CAVE_RRPRE + 40u, 30, {0},
+     {0x01, 0x75, 0x0d, 0x49, 0x39, 0x88, B4(RR_CACHE + 0x10u), 0x0f, 0x84, B4(CAVE_RRSTALE - (CAVE_RRPRE + 56u)),
+      0x8b, 0x56, 0x1c, 0x52, CALL(CAVE_RRPRE + 60u, 0x00036970u), JMP(CAVE_RRPRE + 65u, 0x001650a0u)}},
+    /* Both ways into the pair selector pass a check first. Some scripted clips refresh their root
+     * sample only on whole ticks (l80_c1: Cleon's push-ups; measured: every half tick's sample is
+     * its whole tick's, bit for bit), so the half tick predicts the pair's turn from the step before.
+     * That is close for a turn, but where the step before was a re-root (the facing jumps while the
+     * root bone jumps back, -53.6 degrees in one 30 Hz step) the half tick turned the body half of
+     * it again, 26.8 degrees out, and the whole tick back (the 30 Hz update after a re-root samples
+     * the clip that follows, here no turn): each push-up swung him out and back for a frame, on runs
+     * where the re-root fell on a whole tick. The whole tick keeps its sample's w and its step in
+     * the slot's cache (+0x14, +0x18); a half tick whose sample has the same w as the whole tick on
+     * the step before, and turns more than 20 degrees (|w| < cos 10 degrees: no turn of a body,
+     * 600 degrees a second), reads no turn instead, and the whole tick applies its own sample.
+     * Smaller repeated samples, and a re-root that is the half tick's own sample, are unchanged.
+     * cmp [ebx+0x250],-1; je pair; eax = RR_CACHE + (slot & 63) x 32; ecx = step; edx = w;
+     * even: [eax+0x14] = edx, [eax+0x18] = ecx, pair; odd: [eax+0x18] != step - 1: pair;
+     * [eax+0x14] != edx: pair; |w| >= cos 10: pair; the sample = (0, 0, 0, 1); pair: jmp CAVE_RRPAIR */
+    {"repeated re-root", CAVE_RRSTALE, 39, {0},
+     {0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x74, 0x50, 0x0f, 0xbf, 0x43, 0x7a, 0x83, 0xe0, 0x3f, 0xc1, 0xe0, 0x05,
+      0x05, B4(RR_CACHE), 0x8b, 0x0d, 0xfc, 0x25, 0x58, 0x00, 0x8b, 0x56, 0x1c, 0xf6, 0xc1, 0x01, 0x75, 0x08, 0x89}},
+    {"repeated re-root 2", CAVE_RRSTALE + 39u, 39, {0},
+     {0x50, 0x14, 0x89, 0x48, 0x18, 0xeb, 0x2b, 0x49, 0x39, 0x48, 0x18, 0x75, 0x25, 0x39, 0x50, 0x14, 0x75, 0x20,
+      0x81, 0xe2, 0xff, 0xff, 0xff, 0x7f, 0x81, 0xfa, B4(0x3f7c1c5cu), 0x73, 0x12, 0x31, 0xd2, 0x89, 0x56, 0x10,
+      0x89, 0x56}},
+    {"repeated re-root 3", CAVE_RRSTALE + 78u, 16, {0},
+     {0x14, 0x89, 0x56, 0x18, 0xc7, 0x46, 0x1c, B4(0x3f800000u), JMP(CAVE_RRSTALE + 89u, CAVE_RRPAIR)}},
+    /* The half-frame tick's sample: the pose sampler FUN_000180e0 reads bone 0's rotation key at
+     * the track's cursor without interpolating (FUN_00015a10 at 0x182f9); the clip frame rounds
+     * with + 0.25 ("clip frame" below), so on the half-frame tick k + 0.5 the cursor is still key k,
+     * the turn the step before applied. The call (0x182ef, 15 bytes, no branch lands inside) goes
+     * through a cave that passes the next key record when its frame (cursor frame +0xdc + its dt)
+     * is at or before time x 30 + 0.75 (the time adds up 1/60 s steps in float: a half
+     * frame can be just below k + 0.5) and it is not the track's last key (frame = duration x 30,
+     * which no 30 Hz update samples: the clip restarts there). Whole frames read the cursor's key. */
+    {"root key gate", 0x000182efu, 15, {0x8b, 0x0b, 0x8d, 0x44, 0x24, 0x28, 0x50, 0x83, 0xc1, 0x02, CALL(0x000182f9u, 0x00015a10u)},
+     {JMP(0x000182efu, CAVE_ROOTKEY), 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}},
+    {"root key", CAVE_ROOTKEY, 40, {0},
+     {0x8b, 0x0b, 0x0f, 0xb6, 0x41, 0x08, 0x85, 0xc0, 0x74, 0x2f, 0x80, 0x79, 0x10, 0x00, 0x74, 0x29, 0x0f, 0xb7, 0x16, 0x01, 0xd0, 0xf3, 0x0f, 0x2a, 0xc8, 0xf3, 0x0f, 0x10, 0x44, 0x24, 0x18, 0xf3, 0x0f, 0x58, 0x05, 0x74, 0x01, 0x41, 0x00, 0xf3}},
+    {"root key 2", CAVE_ROOTKEY + 40u, 25, {0},
+     {0x0f, 0x58, 0x05, 0xc0, 0xb1, 0x41, 0x00, 0x0f, 0x2f, 0xc8, 0x7a, 0x05, 0x77, 0x03, 0x83, 0xc1, 0x08, 0x8d, 0x44, 0x24, 0x28, 0x50, 0x83, 0xc1, 0x02}},
+    {"root key tail", CAVE_ROOTKEY + 65u, 10, {0},
+     {CALL(CAVE_ROOTKEY + 65u, 0x00015a10u), JMP(CAVE_ROOTKEY + 70u, 0x000182feu)}},
+    {"identity quaternion", K_QUAT_ID, 16, {0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, B4(0x3f800000u)}},
     /* Turn-rate caps (sim60-polish T1): FUN_00149af0 (thiscall, no stack arguments, result in
      * st0) returns a character's maximum turn per world update in radians, from the table at
      * 0x45ca90 that Lua sets with CfgSetTurnRates (1.5 to 24 degrees per update: 45 to 720 degrees
@@ -443,6 +533,12 @@ const Sim60Patch sim60_table[] = {
      * idle ten, and the character stood still (measured 4.0 units in 2.3 s at 30 Hz, 0.09 with
      * --sim60). The threshold is 0.125 x the walk speed, which the first 60 Hz step reaches. */
     {"stealth walk threshold", 0x00180453u, 6, {0xd8, 0x0d, B4(K_1_4)}, {0xd8, 0x0d, B4(K_1_8)}},
+    /* Hit recovery (human update, 0x16b02c..0x16b06a): while the speed multiplier +0x35c (gait
+     * speeds and the run cycle; 1.0 at creation, 0.65 in a recovery state after a hit) is below 1,
+     * it is multiplied by 1.002 (0x42e938) once per world update and clamped to 1: 0.65 -> 1 in
+     * 216 updates, 7.2 s at 30 Hz but 3.6 s at 60 Hz. sqrt(1.002) per update keeps the 7.2 s. */
+    OPERAND("hit recovery rate", 0x0016b045u, 0xf3, 0x0f, 0x59, 0x0d, 0x0042e938u, K_RECOVER),
+    {"hit recovery constant", K_RECOVER, 4, {0, 0, 0, 0}, {B4(F_RECOVER)}},
     /* Climb pop: the pose sampler FUN_000180e0 samples a clip at
      * cursor time +0x18 x 30, linear between keys; the whole-frame counter +0x1c (rounded time x 30,
      * FUN_00015890) fires the clip's events (FUN_00013d70) when base +0x128 + counter reaches their

@@ -1995,6 +1995,134 @@ static void test_world_shadow(void) {
     renderer_configure(&def);
 }
 
+/* --world-shadows with the title's own shadow (user: "los NPC's de cierta forma estaban dejando una
+ * sombra blanca ... la misma que la 'sombra' pero en blanca y al otro lado"). A world shadow covers
+ * the receiver (window x 3W / 8, as test_world_shadow); the receiver runs the title's program (mux
+ * c0 1.0 / c1 0.7 on its depth stage's compare, ls_title_shade) at the ground point (-3, 0, 0), in
+ * the title's shadow (compare NEVER) or out of it (GREATER: lit beyond the wall). Where the title's
+ * shadow is not in effect, the world shadow darkens, and the silhouette of the title's shadow must
+ * never come out brighter than that world-shadowed, title-lit ground around it: (a) under a port
+ * light (renderer_draw_world_lit), whose light the title's shadow gives back; (b) under a lamp in
+ * reach with --lamp-shadows, which fades the title's shadow out (the lamp casts the character's
+ * shadow instead, on the other side). */
+static uint32_t wst_shade(uint32_t surf, uint32_t func, const RWorldShadow *ws, const RLampLights *lights, const RLampShadows *lsh) {
+    float m[4][4];
+    ls_prj(m);
+    const float gp[4] = {-3, 0, 0, 1};
+    float t1[4];
+    for (int r = 0; r < 4; r++) t1[r] = m[r][0] * gp[0] + m[r][1] * gp[1] + m[r][2] * gp[2] + m[r][3] * gp[3];
+    const RViewport full = {0, 0, W, H, 0, 1};
+    const uint32_t qi[6] = {0, 1, 2, 0, 2, 3};
+    RVertex q[4];
+    RState st;
+    renderer_begin(NULL, 0);
+    renderer_clear(RENDERER_CLEAR_COLOR | RENDERER_CLEAR_DEPTH, 0, 1.0f);
+    renderer_state_default(&st);
+    st.color_mask = 0;
+    renderer_set_state(&st);
+    renderer_set_pixel_shader(NULL);
+    renderer_set_stage_texture(0, 0);
+    renderer_set_stage_texture(1, 0);
+    quad(q, 0, 0, 1, 1, 0xFFFFFFFFu);
+    for (int i = 0; i < 4; i++) {
+        q[i].x = q[i].x < 0 ? -1 : 0;
+        q[i].z = 0.999f;
+    }
+    renderer_draw(&full, RENDERER_DEPTH_TEST | RENDERER_WORLD_SHADOW, q, 4, qi, 6);
+    renderer_world_shadow(ws);
+    if (lsh) renderer_lamp_shadows(lsh);
+    if (lights) renderer_char_lights(lights);
+    renderer_state_default(&st);
+    renderer_set_state(&st);
+    RPixelShader ps = program(3 | 0x100);
+    ps.tex_modes = 1 | 2 << 5;
+    ps.shadow_func = func;
+    ps.rgb_in[0] = INS(IN(V0, UID), ONE, IN(ZERO, UID), IN(ZERO, UID));
+    ps.rgb_out[0] = OUT(R0, ZERO, ZERO, 0);
+    ps.alpha_in[0] = INS(IN(T1, UID) | ALPHA, ONE | ALPHA, IN(V1, UID) | ALPHA, ONE | ALPHA);
+    ps.alpha_out[0] = OUT(ZERO, ZERO, R0, 0);
+    ps.rgb_in[1] = INS(IN(C1, UID), ONE, IN(C0, UID), ONE);
+    ps.rgb_out[1] = OUT(ZERO, ZERO, R1, MUX);
+    ps.c0[1] = 0xFFFFFFFFu;
+    ps.c1[1] = 0xFFB3B3B3u;
+    ps.rgb_in[2] = INS(IN(R0, UID), IN(R1, UID), 0, 0);
+    ps.rgb_out[2] = OUT(R0, ZERO, ZERO, 0);
+    quad(q, 0, 0, 1, 1, lights ? 0xFF404040u : 0xFFFFFFFFu);
+    for (int i = 0; i < 4; i++) {
+        q[i].x *= 2;
+        q[i].y *= 2;
+        q[i].z = 0.5f;
+        q[i].w = 2;
+        for (int k = 0; k < 4; k++) q[i].tex[1][k] = t1[k];
+    }
+    renderer_set_stage_texture(1, surf);
+    renderer_set_pixel_shader(&ps);
+    const float nrm[4 * 3] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    if (lights) renderer_draw_world_lit(&full, 0, q, 4, qi, 6, nrm, 1);
+    else renderer_draw(&full, 0, q, 4, qi, 6);
+    if (renderer_end(ws_shade_px, W * 4)) return 0xDEAD;
+    return ws_at(3 * W / 8);
+}
+static void test_world_shadow_title(void) {
+    float m[4][4];
+    ls_prj(m);
+    const float eye[3] = {0, -10, 3};
+    RWorldShadow p;
+    memset(&p, 0, sizeof p);
+    const float rows[3][4] = {{0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}, {0, 0, 0.3f, -0.1f}};
+    memcpy(p.clip_to_map, rows, sizeof rows);
+    p.fade_near = 10;
+    p.fade_far = 20;
+    p.bias = 0.01f;
+    p.darken = 0.3f;
+    p.baked_lo = 0.01f;
+    p.baked_hi = 0.02f;
+    p.lamp_keep = 0.85f;
+    RendererConfig c = {.samples = 1, .world_shadow = 512, .lamp_shadow = 1, .world_light = 1, .char_light = 1};
+    renderer_configure(&c);
+    if (renderer_init(W, H)) {
+        CHECK(0, "renderer_init (world shadows + title's shadow): %s", renderer_error());
+        RendererConfig def = {.samples = 1};
+        renderer_configure(&def);
+        return;
+    }
+    const uint32_t d = ls_caster();
+    /* No port light, no lamp: the title's shadow and the world shadow darken alike (0.7). */
+    const uint32_t lit0 = wst_shade(d, 4, &p, NULL, NULL), sh0 = wst_shade(d, 0, &p, NULL, NULL);
+    CHECK(lit0 >= 0xB0 && lit0 <= 0xB6 && sh0 >= 0xB0 && sh0 <= 0xB6, "world shadow, title's shadow: 0.7 both (lit %02x, title-shadowed %02x)", lit0,
+          sh0);
+    /* (a) a port light on a dark receiver */
+    if (!renderer_char_lights_on()) {
+        printf("skip world shadow + title + port light: no lights\n");
+    } else {
+        RLampLights on;
+        memset(&on, 0, sizeof on);
+        on.px = on.py = 1;
+        on.strength = on.char_gain = on.world_gain = 1;
+        on.n = 1;
+        on.l[0] = (RLamp){{0, 0, -1}, 4, {1, 1, 1}, 1.5f};
+        RLampLights off = on;
+        off.n = 0;
+        const uint32_t dark = wst_shade(d, 4, &p, &off, NULL);
+        const uint32_t lit = wst_shade(d, 4, &p, &on, NULL), sh = wst_shade(d, 0, &p, &on, NULL);
+        CHECK(lit > dark + 0x10, "(a) the port light reaches the receiver (%02x, without it %02x)", lit, dark);
+        CHECK(sh <= lit + 1, "(a) under a port light, the title's shadow is never brighter than the world-shadowed ground (lit %02x, title-shadowed %02x)", lit,
+              sh);
+    }
+    /* (b) a lamp in reach with --lamp-shadows (the ground point on the lamp's side of the character) */
+    {
+        LampShadowLight over = {{-4, 0, 4}, 12, 1};
+        RLampShadows ov_s;
+        lamp_shadow_setup((const float (*)[4])m, &over, 1, eye, 0.6f, &ov_s);
+        const uint32_t lit = wst_shade(d, 4, &p, NULL, &ov_s), sh = wst_shade(d, 0, &p, NULL, &ov_s);
+        CHECK(lit >= 0xB0 && lit <= 0xB6, "(b) a lamp in reach, title lit: the world shadow 0.7 (%02x)", lit);
+        CHECK(sh <= lit + 1, "(b) a lamp fades the title's shadow out: never brighter than the world-shadowed ground (lit %02x, title-shadowed %02x)", lit, sh);
+    }
+    renderer_shutdown();
+    RendererConfig def = {.samples = 1};
+    renderer_configure(&def);
+}
+
 /* --taa (RendererConfig.taa, renderer_taa): off unless configured (the call is ignored, frames as
  * without it); on, a static slanted edge converges toward its exact coverage (jittered frames
  * accumulated), flat areas stay exact, draws after renderer_taa (the HUD) are not jittered, a
@@ -2204,6 +2332,48 @@ static void see_through_frame(uint32_t fence_tex, int taa, uint32_t *px) {
     }
     renderer_end(px, W * 4);
 }
+
+/* Near and far planes: depth clamp keeps the title's program draws beyond their far plane
+ * (z / w > 1), but geometry in front of the near plane (clip z < 0)
+ * is clipped as on the Xbox. Cutscene cameras stand inside walls, window frames and characters'
+ * heads within the 0.5-unit near distance; drawn, those covered the shot. */
+static void test_near_far_planes(void) {
+    static uint32_t px[W * H];
+    const RViewport full = {0, 0, W, H, 0, 1};
+    const uint32_t qi[6] = {0, 1, 2, 0, 2, 3};
+    RVertex q[4];
+    RState rs;
+    uint32_t first = 0;
+    const struct { float zl, zr; const char *what; } cs[] = {
+        {-0.25f, -0.25f, "in front of the near plane"},
+        {1.01f, 1.01f, "beyond the far plane"},
+        {-0.5f, 0.5f, "across the near plane"},
+    };
+    for (unsigned i = 0; i < sizeof cs / sizeof *cs; i++) {
+        renderer_begin(NULL, 0);
+        renderer_clear(RENDERER_CLEAR_COLOR | RENDERER_CLEAR_DEPTH, 0x00FF0000u, 1.0f);
+        renderer_state_default(&rs);
+        renderer_set_state(&rs);
+        quad(q, 0, 0, 1, 1, 0xFF00FF00u);
+        for (int v = 0; v < 4; v++) {   /* w = 2: z is a share of w, as the title's projections give */
+            q[v].x *= 2, q[v].y *= 2, q[v].w = 2;
+            q[v].z = 2 * (q[v].x < 0 ? cs[i].zl : cs[i].zr);
+        }
+        renderer_draw(&full, 0, q, 4, qi, 6);
+        const int r = renderer_end(px, W * 4);
+        first = 0;
+        if (i == 0) {
+            CHECK(r == 0 && mismatches(px, 0xFF0000u, &first) == 0, "a quad %s is not drawn (%06x)", cs[i].what, first & 0xFFFFFFu);
+        } else if (i == 1) {
+            CHECK(r == 0 && mismatches(px, 0x00FF00u, &first) == 0, "a quad %s is still drawn (%06x)", cs[i].what, first & 0xFFFFFFu);
+        } else {
+            const uint32_t l = px[(H / 2) * W + W / 8] & 0xFFFFFFu, rt = px[(H / 2) * W + W * 7 / 8] & 0xFFFFFFu;
+            CHECK(r == 0 && l == 0xFF0000u && rt == 0x00FF00u, "a quad %s is cut at it: left %06x (want ff0000), right %06x (want 00ff00)",
+                  cs[i].what, l, rt);
+        }
+    }
+}
+
 static void test_see_through_depth(void) {
     static uint32_t px[W * H];
     static const struct { int samples, taa; } cf[] = {{1, 0}, {4, 0}, {4, 1}};
@@ -9979,6 +10149,7 @@ int main(void) {
 
     test_textures();
     test_state();
+    test_near_far_planes();
     test_combiners();
     test_surfaces();
     test_texture_budget();
@@ -10011,6 +10182,7 @@ int main(void) {
     test_shadow_range();
     test_lamp_shadows();
     test_world_shadow();
+    test_world_shadow_title();
     test_supersample();
     test_taa();
     test_see_through_depth();

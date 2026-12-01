@@ -26,9 +26,25 @@ void add_auto_mesh_pack(std::vector<std::string> &argv, const std::string &dir, 
  * the RELIEF_PACK_DIR folder next to the game (dir; found = it exists) as the last --texture-pack,
  * after the user's own (typed ones included), unless argv already lists it (dir or the plain name).
  * Without the folder and without it listed, --normal-maps is taken back out: no companion maps, so
- * the flag would do nothing. Nothing happens when argv has no --normal-maps. */
+ * the flag would do nothing. Nothing happens when argv has no --normal-maps.
+ * Then, for Realistic lighting (--char-pbr in argv), add_char_maps_pack with find_char_maps of the
+ * folder holding dir (the character maps sit next to the relief pack). */
 extern const char *const RELIEF_PACK_DIR;
 void add_relief_pack(std::vector<std::string> &argv, const std::string &dir, bool found);
+/* Realistic lighting's character maps (_n / _s / _h of the characters' skins): CHAR_MAPS_DIRS[0]
+ * (char-maps) next to the game, else CHAR_MAPS_DIRS[1] (char-maps-all, the dist's name).
+ * find_char_maps(base): the first of them that is a folder in base, "" for none. */
+extern const char *const CHAR_MAPS_DIRS[2];
+std::string find_char_maps(const std::string &base);
+/* With --char-pbr in argv (build_argv: Profile::char_pbr under char_lighting): the maps folder dir as
+ * a --texture-pack before the relief pack (relief: its folder; the first pack holding a map wins),
+ * or appended without it, plus --normal-maps (the runtime reads the maps with it) when argv has none.
+ * Already listed (dir or a plain CHAR_MAPS_DIRS name): only --normal-maps. Without the folder (dir
+ * empty) or with RUNTIME_MAX_TEXTURE_PACKS packs already listed, --char-pbr and the launcher's hair
+ * definition (--char-hair --char-hair-shells 0) are taken out instead: realistic lighting needs its
+ * maps (the limit case is logged once on stderr). */
+enum class CharMapsPack { None, Added, Listed, Missing, Full };
+CharMapsPack add_char_maps_pack(std::vector<std::string> &argv, const std::string &dir, const std::string &relief);
 /* The PlayStation glyph pack chosen at launch (auto_glyph_pack, xbe_check.h): --texture-pack dir before
  * the first --texture-pack (the first match wins), or appended without one. Nothing when dir is empty,
  * already listed (the ps-* icons' own pack) or the runtime's pack limit is reached. */

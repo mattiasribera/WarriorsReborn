@@ -41,14 +41,24 @@ typedef struct {
 } BloomDraw;
 #define BLOOM_HALO_FVF 0x142u
 int bloom_halo_draw(const BloomDraw *d);
+/* An over draw: the halo's blending and depth state with any FVF, vertex program or primitive (decals,
+ * shadows, the Rumble health rings: FVF 0x142 triangle fans drawn over the player discs, which are
+ * halo quads). Every halo is also an over draw. */
+int bloom_over_draw(const BloomDraw *d);
 
 /* Replay order of a frame with the bloom split. kind[i] per operation: BLOOM_OP_OTHER, BLOOM_OP_SCENE
- * (bloom_scene_draw), BLOOM_OP_HALO (a scene draw that is also bloom_halo_draw) or BLOOM_OP_CLEAR (a
- * back-buffer clear). Writes the n operation indices to order and returns how many of them come
- * before the split (renderer_bloom after order[ret - 1]), 0 when the frame has no split. The split
- * follows the last non-halo scene draw; the halo draws before it (and after the frame's last
- * back-buffer clear before it, so they test against the same depth) move to right after the split,
- * in their order; everything else keeps its place. Without a scene draw the order is unchanged. */
-enum { BLOOM_OP_OTHER, BLOOM_OP_SCENE, BLOOM_OP_HALO, BLOOM_OP_CLEAR };
+ * (bloom_scene_draw), BLOOM_OP_HALO (a scene draw that is also bloom_halo_draw), BLOOM_OP_CLEAR (a
+ * back-buffer clear), BLOOM_OP_OVER (a scene draw that is bloom_over_draw but not a halo) or
+ * BLOOM_OP_SOLID (a scene draw with depth write that is neither: BLOOM_OP_SCENE then means no depth write). Writes
+ * the n operation indices to order and returns how many of them come before the split
+ * (renderer_bloom after order[ret - 1]), 0 when the frame has no split.
+ * The split follows the last non-halo scene draw; the halo draws before it move to right after the
+ * split, in their order, when nothing after them (up to the split) could change how they look: no
+ * back-buffer clear (a different depth), no solid draw and no over draw (both paint over a halo,
+ * which writes no depth). The Rumble player discs come before their health rings (over draws) and
+ * the fighters (solid), so they stay in place, as without bloom. Moving them would also draw them
+ * after the --taa resolve, which anchors at the split, where the upscaled depth no longer hides the
+ * fighters' feet. Everything else keeps its place. Without a scene draw the order is unchanged. */
+enum { BLOOM_OP_OTHER, BLOOM_OP_SCENE, BLOOM_OP_HALO, BLOOM_OP_CLEAR, BLOOM_OP_OVER, BLOOM_OP_SOLID };
 uint32_t bloom_order(const uint8_t *kind, uint32_t n, uint32_t *order);
 #endif

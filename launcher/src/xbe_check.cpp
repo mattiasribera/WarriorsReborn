@@ -1,6 +1,7 @@
 #include "xbe_check.h"
 #include "command.h"
 #include "platform.h"
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 
@@ -61,9 +62,10 @@ const char *xbe_status_text(XbeStatus s) {
     return "?";
 }
 
-static bool is_absolute(const std::string &path) {
+bool is_absolute_path(const std::string &path) {
     return !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() >= 2 && path[1] == ':'));
 }
+static bool is_absolute(const std::string &path) { return is_absolute_path(path); }
 
 std::string xbrun_path(const Profile &p) {
     return p.xbrun.empty() || is_absolute(p.xbrun) ? p.xbrun : path_join(exe_dir(), p.xbrun);
@@ -189,6 +191,68 @@ CopyCheck check_copy(const Profile &p) {
     c.input_ok = p.input_config.empty() || is_file(from_xbrun(p, p.input_config));
     if (c.disc_ok) c.xbe = check_xbe_file(from_xbrun(p, disc_xbe_path(p.disc)));
     return c;
+}
+
+static bool is_sep(char c) { return c == '/' || c == '\\'; }
+
+std::string portable_path(const std::string &path, const std::string &base, bool windows) {
+    if (!is_absolute(path) || !is_absolute(base)) return path;
+    std::string b = base;
+    while (b.size() > 1 && is_sep(b.back())) b.pop_back();
+    if (b.size() > path.size()) return path;
+    for (size_t i = 0; i < b.size(); i++) {
+        char x = path[i], y = b[i];
+        if (is_sep(x) && is_sep(y)) continue;
+        if (windows) x = (char)tolower((unsigned char)x), y = (char)tolower((unsigned char)y);
+        if (x != y) return path;
+    }
+    size_t i = b.size();
+    if (i < path.size() && !is_sep(path[i]) && !is_sep(b.back())) return path; /* /games/wx in /games/w */
+    while (i < path.size() && is_sep(path[i])) i++;
+    std::string rest = path.substr(i);
+    if (rest.empty()) return ".";
+    for (size_t at = 0; at <= rest.size();) {   /* a ".." part could lead out of base */
+        size_t end = rest.find_first_of("/\\", at);
+        if (end == std::string::npos) end = rest.size();
+        if (rest.compare(at, end - at, "..") == 0) return path;
+        at = end + 1;
+    }
+    return rest;
+}
+
+bool make_paths_portable(Profile &p, bool windows) {
+    bool changed = false;
+    auto fix = [&](std::string &field, const std::string &base) {
+        std::string rel = portable_path(field, base, windows);
+        if (rel != field) field = rel, changed = true;
+    };
+    const std::string dir = game_dir(p);   /* the same folder before and after the program is made relative */
+    fix(p.xbrun, exe_dir());
+    for (std::string *f : {&p.disc, &p.hdd, &p.texture_pack, &p.sound_pack, &p.glyph_packs, &p.neon_masks, &p.mods_dir,
+                           &p.input_config})
+        fix(*f, dir);
+    return changed;
+}
+
+std::vector<std::string> game_launch_argv(const Profile &p, const std::vector<ControllerPref> &controllers,
+                                          const GpuDetection &gpu, bool playstation_pad, const std::string &ini_dir) {
+    /* a ps-* folder or the folder holding glyph-packs picked: the one holding the packs; no pack for
+     * the chosen style: the runtime's own PlayStation icons */
+    Profile q = resolve_button_icons(p);
+    std::vector<std::string> argv = build_argv(q, controllers);
+    add_auto_ps_icons(argv, q, playstation_pad);   /* auto icons: the PlayStation ones for a PlayStation pad */
+    argv[0] = xbrun_path(p);
+    /* characters-hd next to the launcher (in the AppImage: in its data folder): the game runs in its
+     * own folder, so the plain name when that folder is the same */
+    const std::string data = data_dir_env(), hd_base = data.empty() ? exe_dir() : data;
+    std::string hd = path_join(hd_base, CHARACTERS_HD_DIR);
+    add_auto_mesh_pack(argv, game_dir(p) == hd_base ? std::string(CHARACTERS_HD_DIR) : hd, count_wmesh(hd));
+    /* relief-pack next to the game, like the preset packs: the last texture pack, or no
+     * --normal-maps without it */
+    std::string relief = path_join(argv[0].empty() && data.empty() ? ini_dir : game_dir(p), RELIEF_PACK_DIR); /* install_dir */
+    add_relief_pack(argv, relief, is_dir(relief));
+    add_auto_gpu_vertex_programs(argv, p, gpu);
+    return argv;
 }
 
 } // namespace launcher

@@ -115,6 +115,45 @@ static void held_tap_presses(const uint8_t *image) {
     munmap(m, G_HI - G_LO);
 }
 
+/* Camera shake jitter (FUN_00037330 at 0x37629, the first random draw): run the cave with the step
+ * counter [0x5825fc] even and odd. Stand-ins: the draw path at 0x3762e returns ecx (the random
+ * generator the replaced mov loads), the offset add at 0x3772c returns xmm1's bits (the offset's w,
+ * 1.0 there). */
+static uint32_t shake_call(uint32_t step) {
+    memcpy(G(0x5825fc), &step, 4);
+    uint32_t r;
+    __asm__ volatile("xorps %%xmm1, %%xmm1\n\txor %%ecx, %%ecx\n\tcall *%%edi"
+                     : "=a"(r) : "D"((uint32_t)0x37629u) : "ecx", "edx", "xmm1", "memory", "cc");
+    return r;
+}
+static void shake_samples(const uint8_t *image) {
+    void *m = mmap((void *)(uintptr_t)G_LO, G_HI - G_LO, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void *s = mmap((void *)(uintptr_t)0x582000u, 0x1000, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (m != (void *)(uintptr_t)G_LO || s != (void *)(uintptr_t)0x582000u) {
+        CHECK(0, "shake: guest ranges mappable");
+        if (m != MAP_FAILED) munmap(m, G_HI - G_LO);
+        if (s != MAP_FAILED) munmap(s, 0x1000);
+        return;
+    }
+    memcpy(G(G_LO), image + G_LO, G_HI - G_LO);
+    memcpy(G(0x3762e), (const uint8_t[]){0x89, 0xc8, 0xc3}, 3);               /* mov eax,ecx; ret */
+    memcpy(G(0x3772c), (const uint8_t[]){0x66, 0x0f, 0x7e, 0xc8, 0xc3}, 5);   /* movd eax,xmm1; ret */
+    const float one = 1.0f;
+    memcpy(G(0x40ffc8), &one, 4);   /* the title's 1.0 in .rdata */
+    int even_ok = 1, odd_ok = 1;
+    for (uint32_t step = 0; step < 8; step++) {
+        uint32_t r = shake_call(step);
+        if (step & 1) odd_ok &= r == 0x3f800000u;
+        else even_ok &= r == 0x5a6f18u;
+    }
+    CHECK(even_ok, "shake: even steps draw a new offset (the generator 0x5a6f18 loaded, on to 0x3762e)");
+    CHECK(odd_ok, "shake: odd steps keep the last offset (w = 1.0 in xmm1, on to the offset add at 0x3772c)");
+    munmap(s, 0x1000);
+    munmap(m, G_HI - G_LO);
+}
+
 /* Pose sample time of the anim sampler FUN_000180e0 (cursor +0x18 seconds x 30 at 0x18104,
  * result in xmm0, continuing at 0x18114) for one cursor, run as the patched image does. A clip
  * header holds the event list (+0x1c + u16 +0x10 + u16 +0x12 + u32 +0x14, u16 count +0x1a,
@@ -290,6 +329,170 @@ static void keyseg_samples(const uint8_t *image) {
               "key interval (%s): the first key of a track and an unordered time are left alone", names[i]);
     }
     for (int i = 0; i < 3; i++) munmap(m[i], 0x1000);
+}
+
+/* Root rotation pairs: a scripted clip's root rotation (the per
+ * 1/30 s turn FUN_00164f50 multiplies into the facing, from the pose's bone 0 key) and its pose
+ * must move on the same 60 Hz ticks. The pose's half-frame tick k + 0.5 interpolates towards key
+ * k + 1, so the turn of that 30 Hz step is split over the half-frame tick and the whole tick after
+ * it: the half-frame (odd) step applies the square root of its sample and keeps it per character
+ * slot, the whole (even) step applies its own sample times the inverse of that half, so every
+ * pair turns exactly as far as the 30 Hz update. (The previous pairing, whole tick then the half
+ * tick after it, turned one tick behind the pose: a lying body whose clip re-roots, the root bone
+ * jumping while the clip turns the facing back, jumped for two ticks.) */
+static void quat_z(float deg, float q[4]) {
+    const float h = deg * 3.14159265f / 360.0f;
+    q[0] = 0, q[1] = 0, q[2] = sinf(h), q[3] = cosf(h);
+}
+static float quat_z_deg(const float q[4]) { return 2.0f * atan2f(q[2], q[3]) * 180.0f / 3.14159265f; }
+/* Runs the selector with record rec (quaternion at +0x10) for character chr at step count step. */
+static void rrsel_call(uint8_t *chr, uint8_t *rec, uint32_t step) {
+    memcpy(G(0x5825fc), &step, 4);
+    __asm__ volatile("push %%ebp\n\tmov $0x165097, %%eax\n\tcall *%%eax\n\tpop %%ebp"
+                     : : "b"(chr), "S"(rec) : "eax", "ecx", "edx", "edi", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+                                               "xmm6", "xmm7", "memory", "cc");
+}
+static float rrsel_turn(uint8_t *chr, uint32_t step, float deg) {
+    static uint8_t rec[0x20];
+    float q[4];
+    quat_z(deg, q);
+    memcpy(rec + 0x10, q, 16);
+    rrsel_call(chr, rec, step);
+    memcpy(q, rec + 0x10, 16);
+    return quat_z_deg(q);
+}
+static void rrsel_samples(const uint8_t *image) {
+    static const uint32_t pages[] = {0x10000u, 0x36000u, 0x40f000u, 0x165000u, 0x582000u, 0x5d4000u};
+    void *m[6];
+    for (int i = 0; i < 6; i++) {
+        m[i] = mmap((void *)(uintptr_t)pages[i], 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (m[i] != (void *)(uintptr_t)pages[i]) { CHECK(0, "root rotation pairs: guest page %08x mappable", pages[i]); return; }
+        memcpy(m[i], image + pages[i], 0x1000);
+    }
+    const float one = 1.0f;
+    memcpy(G(0x40ffc8), &one, 4);
+    G(0x36970)[0] = 0xc3;                                              /* the angle function: return */
+    memcpy(G(0x1650a0), (const uint8_t[]){0x83, 0xc4, 0x04, 0xc3}, 4);  /* add esp,4 (its argument); ret */
+    /* The scripted multiply (0x165123, reached with the argument already popped): mark and return. */
+    memcpy(G(0x165123), (const uint8_t[]){0xc6, 0x05, 0xf0, 0x4f, 0x5d, 0x00, 0x01, 0xc3}, 8);
+    static uint8_t chr[0x300];
+    memset(chr, 0, sizeof chr);
+    chr[0x7a] = 5;                                    /* slot 5 */
+    memset(chr + 0x250, 0, 4);                        /* a scripted clip */
+    /* A steady turn: 16 degrees per 30 Hz step, 8 on each tick. */
+    const float a = rrsel_turn(chr, 101, 16), b = rrsel_turn(chr, 102, 16);
+    CHECK(fabsf(a - 8) < 0.01f && fabsf(b - 8) < 0.01f, "root rotation pairs: a steady 16-degree turn is 8 + 8 (%g %g)", a, b);
+    /* A switch inside the pair (a loop or a clip ending): the whole tick completes the 30 Hz step. */
+    const float c = rrsel_turn(chr, 103, 32), d = rrsel_turn(chr, 104, 0);
+    CHECK(fabsf(c - 16) < 0.01f && fabsf(d + 16) < 0.01f, "root rotation pairs: 32 then 0 in one pair applies 16 then -16 (%g %g)", c, d);
+    const float e = rrsel_turn(chr, 105, 0), f = rrsel_turn(chr, 106, 10);
+    CHECK(fabsf(e) < 0.01f && fabsf(f - 10) < 0.01f, "root rotation pairs: 0 then 10 applies 0 then 10 (%g %g)", e, f);
+    /* A half tick whose sample is still its whole tick's (l80_c1: Cleon's push-up clip refreshes its
+     * root sample on whole ticks only), when that sample is a re-root (more than 20 degrees in one
+     * 30 Hz step: the facing jumps while the root bone jumps back), reads no turn: the 30 Hz update
+     * after the re-root samples the clip that follows. Half of it again turned the body 26.8 degrees
+     * out on the half tick and back on the whole tick. */
+    const float r0 = rrsel_turn(chr, 139, -2.87f), r1 = rrsel_turn(chr, 140, -53.6f);
+    const float r2 = rrsel_turn(chr, 141, -53.6f), r3 = rrsel_turn(chr, 142, 0);
+    CHECK(fabsf(r0 + 1.435f) < 0.01f && fabsf(r1 + 52.165f) < 0.01f && fabsf(r2) < 0.01f && fabsf(r3) < 0.01f,
+          "root rotation pairs: a re-root repeated on the half tick after it reads no turn (%g %g %g %g)", r0, r1, r2, r3);
+    /* A small turn repeated on the half tick keeps the half (smooth turns), and a re-root that is
+     * the half tick's own sample (it differs from the whole tick's: l80_c7) is split as before. */
+    const float t0 = rrsel_turn(chr, 151, 3), t1 = rrsel_turn(chr, 152, 3), t2 = rrsel_turn(chr, 153, 3);
+    CHECK(fabsf(t0 - 1.5f) < 0.01f && fabsf(t1 - 1.5f) < 0.01f && fabsf(t2 - 1.5f) < 0.01f,
+          "root rotation pairs: a small turn repeated on the half tick keeps its half (%g %g %g)", t0, t1, t2);
+    const float u0 = rrsel_turn(chr, 162, 2), u1 = rrsel_turn(chr, 163, -53.6f), u2 = rrsel_turn(chr, 164, -53.6f);
+    CHECK(fabsf(u0 - 2) < 0.01f && fabsf(u1 + 26.8f) < 0.01f && fabsf(u2 + 26.8f) < 0.01f,
+          "root rotation pairs: a re-root on the half tick's own sample is split as before (%g %g %g)", u0, u1, u2);
+    /* A whole tick without the half tick before it (a new character, a step it skipped) turns fully. */
+    const float g = rrsel_turn(chr, 110, 12);
+    CHECK(fabsf(g - 12) < 0.01f, "root rotation pairs: a whole tick without its half tick applies its sample (%g)", g);
+    /* A small turn (0.07 degrees per 30 Hz step): each half has w == 1.0f, the title's zero-angle
+     * test would drop it; a scripted clip goes to the multiply at 0x165123 on both ticks. */
+    int multiplied = 0;
+    for (int k = 0; k < 2; k++) {
+        G(0x5d4ff0)[0] = 0;
+        const float s = rrsel_turn(chr, 121 + k, 0.07f);
+        multiplied += G(0x5d4ff0)[0] == 1 && fabsf(s - 0.035f) < 0.01f;
+    }
+    CHECK(multiplied == 2, "small turns: both halves of a 0.07-degree step reach the scripted multiply (%d of 2)", multiplied);
+    /* A sample the title itself skips at 30 Hz (w exactly 1.0f: 2 acos(w) == 0, here 0.0001 degrees)
+     * is skipped on both ticks of the pair too, through the title's own angle path. */
+    int skipped = 0;
+    for (int k = 0; k < 2; k++) {
+        G(0x5d4ff0)[0] = 0;
+        float q[4];
+        quat_z(0.0001f, q);
+        if (q[3] != 1.0f) break;
+        const float s = rrsel_turn(chr, 131 + k, 0.0001f);
+        skipped += G(0x5d4ff0)[0] == 0 && fabsf(s - 0.0001f) < 1e-5f;
+    }
+    CHECK(skipped == 2, "small turns: a sample with w == 1.0f is skipped on both ticks, as at 30 Hz (%d of 2)", skipped);
+    /* dt-scaled clips (char+0x250 == -1) are left alone. */
+    memset(chr + 0x250, 0xff, 4);
+    const float h = rrsel_turn(chr, 111, 20), i = rrsel_turn(chr, 112, 20);
+    CHECK(fabsf(h - 20) < 0.01f && fabsf(i - 20) < 0.01f, "root rotation pairs: dt-scaled clips keep their samples (%g %g)", h, i);
+    G(0x5d4ff0)[0] = 0;
+    rrsel_turn(chr, 113, 0.07f);
+    CHECK(G(0x5d4ff0)[0] == 0, "small turns: dt-scaled clips keep the title's angle path (0x1650a0)");
+    for (int k = 0; k < 6; k++) munmap(m[k], 0x1000);
+}
+/* The half-frame root rotation sample (FUN_000180e0 at 0x182ef, FUN_00015a10 on the bone 0 track):
+ * the title reads the key at the track's cursor without interpolation. On a half-frame tick the
+ * cursor is the key at or before the time (the clip frame rounds with + 0.25), so the tick read the
+ * turn its 30 Hz step had already applied; the turn of the step it is part of is the next key's.
+ * The cave passes the next key when it lies at or before time x 30 + 0.75 and is not the track's
+ * last key (frame = duration x 30, which no 30 Hz update samples). Whole frames are unchanged. */
+static uint32_t keyroot_case(const uint8_t *keys, int key, uint16_t frame, float t30) {
+    static uint8_t slot[4];
+    static uint16_t fr;
+    uint32_t p = (uint32_t)(uintptr_t)(keys + 8 * key), got;
+    memcpy(slot, &p, 4), fr = frame;
+    /* the time is loaded before esp moves (a memory operand may be esp-relative) */
+    __asm__ volatile("movss %3, %%xmm2\n\tsub $0x40, %%esp\n\tmovss %%xmm2, 0x14(%%esp)\n\t"
+                     "mov $0x5d4dc0, %%eax\n\tcall *%%eax\n\t"
+                     "add $0x40, %%esp\n\tmov 0x5d4f00, %%eax"
+                     : "=a"(got) : "b"(slot), "S"(&fr), "m"(t30) : "ecx", "edx", "xmm0", "xmm1", "xmm2", "memory", "cc");
+    return got - (uint32_t)(uintptr_t)keys;
+}
+static void keyroot_samples(const uint8_t *image) {
+    static const uint32_t pages[] = {0x15000u, 0x18000u, 0x410000u, 0x41b000u, 0x5d4000u};
+    void *m[5];
+    for (int i = 0; i < 5; i++) {
+        m[i] = mmap((void *)(uintptr_t)pages[i], 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (m[i] != (void *)(uintptr_t)pages[i]) { CHECK(0, "root key: guest page %08x mappable", pages[i]); return; }
+        memcpy(m[i], image + pages[i], 0x1000);
+    }
+    const float half = 0.5f, quarter = 0.25f;
+    memcpy(G(0x410174), &half, 4);
+    memcpy(G(0x41b1c0), &quarter, 4);
+    /* Stand-ins: FUN_00015a10 records its this (ecx) at 0x5d4f00 and pops its argument; the rest of
+     * the sampler returns. */
+    memcpy(G(0x15a10), (const uint8_t[]){0x89, 0x0d, 0x00, 0x4f, 0x5d, 0x00, 0xc2, 0x04, 0x00}, 9);
+    G(0x182fe)[0] = 0xc3;
+    /* Keys at frames 0, 1, 2, 3 and 7 (dt 0, 1, 1, 1, 4), the last at 8 (dt 1), then the next track. */
+    static uint8_t keys[64];
+    memset(keys, 0, sizeof keys);
+    keys[8] = 1, keys[16] = 1, keys[24] = 1, keys[32] = 4, keys[40] = 1;
+    CHECK(keyroot_case(keys, 0, 0, 0.5f) == 8 + 2 && keyroot_case(keys, 1, 1, 1.5f) == 16 + 2,
+          "root key: a half-frame tick reads the next key, the turn of its 30 Hz step (%u %u)",
+          keyroot_case(keys, 0, 0, 0.5f), keyroot_case(keys, 1, 1, 1.5f));
+    /* The clip time adds up 1/60 s steps in float: a half frame can come out just below k + 0.5. */
+    CHECK(keyroot_case(keys, 0, 0, 0.49998f) == 8 + 2 && keyroot_case(keys, 1, 1, 1.49997f) == 16 + 2,
+          "root key: a half-frame time a little below k + 0.5 still reads the next key (%u %u)",
+          keyroot_case(keys, 0, 0, 0.49998f), keyroot_case(keys, 1, 1, 1.49997f));
+    CHECK(keyroot_case(keys, 0, 0, 0.0f) == 2 && keyroot_case(keys, 1, 1, 1.0f) == 8 + 2 &&
+              keyroot_case(keys, 0, 0, 0.0001f) == 2 && keyroot_case(keys, 1, 1, 0.9999f) == 8 + 2,
+          "root key: whole frames read the cursor's key as before");
+    CHECK(keyroot_case(keys, 3, 3, 3.5f) == 24 + 2 && keyroot_case(keys, 3, 3, 6.5f) == 32 + 2,
+          "root key: a next key further than half a frame waits for its frame (%u %u)",
+          keyroot_case(keys, 3, 3, 3.5f), keyroot_case(keys, 3, 3, 6.5f));
+    CHECK(keyroot_case(keys, 4, 7, 7.5f) == 32 + 2 && keyroot_case(keys, 5, 8, 8.5f) == 40 + 2,
+          "root key: the track's last key, and the cursor on it, are left alone (%u %u)",
+          keyroot_case(keys, 4, 7, 7.5f), keyroot_case(keys, 5, 8, 8.5f));
+    for (int i = 0; i < 5; i++) munmap(m[i], 0x1000);
 }
 #endif
 
@@ -500,36 +703,25 @@ int main(void) {
     CHECK(jmp_target(img, 0x1f5bda) == 0x10ce0 &&
           !memcmp(img + 0x10ce0, (const uint8_t[]){0xf3, 0x0f, 0x11, 0x40, 0x28, 0x01, 0xd2, 0x89, 0x50, 0x2c}, 10) &&
           jmp_target(img, 0x10cea) == 0x1f5be2, "FollowObject (0x1f5b70): period stored doubled at +0x2c");
-    /* Animation root rotation (FUN_00164f50, char+0x250 != -1): the per-1/30 s rotation of the
-     * clip is applied once per world update; the cave applies its square root, (q + 1) / |q + 1|
-     * (half the angle about the same axis), so two 60 Hz updates turn as far as one 30 Hz update. */
-    CHECK(jmp_target(img, 0x165123) == 0x10d00 && jmp_target(img, 0x10d37) == 0x165141,
-          "root rotation: jmp to the cave and back (%08x, %08x)", jmp_target(img, 0x165123), jmp_target(img, 0x10d37));
-    CHECK(!memcmp(img + 0x10d00, (const uint8_t[]){0x83, 0xc6, 0x10, 0x0f, 0x10, 0x06, 0x0f, 0x10, 0x0d}, 9) &&
-          rd32(img + 0x10d09) == 0x10d40 && !memcmp(img + 0x10d32, (const uint8_t[]){0x0f, 0x11, 0x44, 0x24, 0x10}, 5),
-          "root rotation: reads the clip quaternion, adds (0,0,0,1), stores the local quaternion");
-    CHECK(!memcmp(img + 0x10d27, (const uint8_t[]){0xf3, 0x0f, 0x51, 0xc9}, 4) &&
-          !memcmp(img + 0x10d2f, (const uint8_t[]){0x0f, 0x5e, 0xc1}, 3), "root rotation: normalises by sqrt(|q + 1|^2)");
-    CHECK(rdf(img + 0x10d40) == 0.0f && rdf(img + 0x10d44) == 0.0f && rdf(img + 0x10d48) == 0.0f && rdf(img + 0x10d4c) == 1.0f,
-          "root rotation: identity quaternion constant at 0x10d40");
-    int nops = 1;
-    for (uint32_t a = 0x165128; a < 0x165141; a++) nops &= img[a] == 0x90;
-    CHECK(nops, "root rotation: the replaced copy is padded with nops");
-    /* Root rotation sampling: before the angle test, a scripted clip's 60 Hz pair applies the
-     * even step's sample twice (stored per character slot with its step count), so clip loops and
-     * switches between the two steps no longer drop half a key frame's rotation. */
-    CHECK(jmp_target(img, 0x165097) == 0x10f90 && rd32(img + 0x16509c) == 0x90909090,
-          "root rotation sample: the angle test's argument load jumps to the selector");
-    CHECK(!memcmp(img + 0x10f90, (const uint8_t[]){0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x74, 0x33}, 9) &&
-          rd32(img + 0x10fa4) == 0x5d4200 && rd32(img + 0x10faa) == 0x5825fc &&
-          !memcmp(img + 0x10fae, (const uint8_t[]){0xf6, 0xc1, 0x01, 0x75, 0x0c, 0x0f, 0x10, 0x46, 0x10, 0x0f, 0x11, 0x00,
-                                                   0x89, 0x48, 0x10}, 15),
-          "root rotation sample: scripted clips store the even step's quaternion and step per slot (cache 0x5d4200)");
-    CHECK(!memcmp(img + 0x10fbf, (const uint8_t[]){0x49, 0x39, 0x48, 0x10, 0x75, 0x07, 0x0f, 0x10, 0x00, 0x0f, 0x11, 0x46, 0x10}, 13),
-          "root rotation sample: odd steps use the sample stored on the step before");
-    CHECK(call_target(img, 0x10fd0) == 0x36970 && jmp_target(img, 0x10fd5) == 0x1650a0 &&
-          !memcmp(img + 0x10fcc, (const uint8_t[]){0x8b, 0x56, 0x1c, 0x52}, 4),
-          "root rotation sample: replays the angle test's argument and call, back to 0x1650a0");
+    /* Animation root rotation (FUN_00164f50, char+0x250 != -1): the per-1/30 s rotation of a
+     * scripted clip goes through the pair selector before the angle test (the native samples below
+     * run it); the copy the half-angle cave once replaced (0x165123) is the title's again. */
+    CHECK(jmp_target(img, 0x165097) == 0x5d4ee0 && rd32(img + 0x16509c) == 0x90909090,
+          "root rotation: the angle test's argument load jumps to the w == 1 check before the pair selector (%08x)", jmp_target(img, 0x165097));
+    CHECK(rd32(img + 0x5d4c40 + 0x18) == 0x5d4200 && rd32(img + 0x5d4c40 + 0x1e) == 0x5825fc && rd32(img + 0x5d4c40 + 0x2e) == 0x10d40 &&
+              rdf(img + 0x10d4c) == 1.0f && rdf(img + 0x10d40) == 0.0f,
+          "root rotation: per-slot cache 0x5d4200, step count 0x5825fc, identity quaternion at 0x10d40");
+    CHECK(jmp_target(img, 0x5d4c40 + 357) == 0x5d4ec0 && call_target(img, 0x5d4ec0) == 0x36970 &&
+              jmp_target(img, 0x5d4ece) == 0x1650a0 &&
+              !memcmp(img + 0x5d4c40 + 353, (const uint8_t[]){0x8b, 0x56, 0x1c, 0x52}, 4),
+          "root rotation: replays the angle test's argument and call (small-turn cave), back to 0x1650a0");
+    int facing_copy = 1;
+    for (int i = 0; i < sim60_count; i++)
+        if (sim60_table[i].va < 0x165141u && sim60_table[i].va + sim60_table[i].len > 0x165123u) facing_copy = 0;
+    CHECK(facing_copy, "root rotation: no entry touches the facing copy at 0x165123 (no half-angle cave)");
+    CHECK(jmp_target(img, 0x182ef) == 0x5d4dc0 && img[0x182f4] == 0x90 && img[0x182fd] == 0x90 &&
+              call_target(img, 0x5d4dc0 + 65) == 0x15a10 && jmp_target(img, 0x5d4dc0 + 70) == 0x182fe,
+          "root key: the bone 0 rotation key read goes through the key check and back to 0x182fe");
     /* Turn-rate caps (FUN_00149af0, table 0x45ca90 from CfgSetTurnRates): radians per world
      * update, applied once per update by the human states; the wrapper halves the returned cap,
      * so 60 updates turn as far per second as 30. */
@@ -571,6 +763,33 @@ int main(void) {
      * first 60 Hz update (half the 30 Hz step) is below it: the threshold is 0.125 (0x41bfac). */
     CHECK(!memcmp(img + 0x180453, (const uint8_t[]){0xd8, 0x0d}, 2) && rd32(img + 0x180455) == 0x41bfac,
           "stealth walk: speed threshold 0.125 x walk speed (0x41bfac, was 0.25 at 0x41b1c0)");
+    /* Hit recovery (human update 0x16b045): a lowered speed multiplier +0x35c (0.65 after a hit)
+     * grows x1.002 per world update back to 1. At 60 Hz the factor is sqrt(1.002) (0x5d4ea0), so
+     * the recovery takes as long in time as at 30 Hz. */
+    CHECK(!memcmp(img + 0x16b045, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x0d}, 4) && rd32(img + 0x16b049) == 0x5d4ea0,
+          "hit recovery: mulss xmm1 reads the 60 Hz factor at 0x5d4ea0 (was 1.002 at 0x42e938)");
+    CHECK(rd32(img + 0x5d4ea0) == 0x3f8020c0u && rdf(img + 0x5d4ea0) * rdf(img + 0x5d4ea0) > 1.0019f &&
+          rdf(img + 0x5d4ea0) * rdf(img + 0x5d4ea0) < 1.0021f,
+          "hit recovery: the factor is sqrt(1.002) (%.7f)", rdf(img + 0x5d4ea0));
+    /* Small turns of a pair (FUN_00164f50 0x1650a0): the title skips the rotation when 2 acos(w) is
+     * exactly 0. A 30 Hz step of ~0.07 degrees split in two halves has w rounding to 1.0f, so both
+     * halves were dropped and a scripted character's facing drifted off by whole steps (l84_sw_mercy:
+     * 1.1 degrees, 0.24 m by 26 s). After the acos call a scripted clip (char+0x250 != -1) goes
+     * straight to its quaternion multiply at 0x165123; free movement keeps the title's path. */
+    CHECK(jmp_target(img, 0x5d4c40u + 357u) == 0x5d4ec0u, "root rotation pairs: the tail jumps to the small-turn cave (%08x)",
+          jmp_target(img, 0x5d4c40u + 357u));
+    CHECK(call_target(img, 0x5d4ec0) == 0x36970 &&
+          !memcmp(img + 0x5d4ec5, (const uint8_t[]){0x83, 0xbb, 0x50, 0x02, 0x00, 0x00, 0xff, 0x75, 0x05}, 9) &&
+          jmp_target(img, 0x5d4ece) == 0x1650a0 && !memcmp(img + 0x5d4ed3, (const uint8_t[]){0xdd, 0xd8, 0x83, 0xc4, 0x04}, 5) &&
+          jmp_target(img, 0x5d4ed8) == 0x165123,
+          "small turns: acos, then a scripted clip pops the angle and multiplies at 0x165123, else back to 0x1650a0");
+    CHECK(!memcmp(img + 0x5d4ee0, (const uint8_t[]){0x81, 0x7e, 0x1c, 0x00, 0x00, 0x80, 0x3f, 0x0f, 0x85}, 9) &&
+              rd32(img + 0x5d4ee9) == 0x5d4f70u - 0x5d4eedu && rd32(img + 0x5d4f14) == 0x5d4f70u - 0x5d4f18u &&
+              rd32(img + 0x5d4f0e) == 0x5d4210u && !memcmp(img + 0x5d4f18, (const uint8_t[]){0x8b, 0x56, 0x1c, 0x52}, 4) &&
+              call_target(img, 0x5d4f1c) == 0x36970 && jmp_target(img, 0x5d4f21) == 0x1650a0,
+          "small turns: w == 1.0f takes the title's path (skipped as at 30 Hz) unless a kept half completes, else the pair selector");
+    CHECK(jmp_target(img, 0x5d4f70u + 89u) == 0x5d4c40u, "root rotation pairs: the repeated re-root check goes on to the pair selector (%08x)",
+          jmp_target(img, 0x5d4f70u + 89u));
 
     /* Anim pose sampling (FUN_000180e0): time x 30 at 0x18104 jumps to the snap at 0x5d4a00. */
     CHECK(jmp_target(img, 0x18104) == 0x5d4a00 && img[0x18109] == 0x90 && img[0x18113] == 0x90,
@@ -600,6 +819,24 @@ int main(void) {
         if ((e->va <= 0x26f1cfu && e->va + e->len > 0x26f1cdu) || (e->va <= 0x158bfu && e->va + e->len > 0x158bdu)) end_kept = 0;
     }
     CHECK(end_kept, "clip ends: no entry touches the end-frame rounding (0x26f1cd, 0x158bd): clips end on the 30 Hz tick");
+    /* Camera shake (FUN_00037330): per second as at 30 Hz. Two 60 Hz rises leave 0.35 of the gap
+     * (one 30 Hz rise, x0.65), two fades x0.6, and the timer step is capped at 0.5 per update. */
+    {
+        float rise = rdf(img + 0x10f94), fade = rdf(img + 0x10f90);
+        CHECK(!memcmp(img + 0x373e4, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x373e8) == 0x10f94 &&
+                  fabsf((1.0f - rise) * (1.0f - rise) - 0.35f) < 1e-6f,
+              "shake rise: mulss reads 0x10f94 = %.7f, (1 - c)^2 = %.7f (30 Hz: 0.35 of the gap left)", rise,
+              (1.0f - rise) * (1.0f - rise));
+        CHECK(!memcmp(img + 0x37413, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x37417) == 0x10f90 &&
+                  fabsf(fade * fade - 0.6f) < 1e-6f,
+              "shake fade: mulss reads 0x10f90 = %.7f, c^2 = %.7f (30 Hz: x0.6)", fade, fade * fade);
+        CHECK(!memcmp(img + 0x37507, (const uint8_t[]){0xf3, 0x0f, 0x10, 0x0d}, 4) && rd32(img + 0x3750b) == 0x410174,
+              "shake timer: dt x 54 capped at 0.5 (0x410174), was 1.0 (0x40ffc8): 30 steps a second at 1/60 and 1/120");
+        CHECK(jmp_target(img, 0x37629) == 0x10fa0 && gates_parity(img, 0x10fa0) &&
+                  !memcmp(img + 0x10fa7, (const uint8_t[]){0x75, 0x0a, 0xb9, 0x18, 0x6f, 0x5a, 0x00}, 7) &&
+                  jmp_target(img, 0x10fae) == 0x3762e && rd32(img + 0x10fb7) == 0x40ffc8 && jmp_target(img, 0x10fbb) == 0x3772c,
+              "shake jitter: the first random draw jumps to the parity cave, odd steps go to the offset add (0x3772c)");
+    }
 
 #if defined(__linux__) && defined(__i386__)
     held_tap_presses(img);
@@ -607,6 +844,15 @@ int main(void) {
     else CHECK(0, "anim snap: sampler not patched, samples not run");
     if (jmp_target(img, 0x18070) && jmp_target(img, 0x15f90)) keyseg_samples(img);
     else CHECK(0, "key interval: key pair functions not patched, samples not run");
+    if (jmp_target(img, 0x165097) == 0x5d4ee0) rrsel_samples(img);
+    else CHECK(0, "root rotation pairs: the angle test's argument load does not jump to the pair selector (0x5d4c40)");
+    /* The root delta keeps the title's facing rotation: turning a pair's whole-tick delta back
+     * by conj(h) (fef7cfd) put bodies lying on the floor off in mission cutscenes (l80_c5). */
+    CHECK(jmp_target(img, 0x164fa1) == 0, "root translation: the facing rotation of the root delta is the title's (0x164fa1)");
+    if (jmp_target(img, 0x182ef) == 0x5d4dc0) keyroot_samples(img);
+    else CHECK(0, "root key: the root rotation sample at 0x182ef does not jump to the key check (0x5d4dc0)");
+    if (jmp_target(img, 0x37629) == 0x10fa0) shake_samples(img);
+    else CHECK(0, "shake: the jitter draw does not jump to the cave (0x10fa0)");
     if (jmp_target(img, 0x26ef0f) == 0x5d4b00) camcut_samples(img);
     else CHECK(0, "scene cut: the position fraction of the scene tracks does not jump to the cut check");
 #endif

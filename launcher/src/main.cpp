@@ -20,10 +20,16 @@
  *   --extract-iso <iso> <dir>     check the disc image's default.xbe, then extract the image into
  *                                 dir (files already there with the same size are skipped);
  *                                 exit 0 done, 1 failed, 3 not The Warriors or not a disc image
+ *   --dump-coney <game dir> <dir> load the Home's Coney Island art from the game folder and write
+ *                                 its textures (wheel/neon/sign.png), the Home scene's baked
+ *                                 images (home-wheel.png, home-neon0-3.png) and a mesh and scene
+ *                                 summary (coney.txt) into dir; exit 0 loaded, 1 a piece is missing
  * Without an ini path the profiles live in warriors-launcher.ini next to the launcher, and each
  * Play writes logs/<profile>-<time>.log next to the launcher. The background is the blurred boot
  * splash (or title image) of the profile's own game copy (titleimage.h), cached in the per-user
  * cache folder. */
+#include "coney.h"
+#include "home_scene.h"
 #include "gui.h"
 #include "i18n.h"
 #include "iso.h"
@@ -35,10 +41,12 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include <SDL.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 
 #ifdef _WIN32
@@ -135,29 +143,36 @@ static void imgui_init(float density = 1) {
 
 
 namespace launcher {
-extern const unsigned char icon_ico[]; /* assets/icon/wonder-wheel.ico, embedded (build/fonts.cpp) */
+extern const unsigned char icon_ico[]; /* assets/icon/wr-tile.ico, embedded (build/fonts.cpp) */
 extern const unsigned int icon_ico_size;
+extern const unsigned char mark_ico[]; /* assets/icon/wr-bare.ico: the sidebar's WR mark */
+extern const unsigned int mark_ico_size;
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
-/* The window icon: the 64x64 32-bit DIB of the embedded .ico (rows bottom-up, B G R A). */
-static void set_window_icon(SDL_Window *win) {
-    const uint8_t *d = icon_ico;
-    uint32_t n = icon_ico_size, count = n >= 6 ? (uint32_t)(d[4] | d[5] << 8) : 0;
-    const uint32_t row = 64 * 4;
+/* The size x size 32-bit DIB entry of an .ico as top-down B G R A rows; false when it has none. */
+static bool ico_entry(const uint8_t *d, uint32_t n, int size, std::vector<uint8_t> &px) {
+    const uint32_t count = n >= 6 ? (uint32_t)(d[4] | d[5] << 8) : 0, row = (uint32_t)size * 4;
     for (uint32_t i = 0; i < count && 6 + 16 * (i + 1) <= n; i++) {
         const uint8_t *e = d + 6 + 16 * i;
-        uint32_t size = le32(e + 8), off = le32(e + 12);
-        if (e[0] != 64 || e[1] != 64 || off > n || n - off < size || size < 40 + 64 * row) continue;
+        uint32_t bytes = le32(e + 8), off = le32(e + 12);
+        if (e[0] != (size & 0xFF) || e[1] != (size & 0xFF) || off > n || n - off < bytes || bytes < 40 + size * row) continue;
         const uint8_t *b = d + off;
-        if (le32(b) != 40 || le32(b + 4) != 64 || (b[14] | b[15] << 8) != 32) continue;
-        std::vector<uint8_t> px(64 * row);
-        for (int y = 0; y < 64; y++) memcpy(&px[y * row], b + 40 + (63 - y) * row, row);
-        SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(px.data(), 64, 64, 32, row, SDL_PIXELFORMAT_BGRA32);
-        if (s) SDL_SetWindowIcon(win, s), SDL_FreeSurface(s);
-        return;
+        if (le32(b) != 40 || le32(b + 4) != (uint32_t)size || (b[14] | b[15] << 8) != 32) continue;
+        px.resize((size_t)size * row);
+        for (int y = 0; y < size; y++) memcpy(&px[y * row], b + 40 + (size - 1 - y) * row, row);
+        return true;
     }
+    return false;
+}
+
+/* The window icon: the 64x64 entry of the embedded .ico. */
+static void set_window_icon(SDL_Window *win) {
+    std::vector<uint8_t> px;
+    if (!ico_entry(icon_ico, icon_ico_size, 64, px)) return;
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(px.data(), 64, 64, 32, 64 * 4, SDL_PIXELFORMAT_BGRA32);
+    if (s) SDL_SetWindowIcon(win, s), SDL_FreeSurface(s);
 }
 
 /* The background: the title image texture, drawn to cover the window; flat dark grey without it. */
@@ -220,6 +235,114 @@ static void background_draw(const Background &bg, SDL_Renderer *ren) {
 static void background_free(Background &bg) {
     if (bg.tex) SDL_DestroyTexture(bg.tex);
     bg.tex = nullptr;
+}
+
+/* The Home scene's textures (gui.h HomeArt): the procedural ones and the WR mark made once, the
+ * game's (wheel, neon rings, sign) loaded and baked on a worker whenever the profile's game folder
+ * changes (coney_load, then home_bake: ~1.5 s the first time, later from the cached chunk list). */
+struct HomeTextures {
+    SDL_Texture *wheel = nullptr, *neon[4] = {}, *sign = nullptr;
+    SDL_Texture *soft = nullptr, *soft_add = nullptr, *grain = nullptr, *mark = nullptr;
+    std::string dir;   /* the game folder the job is (or was) for */
+    bool tried = false;
+    std::unique_ptr<Async<HomeBaked>> job;
+};
+
+static uint64_t tex_id(SDL_Texture *t) { return (uint64_t)(uintptr_t)t; }
+
+static SDL_Texture *upload(SDL_Renderer *ren, int w, int h, const uint8_t *px, uint32_t format, SDL_BlendMode blend) {
+    SDL_Texture *t = w > 0 && h > 0 ? SDL_CreateTexture(ren, format, SDL_TEXTUREACCESS_STATIC, w, h) : nullptr;
+    if (!t) return nullptr;
+    SDL_UpdateTexture(t, nullptr, px, w * 4);
+    SDL_SetTextureBlendMode(t, blend);
+    SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+    return t;
+}
+static SDL_Texture *upload(SDL_Renderer *ren, const Image &im, SDL_BlendMode blend) {
+    return upload(ren, im.w, im.h, im.rgba.data(), SDL_PIXELFORMAT_RGBA32, blend);
+}
+
+static void home_game_free(HomeTextures &ht, App &app) {
+    for (SDL_Texture **t : {&ht.wheel, &ht.neon[0], &ht.neon[1], &ht.neon[2], &ht.neon[3], &ht.sign})
+        if (*t) SDL_DestroyTexture(*t), *t = nullptr;
+    app.home.wheel = app.home.sign = 0;
+    for (uint64_t &n : app.home.neon) n = 0;
+    app.home.scene = Scene();
+}
+
+static void home_init(HomeTextures &ht, App &app, SDL_Renderer *ren) {
+    const int SOFT = 64; /* white, alpha falling off linearly from the centre to the edge circle */
+    std::vector<uint8_t> px((size_t)SOFT * SOFT * 4);
+    for (int y = 0; y < SOFT; y++)
+        for (int x = 0; x < SOFT; x++) {
+            float dx = (x + 0.5f) / SOFT * 2 - 1, dy = (y + 0.5f) / SOFT * 2 - 1, d = sqrtf(dx * dx + dy * dy);
+            uint8_t *p = &px[((size_t)y * SOFT + x) * 4];
+            p[0] = p[1] = p[2] = 255;
+            p[3] = (uint8_t)(d >= 1 ? 0 : (1 - d) * 255 + 0.5f);
+        }
+    ht.soft = upload(ren, SOFT, SOFT, px.data(), SDL_PIXELFORMAT_RGBA32, SDL_BLENDMODE_BLEND);
+    ht.soft_add = upload(ren, SOFT, SOFT, px.data(), SDL_PIXELFORMAT_RGBA32, SDL_BLENDMODE_ADD);
+    /* film grain: each texel lightens (white) or darkens (black) by a random amount */
+    px.assign((size_t)GRAIN_TILE * GRAIN_TILE * 4, 0);
+    uint32_t seed = 0x9e3779b9u;
+    for (size_t i = 0; i < (size_t)GRAIN_TILE * GRAIN_TILE; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int v = (int)(seed >> 24) - 128;
+        px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v > 0 ? 255 : 0;
+        px[i * 4 + 3] = (uint8_t)(v > 0 ? v * 2 : -v * 2 > 255 ? 255 : -v * 2);
+    }
+    ht.grain = upload(ren, GRAIN_TILE, GRAIN_TILE, px.data(), SDL_PIXELFORMAT_RGBA32, SDL_BLENDMODE_BLEND);
+    if (ico_entry(mark_ico, mark_ico_size, 128, px)) ht.mark = upload(ren, 128, 128, px.data(), SDL_PIXELFORMAT_BGRA32, SDL_BLENDMODE_BLEND);
+    app.home.soft = tex_id(ht.soft), app.home.soft_add = tex_id(ht.soft_add);
+    app.home.grain = tex_id(ht.grain), app.home.mark = tex_id(ht.mark);
+}
+
+/* Follows the profile's game folder: a new folder starts a new load; a finished load is uploaded
+ * (--capture waits for it, app.sync_jobs). A failed load leaves the scene without the wheel. */
+static void home_sync(HomeTextures &ht, App &app, SDL_Renderer *ren) {
+    std::string dir = app_game_dir(app);
+    if (!ht.tried || dir != ht.dir) {
+        ht.tried = true;
+        ht.dir = dir;
+        ht.job.reset(); /* a load for another folder: waited for (it does not stop half-way) */
+        home_game_free(ht, app);
+        if (!dir.empty()) {
+            ht.job = std::make_unique<Async<HomeBaked>>();
+            ht.job->start([dir](const std::atomic<bool> &) {
+                ConeyArt art;
+                std::string err, cache = user_cache_dir();
+                make_dirs(cache);
+                if (!coney_load(dir, path_join(cache, "disc-chunks.bin"), art, &err)) {
+                    HomeBaked none;
+                    none.err = err;
+                    return none;
+                }
+                return home_bake(art);
+            });
+            if (app.sync_jobs) ht.job->wait();
+        }
+    }
+    if (!ht.job || !ht.job->ready()) return;
+    const HomeBaked &b = ht.job->get();
+    if (b.ok) {
+        ht.wheel = upload(ren, b.wheel, SDL_BLENDMODE_BLEND);
+        for (int i = 0; i < 4; i++) ht.neon[i] = upload(ren, b.neon[i], SDL_BLENDMODE_ADD);
+        ht.sign = upload(ren, b.sign, SDL_BLENDMODE_ADD);
+        app.home.wheel = tex_id(ht.wheel), app.home.sign = tex_id(ht.sign);
+        for (int i = 0; i < 4; i++) app.home.neon[i] = tex_id(ht.neon[i]);
+        app.home.scene = b.scene;
+    } else {
+        fprintf(stderr, "home scene: no wheel (%s)\n", b.err.c_str());
+    }
+    ht.job.reset();
+}
+
+static void home_free(HomeTextures &ht, App &app) {
+    ht.job.reset();
+    home_game_free(ht, app);
+    for (SDL_Texture **t : {&ht.soft, &ht.soft_add, &ht.grain, &ht.mark})
+        if (*t) SDL_DestroyTexture(*t), *t = nullptr;
+    app.home = HomeArt();
 }
 
 /* Every attached controller for the Controls page's Controllers card, and the selected one for its
@@ -500,8 +623,12 @@ static int capture(App &app, std::string page, const std::string &png) {
     io.DisplaySize = ImVec2(width / scale, height / scale); /* logical pixels */
     io.DeltaTime = 1.0f / 60;
     Background bg;
+    HomeTextures home;
+    home_init(home, app, ren);
+    app.home.still = true; /* one representative still: the scene's start, every neon lit */
     for (int frame = 0; frame < CAPTURE_FRAMES; frame++) {
         background_sync(bg, app, ren);
+        home_sync(home, app, ren);
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui::NewFrame();
         app_draw(app, frame / 60.0);
@@ -517,6 +644,7 @@ static int capture(App &app, std::string page, const std::string &png) {
     if (!ok) fprintf(stderr, "--capture: cannot write %s\n", png.c_str());
     else printf("capture: %s -> %s\n", page.c_str(), png.c_str());
     background_free(bg);
+    home_free(home, app);
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui::DestroyContext();
     SDL_DestroyRenderer(ren);
@@ -609,8 +737,11 @@ static int run_gui(App &app, int smoke_frames) {
     }
 
     Background bg;
+    HomeTextures home;
+    home_init(home, app, ren);
     PadDevice pad;
     for (int frame = 0; !smoke_frames || frame < smoke_frames; frame++) {
+        const Uint32 frame_start = SDL_GetTicks();
         SDL_Event e;
         bool quit = false;
         const float s = app.ui_scale;
@@ -623,6 +754,7 @@ static int run_gui(App &app, int smoke_frames) {
         if (quit) break;
         pad_update(app, pad);
         background_sync(bg, app, ren);
+        home_sync(home, app, ren);
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         /* Logical pixels: the window's size and the mouse (also the backend's focused-window
@@ -640,6 +772,10 @@ static int run_gui(App &app, int smoke_frames) {
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), ren);
         SDL_RenderPresent(ren);
         if (app.quit) break; /* Play with "Close launcher when the game starts" */
+        /* The Home scene animates: about 30 frames a second is plenty, the rest of the frame is
+         * spent waiting (an event ends the wait at once, so input stays immediate). */
+        const Uint32 spent = SDL_GetTicks() - frame_start, budget = 1000 / 30;
+        if (app_animating(app) && spent < budget) SDL_WaitEventTimeout(nullptr, (int)(budget - spent));
         ui_scale_sync(app, win, false); /* Options changed the interface size: applied from the next frame */
     }
     pad_close(pad);
@@ -648,6 +784,7 @@ static int run_gui(App &app, int smoke_frames) {
     if (app.dirty) app_save(app);
 
     background_free(bg);
+    home_free(home, app);
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
@@ -722,9 +859,56 @@ static std::string launcher_home() {
     return data.empty() ? exe_dir() : data;
 }
 
+/* --dump-coney <game folder> <out dir>: loads the Coney Island art of the Home page from the game
+ * folder and writes its textures as PNGs plus a summary of the meshes and the scene (coney.txt),
+ * to check the readers against the game. */
+static int dump_coney(const std::string &disc_dir, const std::string &out_dir) {
+    ConeyArt art;
+    std::string err;
+    if (!make_dirs(out_dir)) return fprintf(stderr, "cannot create %s\n", out_dir.c_str()), 1;
+    if (!coney_load(disc_dir, path_join(out_dir, "disc-chunks.bin"), art, &err))
+        return fprintf(stderr, "coney: %s\n", err.c_str()), 1;
+    const std::pair<const char *, const Image *> images[] = {{"wheel.png", &art.wheel_tex}, {"neon.png", &art.neon_tex}, {"sign.png", &art.sign}};
+    for (const auto &im : images)
+        if (!write_png_rgba(path_join(out_dir, im.first), im.second->w, im.second->h, im.second->rgba.data(), (size_t)im.second->w * 4))
+            return fprintf(stderr, "cannot write %s\n", im.first), 1;
+    FILE *f = fopen(path_join(out_dir, "coney.txt").c_str(), "w");
+    if (!f) return fprintf(stderr, "cannot write coney.txt\n"), 1;
+    fprintf(f, "wheel %zu verts %zu tris tex %dx%d\n", art.wheel.xyz.size() / 3, art.wheel.tri.size() / 3, art.wheel_tex.w, art.wheel_tex.h);
+    for (int i = 0; i < 4; i++) {
+        const PropMesh &m = art.neon[i];
+        fprintf(f, "neon %d %zu verts %zu tris\n", i, m.xyz.size() / 3, m.tri.size() / 3);
+        for (size_t t = 0; t < m.tri.size(); t++) {   /* x, -z / radius and uv per corner, as the prototype */
+            const uint16_t k = m.tri[t];
+            fprintf(f, " %.4f %.4f %.3f %.3f", m.xyz[k * 3] / CONEY_WHEEL_RADIUS, -m.xyz[k * 3 + 2] / CONEY_WHEEL_RADIUS, m.uv[k * 2], m.uv[k * 2 + 1]);
+            if (t % 3 == 2) fprintf(f, "\n");
+        }
+    }
+    fprintf(f, "sign %dx%d\nscene %u frames %zu nodes\n", art.sign.w, art.sign.h, art.scene.frame_count, art.scene.nodes.size());
+    for (size_t i = 0; i < art.scene.nodes.size(); i++) {
+        float p[3], q[4];
+        scn_sample(art.scene.nodes[i], 0.0f, p, q);
+        fprintf(f, "node %zu %s keys %zu/%zu events %zu f0 %.3f %.3f %.3f %.5f %.5f %.5f %.5f\n", i, art.scene.nodes[i].name.c_str(),
+                art.scene.nodes[i].pos_keys.size(), art.scene.nodes[i].rot_keys.size(), art.scene.nodes[i].events.size(), p[0], p[1], p[2], q[0], q[1], q[2], q[3]);
+    }
+    /* the Home scene's baked images (home_scene.h) and the wheel's turn per loop */
+    HomeBaked baked = home_bake(art);
+    fprintf(f, "home bake %s, wheel turns %.3f deg per loop\n", baked.ok ? "ok" : baked.err.c_str(), wheel_loop_deg(art.scene));
+    fclose(f);
+    if (baked.ok) {
+        write_png_rgba(path_join(out_dir, "home-wheel.png"), baked.wheel.w, baked.wheel.h, baked.wheel.rgba.data(), (size_t)baked.wheel.w * 4);
+        for (int i = 0; i < 4; i++)
+            write_png_rgba(path_join(out_dir, "home-neon" + std::to_string(i) + ".png"), baked.neon[i].w, baked.neon[i].h,
+                           baked.neon[i].rgba.data(), (size_t)baked.neon[i].w * 4);
+    }
+    printf("coney: wrote %s\n", out_dir.c_str());
+    return 0;
+}
+
 int main(int argc, char **argv) {
     std::vector<std::string> args = utf8_args(argc, argv);
     if (args.size() == 4 && args[1] == "--extract-iso") return extract_iso(args[2], args[3]);
+    if (args.size() == 4 && args[1] == "--dump-coney") return dump_coney(args[2], args[3]);
     if (args.size() >= 4 && args[1] == "--capture" && args.size() <= 5) {
         std::string ini = args.size() == 5 ? args[4] : path_join(launcher_home(), "warriors-launcher.ini");
         App app;

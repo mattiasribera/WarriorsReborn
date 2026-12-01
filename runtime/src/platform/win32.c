@@ -205,6 +205,45 @@ void plat_thread_probe(const char *phase) {
 }
 
 static void mark_own_reservation(uintptr_t base);
+static BOOL CALLBACK window_icon_set(HWND w, LPARAM icons) {
+    const HICON *ic = (const HICON *)icons;
+    if (ic[0]) SendMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)ic[0]);
+    if (ic[1]) SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)ic[1]);
+    return TRUE;
+}
+/* Icon resource 2 of the program file at path (loaded as data), at the big and the small size. */
+static int window_icon_load(const wchar_t *path, HICON *icons) {
+    HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!m) return 0;
+    icons[0] = (HICON)LoadImageW(m, MAKEINTRESOURCEW(2), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    icons[1] = (HICON)LoadImageW(m, MAKEINTRESOURCEW(2), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    FreeLibrary(m);   /* LoadImage without LR_SHARED made copies */
+    return icons[0] != NULL;
+}
+void plat_window_icon(void) {
+    /* The game window is made by this process or, with the 64-bit renderer, by
+     * x64\WarriorsRender64.exe, which carries no icon: then TheWarriors.exe one folder up. */
+    static HICON icons[2];
+    static int tried;
+    if (!tried) {
+        wchar_t path[MAX_PATH + 32];
+        tried = 1;
+        DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+        int ok = n && n < MAX_PATH && window_icon_load(path, icons);
+        if (!ok && n && n < MAX_PATH) {
+            wchar_t *slash = wcsrchr(path, L'\\');
+            if (slash) {
+                wcscpy(slash + 1, L"..\\TheWarriors.exe");
+                ok = window_icon_load(path, icons);
+                if (!ok) { wcscpy(slash + 1, L"TheWarriors.exe"); ok = window_icon_load(path, icons); }
+            }
+        }
+        printf("[video] window icon: %s\n", ok ? "WR (TheWarriors.exe icon 2)" : "none found in TheWarriors.exe");
+    }
+    if (icons[0]) EnumThreadWindows(GetCurrentThreadId(), window_icon_set, (LPARAM)icons);
+}
 void plat_init(const char *log_name) {
     mark_own_reservation(0x80000000u);   /* the contiguous window, reserved by win32_loader.c */
     _set_invalid_parameter_handler(invalid_parameter);

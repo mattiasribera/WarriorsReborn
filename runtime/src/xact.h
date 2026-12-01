@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "audio.h"
+#include "audio_stream.h"
 
 enum { XWB_PCM = 0, XWB_XADPCM = 1, XWB_WMA = 2 };
 
@@ -135,7 +136,16 @@ typedef struct {
     uint32_t io_pos, io_len;     /* entry byte range held in io */
     int16_t blk[XADPCM_BLOCK_SAMPLES * 2];   /* decoded ADPCM block */
     int blk_n, blk_i;
+    AStream *stream;             /* read-ahead of a streamed entry while a voice plays it (NULL: synchronous) */
 } WaveReader;
 void wave_reader_init(WaveReader *r, const XwbBank *wb, const XwbEntry *e, int loops);
+/* An AudioFill. A streamed reader with a stream (wave_reader_attach) never waits for the disk: bytes
+ * not read ahead yet make it output max frames of silence (an underrun, astream_note_underrun)
+ * without moving; otherwise (in-memory banks, readers used outside the mixer) it reads as before. */
 int wave_reader_fill(void *ctx, int16_t *dst, int max);
+/* Starts the read-ahead of a streamed reader (no-op for in-memory banks or when already started) and
+ * stops it again (the reader can then be freed even with a read in flight). voice_new/voice_free do
+ * this for voices playing wave_reader_fill (audio_set_fill_hooks, registered by wave_reader_init). */
+void wave_reader_attach(void *ctx);
+void wave_reader_release(void *ctx);
 #endif

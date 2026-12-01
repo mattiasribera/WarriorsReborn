@@ -11,7 +11,12 @@
 -- the bandana, which stays on the ground until the level reloads.
 --
 -- The state is the game's own: every 100 ms the bandana is "off" when a Cleon it was placed on
--- no longer wears that hat (HuHasHat). Without its meshes (MOD_MESHES < 3: assets.ini could not be
+-- no longer wears that hat (HuHasHat). The game's fight code does not knock it off everywhere (in
+-- mission 2, level 80, no hit ever did, though the hat is on and HuDrop takes it off), so the same
+-- 100 ms check also knocks it off with the game's own HuDrop(h, 1, 0, 0), the rule More hats fly
+-- uses for police caps: one hit takes 10 % or more of his health, a hit takes him under 20 %, or
+-- he is knocked out or dies; and (1.6) when hits less than 2 s apart take 10 % or more: a real hit takes
+-- about 5 % of his health (level 81: 100 -> 94.8 -> 89.5), so one hit alone never reached 10 %. Without its meshes (MOD_MESHES < 3: assets.ini could not be
 -- built from the game files, see the [modassets] lines of the log) the mod changes nothing.
 -- Every placement (or why there was none) and every knock-off is a [mods] log line.
 -- Lua 4.0: varargs arrive in the table `arg`; call(f, arg) calls f with them.
@@ -25,8 +30,32 @@ if MOD_MESHES and MOD_MESHES >= 3 and ModMeshSet and not CleonBandana then
     off = 0,          -- the group's state
     watching = nil,
     cfgobj = CfgObj, cfghat = CfgHat, hucreate = HuCreate,
+    heavy = 10,       -- % of his health one hit takes that knocks it off
+    low = 20,         -- % of health under which a hit knocks it off
+    ko = 0.5,         -- % of health at which he counts as knocked out
+    combo = 10,       -- % of his health that hits less than .window ms apart take to knock it off
+    window = 2000,
   }
   ModMeshSet(CleonBandana.group, 0)   -- a new level: the bandana is on
+
+  -- A level script that flushes every scheduled function (mission 2, level80_chapter3, when the
+  -- cops are distracted, right before Cleon's fight) also stops the watch and the placement
+  -- retries: start them again (1.7). A flush of one named function leaves them running.
+  if FlushScheduledFuncs then
+    CleonBandana.flush = FlushScheduledFuncs
+    FlushScheduledFuncs = function(...)
+      local B = CleonBandana
+      local r = call(B.flush, arg)
+      if arg.n == 0 or arg[1] == nil then
+        if B.watching then ScheduleFunc("CleonBandana.Watch", 100) end
+        if B.pending[1] then
+          B.next = GetGameTime() + 250
+          ScheduleFunc("CleonBandana.Place", 250)
+        end
+      end
+      return r
+    end
+  end
 
   -- Front end (config_preload2): the hat object's frame = the head joint's frame.
   CfgObj = function(...)
@@ -79,7 +108,8 @@ if MOD_MESHES and MOD_MESHES >= 3 and ModMeshSet and not CleonBandana then
         HuPlaceHatOnHead(h, B.hat)
         local hat = HuHasHat(h)
         if hat ~= NilHandle then
-          tinsert(B.worn, {h, hat})
+          local hp = HuGetHealthPercent(h) or 100
+          tinsert(B.worn, {h, hat, hp, 0, 0})   -- handles, last %, time of the last hit, % of the run
           B.Log(format("placed on Cleon (try %d)", tries), h)
         elseif tries < B.TRIES then
           tinsert(B.pending, {h, tries})
@@ -100,20 +130,38 @@ if MOD_MESHES and MOD_MESHES >= 3 and ModMeshSet and not CleonBandana then
       ScheduleFunc("CleonBandana.Watch", 100)
     end
   end
-  -- The bandana is off while any Cleon it was placed on wears something else (or nothing).
+  -- The bandana is off while any Cleon it was placed on wears something else (or nothing). A
+  -- Cleon still wearing it loses it to a hard hit (CleonBandana.heavy, .low, .ko, .combo).
   CleonBandana.Watch = function()
+    local B = CleonBandana
     local off = 0
     local i = 1
-    while CleonBandana.worn[i] do
-      local w = CleonBandana.worn[i]
+    while B.worn[i] do
+      local w = B.worn[i]
       if HuHasHat(w[1]) ~= w[2] then
         off = 1
+      else
+        local hp, now = HuGetHealthPercent(w[1]) or 0, GetGameTime()
+        local dead = HuIsDead and HuIsDead(w[1])
+        -- a run of hits: each less than .window ms after the one before; w[5] = the % they took
+        if hp < w[3] then
+          if now - w[4] > B.window then w[5] = 0 end
+          w[4], w[5] = now, w[5] + w[3] - hp
+        end
+        if dead or hp <= B.ko or
+           (hp < w[3] and (hp < B.low or w[3] - hp >= B.heavy or w[5] >= B.combo)) then
+          HuDrop(w[1], 1, 0, 0)
+          ModLog(format("cleon-bandana: a hit knocks the bandana off (health %.1f %% -> %.1f %%, %.1f %% in a run of hits)",
+                        w[3], hp, w[5]))
+          if HuHasHat(w[1]) ~= w[2] then off = 1 end
+        end
+        w[3] = hp
       end
       i = i + 1
     end
-    if off ~= CleonBandana.off then
-      CleonBandana.off = off
-      ModMeshSet(CleonBandana.group, off)
+    if off ~= B.off then
+      B.off = off
+      ModMeshSet(B.group, off)
       if off == 1 then
         ModLog("cleon-bandana: bandana knocked off (level " .. tostring(Level) .. ")")
       end

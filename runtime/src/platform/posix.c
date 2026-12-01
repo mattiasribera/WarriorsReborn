@@ -24,6 +24,7 @@
 #endif
 #define PAGE 0x1000u
 
+void plat_window_icon(void) {}
 void plat_init(const char *log_name) {
     (void)log_name;
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -254,9 +255,13 @@ static void sample_handler(int sig, siginfo_t *si, void *uc_) {
 static void (*crash_hook)(const char *why);
 void plat_set_crash_hook(void (*hook)(const char *why)) { crash_hook = hook; }
 
+/* xbrun links the asynchronous log (src/platform/outlog.c); test binaries linking this file
+ * do not: the weak reference is then null. */
+void outlog_panic(void) __attribute__((weak));
 static void abort_handler(int sig) {
     static const char head[] = "\n=== abort() (signal 6) ===\n";
     fflush(stdout);   /* the lines printed before the abort first */
+    if (outlog_panic) outlog_panic();   /* and the ones still queued in the log */
     if (write(1, head, sizeof head - 1) < 0) _exit(134);
     if (crash_hook) crash_hook("abort()");
     _exit(128 + sig);

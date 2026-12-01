@@ -131,9 +131,9 @@ static void usage(void) {
             "             [--record-renderer FILE] [--record-renderer-frames S:N] [--renderer-traffic S:N] [--mem-map-every N]\n"
             "             [--render-process off|loopback|helper-io|helper] [--render64-helper PATH] [--render64-frames K] [--render64-pad-poll-us N] [--renderer-cache on|off|check] [--renderer-hashes FILE] [--renderer-check-queries]\n"
             "             [--input-config FILE] [--button-icons xbox|kbm|auto|ps-black|ps-white|ps-color] [--pad-icons xbox|ps-black|ps-white|ps-color] [--no-sharp-fonts] [--no-rumble] [--pad-mappings FILE] [--pad-slot N=GUID[#K]]... [--spawn-scale N] [--fx-scale N] [--big-heap] [--no-rate-fixes] [--spray-time PCT] [--skip-intro] [--draw-distance N] [--prop-detail N] [--fog-breathing] [--no-text-fixes] [--no-script-fixes] [--no-frame-lock] [--sim60] [--smart-allies] [--enemy-tactics] [--ai-debug] [--combat-debug] [--rate-probe FILE[:MS]] [--rate-probe-range ADDR:SIZE|@PTR[+OFF]:SIZE]... [--poke ADDR:HEX[/EXPECT]]... [--warp MISSION[:CHECKPOINT]] [--goto PLACE|list] [--goto-allow-save] [--lua FILE] [--lua-exec CODE] [--lua-at FRAME] [--lua-retry] [--lua-pipe PATH] [--dev-console] [--mods DIR] [--mod ID[,ID]]... [--no-mods] [--mods-trace] [--audio sdl|null] [--audio-lead-ms N] [--audio-dump FILE.wav] [--audio-log N] [--audio-levels] [--sound-pack DIR] [--resampler linear|sinc] [--dialogue-volume DB] [--music-volume DB] [--sfx-volume DB] [--sfx-3d-volume DB] [--no-xact-controls] [--no-rolloff-curves] [--no-xbox-headroom] [--reverb|--no-reverb] [--doppler|--no-doppler] [--rear-cue|--no-rear-cue] [--audio-hrtf] [--no-steam-audio] [--no-audio-reverb-geo] [--no-audio-pathing] [--no-audio-air] [--no-audio-occlusion] [--patch-fs] [--win-thread-probe] [--control PATH] [--control-idle SEC] [--fast-boot]\n"
-            "             [--resolution WxH | --render-scale N] [--supersample N] [--sharpen N] [--fsr off|ultra|quality|balanced|performance] [--fsr-sharpness F] [--taa] [--taa-sharpness F] [--taa-upscale off|native|ultra|quality|balanced|performance|RATIO] [--upscaler taa|fsr3] [--dynres TARGET_MS|auto] [--dynres-min RATIO] [--vrs off|auto|quality|performance] [--bench] [--bench-out FILE] [--anim-interp] [--fps-overlay] [--fps-overlay-corner tl|tr|bl|br] [--fps-overlay-items fps,ms,cpu,gpu] [--no-pipeline-cache] [--sync-pipelines] [--no-dynamic-state] [--bloom] [--bloom-strength F] [--bloom-threshold F] [--filmic] [--filmic-strength F] [--filmic-grain F] [--filmic-vignette F] [--filmic-lut FILE.cube] [--saturation F] [--hdr off|auto|on] [--hdr-peak NITS] [--hdr-paper-white NITS] [--auto-exposure] [--auto-exposure-strength F] [--cutscene-dof] [--cutscene-dof-strength F] [--cutscene-dof-speaker 0|1] [--rain-hd] [--rain-hd-density F] [--no-rain-hd-splash] [--no-rain-hd-wet] [--rain-hd-wet-strength F] [--no-rain-hd-cover] [--sky-hd] [--sharp-faces] [--sharp-faces-over-pack] [--neon-glow] [--neon-glow-strength F] [--neon-glow-bloom F] [--neon-glow-flicker F] [--ssao] [--ssao-strength F] [--ssao-radius F] [--ssao-mode classic|gtao] [--gtao-quality low|medium|high] [--ssgi off|low|medium|high] [--ssgi-strength F] [--lamp-lights] [--lamp-lights-strength F] [--light-walls 0|1] [--level-lights] [--level-lights-max N] [--light-shafts] [--light-shafts-strength F] [--light-shafts-cheap] [--volfog] [--volfog-quality low|medium|high] [--volfog-strength F] [--char-lighting] [--hair] [--hair-strength F] [--skin] [--skin-strength F] [--eyes] [--eyes-strength F] [--cloth] [--cloth-strength F] [--no-hat-fix] [--no-hat-subdiv] [--world-lighting] [--world-lighting-strength F] [--title-shadow-full] [--fire-light] [--fire-light-strength F] [--lamp-shadows] [--lamp-shadows-strength F] [--lamp-shadows-min-angle DEG] [--lamp-shadows-walls 0|1] [--wall-doors 0|1] [--world-shadows] [--world-shadows-strength F] [--world-shadows-size N] [--world-shadows-range M] [--contact-shadows] [--contact-shadows-strength F] [--rain-hd-puddles] [--wet-light-streaks] [--wet-light-streaks-strength F] [--wet-light-streaks-cap N] [--materials] [--materials-strength F] [--damp-streets] [--damp-streets-strength F] [--neon-reflections] [--neon-reflections-strength F] [--reflections classic|sssr] [--reflections-quality low|medium|high] [--reflections-glass F] [--reflections-res half|full] [--soft-particles] [--soft-particles-distance F] [--normal-maps] [--normal-strength F] [--specular-strength F] [--normal-baked F] [--dry-highlights] [--dry-highlights-strength F] [--parallax] [--parallax-depth F] [--msaa N] [--aniso N] [--widescreen] [--no-movie-hd] [--no-gamma-ramp] [--no-cinema-bars] [--fullscreen] [--no-refresh-match] [--frame-gen] [--frame-gen-of] [--taa-lite auto|on|off] [--fsr3-masks on|off]\n"
+            "             [--resolution WxH | --render-scale N] [--supersample N] [--sharpen N] [--fsr off|ultra|quality|balanced|performance] [--fsr-sharpness F] [--taa] [--taa-sharpness F] [--taa-upscale off|native|ultra|quality|balanced|performance|RATIO] [--upscaler taa|fsr3] [--dynres TARGET_MS|auto] [--dynres-min RATIO] [--vrs off|auto|quality|performance] [--bench] [--bench-out FILE] [--anim-interp] [--fps-overlay] [--fps-overlay-corner tl|tr|bl|br] [--fps-overlay-items fps,ms,cpu,gpu] [--no-pipeline-cache] [--sync-pipelines] [--no-dynamic-state] [--bloom] [--bloom-strength F] [--bloom-threshold F] [--filmic] [--filmic-strength F] [--filmic-grain F] [--filmic-vignette F] [--filmic-lut FILE.cube] [--saturation F] [--hdr off|auto|on] [--hdr-peak NITS] [--hdr-paper-white NITS] [--auto-exposure] [--auto-exposure-strength F] [--cutscene-dof] [--cutscene-dof-strength F] [--cutscene-dof-speaker 0|1] [--rain-hd] [--rain-hd-density F] [--no-rain-hd-splash] [--no-rain-hd-wet] [--rain-hd-wet-strength F] [--no-rain-hd-cover] [--sky-hd] [--sharp-faces] [--sharp-faces-over-pack] [--neon-glow] [--neon-glow-strength F] [--neon-glow-bloom F] [--neon-glow-flicker F] [--ssao] [--ssao-strength F] [--ssao-radius F] [--ssao-mode classic|gtao] [--gtao-quality low|medium|high] [--ssgi off|low|medium|high] [--ssgi-strength F] [--lamp-lights] [--lamp-lights-strength F] [--light-walls 0|1] [--level-lights] [--level-lights-max N] [--light-shafts] [--light-shafts-strength F] [--light-shafts-cheap] [--volfog] [--volfog-quality low|medium|high] [--volfog-strength F] [--char-lighting] [--char-pbr] [--char-pbr-strength F] [--char-hair] [--char-hair-shells N] [--char-hair-length F] [--hair] [--hair-strength F] [--skin] [--skin-strength F] [--eyes] [--eyes-strength F] [--cloth] [--cloth-strength F] [--no-hat-fix] [--no-hat-subdiv] [--world-lighting] [--world-lighting-strength F] [--title-shadow-full] [--fire-light] [--fire-light-strength F] [--lamp-shadows] [--lamp-shadows-strength F] [--lamp-shadows-min-angle DEG] [--lamp-shadows-walls 0|1] [--rt-shadows] [--wall-doors 0|1] [--world-shadows] [--world-shadows-strength F] [--world-shadows-size N] [--world-shadows-range M] [--contact-shadows] [--contact-shadows-strength F] [--rain-hd-puddles] [--wet-light-streaks] [--wet-light-streaks-strength F] [--wet-light-streaks-cap N] [--materials] [--materials-strength F] [--damp-streets] [--damp-streets-strength F] [--neon-reflections] [--neon-reflections-strength F] [--reflections classic|sssr] [--reflections-quality low|medium|high] [--reflections-glass F] [--reflections-res half|full] [--soft-particles] [--soft-particles-distance F] [--normal-maps] [--normal-strength F] [--specular-strength F] [--normal-baked F] [--dry-highlights] [--dry-highlights-strength F] [--parallax] [--parallax-depth F] [--msaa N] [--aniso N] [--widescreen] [--no-movie-hd] [--no-gamma-ramp] [--no-cinema-bars] [--fullscreen] [--no-refresh-match] [--frame-gen] [--frame-gen-of] [--taa-lite auto|on|off] [--fsr3-masks on|off]\n"
             "             [--language en|es|fr|de|it]\n"
-            "             [--present auto|mailbox|fifo|immediate|readback] [--frames-in-flight N] [--dump-textures DIR] [--texture-pack DIR]... [--mesh-pack DIR] [--mesh-log]\n"
+            "             [--present auto|mailbox|fifo|immediate|readback] [--frames-in-flight N] [--dump-textures DIR] [--texture-pack DIR]... [--mesh-pack DIR] [--mesh-pack-lod DIST|on|off] [--mesh-log]\n"
             "             [--no-render-targets] [--no-frame-blur] [--shadow-scale N] [--shadow-soft] [--shadow-range] [--shadow-range-dist F] [--hud-hd] [--hud-hd-height F] [--hud-hd-opacity F] [--hud-hd-frost N] [--hud-hd-glass] [--hud-hd-track-opacity F] [--hud-hd-fill-opacity F] [--hud-hd-vivid F] [--hud-glass] [--hud-glass-blur N] [--hud-glass-opacity F] [--hud-glass-tint AARRGGBB]\n"
             "  default: HLE D3D, frames in an SDL2 window; with --no-hle-d3d the default hook is\n"
             "  D3D8__Direct3D_CreateDevice (needs --symbols)\n"
@@ -418,6 +418,20 @@ static void usage(void) {
             "  --char-lighting: the lamp lights light the characters per pixel, following their shape (smooth\n"
             "           normals; works without --lamp-lights too, then only the characters are lit);\n"
             "           --no-char-lighting turns it off again\n"
+            "  --char-pbr: with --char-lighting, characters shaded like a modern game under any light, not only\n"
+            "           near lamps: their own texture as the material, the game's baked light as the ambient,\n"
+            "           key, fill and rim lights from the level's own sun or moon direction plus the lamps, soft\n"
+            "           GGX highlights (skin, leather, cloth; the texture packs' _s maps where they exist) and the\n"
+            "           meshes' own normals; the characters keep the world's brightness. --char-pbr-strength F\n"
+            "           (0-2, default 1: how strongly the key, fill and rim lights shape them); --no-char-pbr\n"
+            "  --char-hair: with --char-lighting (and --hair, which it turns on), hair with volume for every\n"
+            "           character: layers of strands grown over each head's hair (shells, skinned with the\n"
+            "           character; fewer far away), combed from the crown, with modern strand highlights (a white\n"
+            "           and a hair-coloured one) and dark, rich hair under --char-pbr's light. --char-hair-shells N\n"
+            "           (0-32, default 6) layers up close (0: no shells, only the strand shading on each character's\n"
+            "           own painted hair), --char-hair-length F (0.002-0.08 world units, default 0.012) how far the\n"
+            "           outer layer stands off the head; a texture pack's <hash>_h.png hair\n"
+            "           maps (with --normal-maps) give each skin its own hair length, flow and strands; --no-char-hair\n"
             "  --hair: with --char-lighting, hair that is no longer flat: each character's hair (found in its own\n"
             "           skin from the head's triangles and the hair's colours, computed on this computer) catches the\n"
             "           lamps, fire and level lights in highlights that run across the strands and break into strands,\n"
@@ -466,6 +480,11 @@ static void usage(void) {
             "           character) cast none, fading in and lengthening up to DEG + 15 (0-60, default 35; 0: no fade);\n"
             "           --lamp-shadows-walls 0|1: walls and closed doors (from the level's collision on the disc) stop\n"
             "           the shadows, so no one's shadow shows through them (default 1; 0: shadows pass walls)\n"
+            "  --rt-shadows: the --lamp-shadows shadows are ray traced against the characters' real shape (soft edges,\n"
+            "           every pose and limb) instead of marched through the game's shadow map; needs --lamp-shadows,\n"
+            "           --render-process helper (the 64-bit renderer) and a GPU with Vulkan ray queries (RTX, RX 6000+,\n"
+            "           Arc); otherwise the shadows stay as they are and the log's [rt-shadows] line says why;\n"
+            "           --no-rt-shadows turns it off again (default off)\n"
             "  --wall-doors 0|1: a door the game opens stops blocking the lamp shadows and the light of --light-walls\n"
             "           while it is open (read from the game's collision each frame; default 1; 0: every door counts\n"
             "           as closed)\n"
@@ -538,9 +557,13 @@ static void usage(void) {
             "                 the draw (the old behaviour; [tex-race] still logs it). Default: skip that draw\n"
             "                 once and cache nothing under its recorded key (a texture rewritten every\n"
             "                 frame is then drawn from its current bytes)\n"
-            "  --texpack-budget MB: texture pack cache cap (default 1024); lowered to what the driver's\n"
-            "                 memory budget leaves when it reports one (VK_EXT_memory_budget)\n"            "  --mesh-pack DIR: replace skinned character meshes that have a DIR/<hash>.wmesh (smoothed\n"
+            "  --texpack-budget MB: texture pack cache cap (default 1024, 4096 with --render-process helper);\n"
+            "                 lowered to what the driver's memory budget leaves when it reports one\n"
+            "                 (VK_EXT_memory_budget)\n"            "  --mesh-pack DIR: replace skinned character meshes that have a DIR/<hash>.wmesh (smoothed\n"
             "                 meshes from tools/mesh_pack; same skeleton and weights; off by default)\n"
+            "  --mesh-pack-lod DIST|on|off: the --mesh-pack mesh only for characters within DIST metres of\n"
+            "                 the camera (scaled by the lens: a zoomed close-up counts as near; once near, kept\n"
+            "                 until 1.25 x DIST), the title's mesh beyond; on = 7 (default); off: every character\n"
             "  --mesh-log: print the content hash of each new draw (to find a mesh for a mod's mesh overrides,\n"
             "                 docs/MODDING.md); a mod's own overrides are logged as [meshover] lines anyway\n"            "  --no-render-targets: skip the title's own render-target passes (character shadows)\n"
             "  --no-frame-blur: turn off the game's own frame-feedback blur (rage mode trail, the haze of a mace or\n"
@@ -1122,6 +1145,21 @@ int main(int argc, char **argv) {
         }
         else if (char_light_arg(&hle_d3d_char_light, argv[i])) {
         }
+        else if ((rp = char_pbr_arg(&hle_d3d_char_pbr, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (rp < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (strength 0-2)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += rp - 1;
+        }
+        else if ((rp = char_hair_arg(&hle_d3d_char_hair, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (rp < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (shells %d-%d, length %.3f-%.2f world units)\n", argv[i], i + 1 < argc ? argv[i + 1] : "",
+                        CHAR_HAIR_SHELLS_MIN, CHAR_HAIR_SHELLS_MAX, CHAR_HAIR_LENGTH_MIN, CHAR_HAIR_LENGTH_MAX);
+                return 2;
+            }
+            i += rp - 1;
+        }
         else if (hat_arg(&hle_d3d_hats, argv[i])) {}
         else if (gpu_skin_arg(&hle_d3d_gpu_skin, argv[i])) {}
         else if ((world_args = world_light_arg(&hle_d3d_world_light, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
@@ -1148,6 +1186,8 @@ int main(int argc, char **argv) {
             }
             i += wshadow_args - 1;
         }
+        else if (rt_shadows_arg(&hle_d3d_rt_shadows, argv[i]))
+            ;   /* --rt-shadows / --no-rt-shadows */
         else if ((lshadow_args = lamp_shadow_arg(&hle_d3d_lamp_shadow, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
             if (lshadow_args < 0) {
                 fprintf(stderr, "%s: invalid value '%s' (strength 0.1-1, min angle 0-60, walls and doors 0 or 1)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
@@ -1264,6 +1304,13 @@ int main(int argc, char **argv) {
             hle_d3d_texpack_budget_mb = (unsigned)mb;
         }
         else if (!strcmp(argv[i], "--mesh-pack") && i + 1 < argc) hle_d3d_mesh_pack = argv[++i];
+        else if (!strcmp(argv[i], "--mesh-pack-lod")) {
+            if (i + 1 >= argc || mesh_lod_parse(&hle_d3d_mesh_lod, argv[i + 1])) {
+                fprintf(stderr, "--mesh-pack-lod: invalid value '%s' (off, on or a distance in metres, 0.5-1000)\n", i + 1 < argc ? argv[i + 1] : "");
+                usage();
+            }
+            i++;
+        }
         else if (!strcmp(argv[i], "--mesh-log")) hle_d3d_meshover_log = 1;
         else if (!strcmp(argv[i], "--no-render-targets")) hle_d3d_render_targets = 0;
         else if (!strcmp(argv[i], "--no-frame-blur")) hle_d3d_frame_blur = 0;
@@ -1431,6 +1478,11 @@ int main(int argc, char **argv) {
         else usage();
     }
     klog_enabled = trace;   /* per-call logs only with --trace; one-time messages always */
+    if (hle_d3d_char_hair.on && hle_d3d_char_light.on) {   /* --char-hair: --hair's masks, combed from the crown */
+        if (!hle_d3d_hair.on) printf("[char-hair] turns --hair on (its hair masks)\n");
+        hle_d3d_hair.on = 1;
+        hair_set_flow_crown(1);
+    }
     printf("[start] xbrun %s\n", XBRUN_VERSION);   /* the launcher's bug report reads it */
     settings_sync_quit = hle_d3d_request_quit;   /* in-game settings: the launcher's environment (settings_sync.h) */
     settings_sync_init();

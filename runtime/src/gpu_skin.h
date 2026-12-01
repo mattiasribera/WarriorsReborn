@@ -100,6 +100,21 @@ typedef struct {
 } GskAdjacency;
 int gsk_adjacency_build(const uint32_t *idx, uint32_t ni, uint32_t nv, const uint8_t *keys, uint32_t key_bytes, GskAdjacency *a);
 void gsk_adjacency_free(GskAdjacency *a);
+/* --taa: a draw's previous clip positions. The skinning pass keeps each
+ * identified draw's output positions (renderer_set_draw_identity) for the next frame: at, the
+ * first of its nv positions in that frame's kept outputs; sig, its program (the job's instruction
+ * count and element count). gsk_prev_source picks where this frame's draw of nv vertices and
+ * program sig finds them: GSK_PREV_KEPT, last frame's kept output of the same identity (kept: NULL
+ * when it had none) with the same nv and sig, written by the last recorded frame (kept_written);
+ * else GSK_PREV_RESKIN, its job run again with last frame's constants (has_prev_pose; a mesh switch
+ * keeps the skeleton, so the current mesh with last frame's pose); else GSK_PREV_NONE. */
+typedef struct {
+    uint32_t at, nv, sig;
+} GskPrevOut;
+enum { GSK_PREV_NONE = 0, GSK_PREV_KEPT = 1, GSK_PREV_RESKIN = 2 };
+int gsk_prev_source(const GskPrevOut *kept, int kept_written, int has_prev_pose, uint32_t nv, uint32_t sig);
+static inline uint32_t gsk_prev_sig(uint32_t nins, uint32_t nel) { return nins | nel << 24; }
+
 /* Word-at-a-time 64-bit hash of n bytes (the adjacency cache key; not FNV: per frame data). */
 uint64_t gsk_hash_bytes(uint64_t h, const void *p, size_t n);
 #endif

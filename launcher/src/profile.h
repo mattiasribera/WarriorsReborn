@@ -24,6 +24,8 @@ constexpr int SPRAY_TIME_MIN = 100, SPRAY_TIME_MAX = 200;
 constexpr int AUDIO_VOLUME_MIN_DB = -40, AUDIO_VOLUME_MAX_DB = 12;
 /* --level-lights-max for level_lights_cheap (runtime/src/level_lights.h: 1-32, default 32). */
 constexpr const char *LEVEL_LIGHTS_CHEAP_MAX = "12";
+/* --char-hair-shells for char_hair (runtime/src/char_hair.h: 0 = no shells, the strand shading only). */
+constexpr const char *CHAR_HAIR_SHELLS = "0";
 
 /* Every value at its default makes the runtime run as with no option at all. */
 struct Profile {
@@ -131,6 +133,10 @@ struct Profile {
     bool eyes_saved = false;         /* the profile file had eyes (not written; parse_ini's migration) */
     bool cloth = false;              /* --cloth (clothing materials: leather, denim, cotton; with char_lighting) */
     bool cloth_saved = false;        /* the profile file had cloth (not written; parse_ini's migration) */
+    bool char_pbr = false;           /* --char-pbr (realistic lighting: key, fill and rim lights, materials from the char-maps pack; with char_lighting) */
+    bool char_pbr_saved = false;     /* the profile file had char_pbr (not written; parse_ini's migration) */
+    bool char_hair = false;          /* --char-hair --char-hair-shells 0 (hair definition: strand shading on the painted hair; with char_pbr) */
+    bool char_hair_saved = false;    /* the profile file had char_hair (not written; parse_ini's migration) */
     bool world_lighting = false;     /* --world-lighting (lamp light on walls, floors and buildings per pixel) */
     bool world_lighting_saved = false; /* the profile file had world_lighting (not written; parse_ini's migration) */
     bool normal_maps = false;        /* --normal-maps (relief from the <hash>_n / _s maps of install_dir/relief-pack, added at launch) */
@@ -146,6 +152,8 @@ struct Profile {
     bool fire_light_saved = false;   /* the profile file had fire_light (not written; parse_ini's migration) */
     bool lamp_shadows = false;       /* --lamp-shadows (characters near a lit lamp or fire cast a shadow away from it) */
     bool lamp_shadows_saved = false; /* the profile file had lamp_shadows (not written; parse_ini's migration) */
+    bool rt_shadows = false;         /* --rt-shadows (ray-traced lamp shadows of the characters; with lamp_shadows and render64,
+                                        RT hardware only, the game keeps the old shadows otherwise); off in every preset, not part of the match */
     bool world_shadows = false;      /* --world-shadows (buildings, props and cars cast shadows along the level's moonlight) */
     bool world_shadows_saved = false; /* the profile file had world_shadows (not written; parse_ini's migration) */
     bool world_shadows_low = false;  /* --world-shadows-size 1024 after --world-shadows (a smaller, cheaper map for integrated
@@ -283,7 +291,7 @@ int merge_pending(ProfileFile &file, const std::string &text, std::vector<std::s
 
 /* Moves the options a control now covers (--sim60/--no-sim60, --hud-hd-glass, --supersample N,
  * --shadow-scale N, --shadow-soft, --shadow-range / --no-shadow-range, --frames-in-flight N, --sharpen N, --bloom / --no-bloom,
- * --bloom-strength F, --rain-hd / --no-rain-hd, --rain-hd-puddles / --no-rain-hd-puddles, --wet-light-streaks / --no-wet-light-streaks, --materials / --no-materials, --damp-streets / --no-damp-streets, --neon-reflections / --no-neon-reflections, --dry-highlights / --no-dry-highlights, --parallax / --no-parallax, --ssao / --no-ssao, --contact-shadows / --no-contact-shadows, --ssao-strength F, --ssao-mode classic|gtao, --gtao-quality low|medium|high, --world-shadows / --no-world-shadows, --world-shadows-size 1024 / 2048, --lamp-lights / --no-lamp-lights, --lamp-lights-strength F, --neon-glow / --no-neon-glow, --neon-glow-strength F, --char-lighting / --no-char-lighting, --hair / --no-hair, --skin / --no-skin, --eyes / --no-eyes, --cloth / --no-cloth, --world-lighting / --no-world-lighting, --normal-maps / --no-normal-maps, --soft-particles / --no-soft-particles, --fps-overlay / --no-fps-overlay, --fps-overlay-items LIST, --fps-overlay-corner C, --sharp-fonts / --no-sharp-fonts, --filmic / --no-filmic, --auto-exposure / --no-auto-exposure, --cutscene-dof / --no-cutscene-dof, --sky-hd / --no-sky-hd, --sharp-faces / --no-sharp-faces, --sharp-faces-over-pack / --no-sharp-faces-over-pack, --fx-scale N (1-4), --spray-time N, --dialogue-volume DB, --music-volume DB, --sfx-volume DB, --text-fixes / --no-text-fixes, --script-fixes / --no-script-fixes, --skip-intro / --no-skip-intro) from extra_args into their fields, so the command line stays the same: the
+ * --bloom-strength F, --rain-hd / --no-rain-hd, --rain-hd-puddles / --no-rain-hd-puddles, --wet-light-streaks / --no-wet-light-streaks, --materials / --no-materials, --damp-streets / --no-damp-streets, --neon-reflections / --no-neon-reflections, --dry-highlights / --no-dry-highlights, --parallax / --no-parallax, --ssao / --no-ssao, --contact-shadows / --no-contact-shadows, --ssao-strength F, --ssao-mode classic|gtao, --gtao-quality low|medium|high, --world-shadows / --no-world-shadows, --world-shadows-size 1024 / 2048, --lamp-lights / --no-lamp-lights, --lamp-lights-strength F, --neon-glow / --no-neon-glow, --neon-glow-strength F, --char-lighting / --no-char-lighting, --hair / --no-hair, --skin / --no-skin, --eyes / --no-eyes, --cloth / --no-cloth, --char-pbr / --no-char-pbr, --world-lighting / --no-world-lighting, --normal-maps / --no-normal-maps, --soft-particles / --no-soft-particles, --fps-overlay / --no-fps-overlay, --fps-overlay-items LIST, --fps-overlay-corner C, --sharp-fonts / --no-sharp-fonts, --filmic / --no-filmic, --auto-exposure / --no-auto-exposure, --cutscene-dof / --no-cutscene-dof, --sky-hd / --no-sky-hd, --sharp-faces / --no-sharp-faces, --sharp-faces-over-pack / --no-sharp-faces-over-pack, --fx-scale N (1-4), --spray-time N, --dialogue-volume DB, --music-volume DB, --sfx-volume DB, --text-fixes / --no-text-fixes, --script-fixes / --no-script-fixes, --skip-intro / --no-skip-intro) from extra_args into their fields, so the command line stays the same: the
  * fields come before extra_args and the runtime keeps the last value of each. A value the runtime
  * would reject stays typed, and so does --hud-hd-glass after another --hud option (its order
  * matters) or on top of the glass style (--soft-particles-distance F stays typed). parse_ini calls it
@@ -322,7 +330,7 @@ const char *upscaler_shown(const Profile &p);
 
 /* Graphics presets. Each sets the covered fields: resolution, widescreen, fullscreen, msaa,
  * supersample, aniso, shadow_scale, shadow_soft, shadow_range, frames_in_flight, sim60, hud_style (the HUD
- * overrides cleared), bloom (its strength cleared), rain_hd, rain_puddles, wet_light_streaks (Quality), materials (Quality), damp_streets (Quality), neon_reflections (Quality), hair, skin, eyes and cloth (Quality), normal_maps and, dry_highlights and parallax (Quality), ssao (its strength cleared), contact_shadows, lamp_lights (its strength cleared), level_lights (Quality; level_lights_cheap off in every preset), neon_glow (its strength cleared; on in Balanced and Quality), char_lighting, world_lighting, fire_light and light_shafts (Quality and Ultra; light_shafts_cheap off in every preset, not part of the match), world_shadows (Quality; world_shadows_low off in every preset, matched only while world_shadows is on), soft_particles (off in every preset: opt-in), sharp_fonts (on in every preset), filmic, auto_exposure and cutscene_dof (with the filmic look: Balanced and Quality), sky_hd and sharp_faces, sharp_faces_over_pack and fps_overlay (off in every preset, not part of the match), and skip_intro (on in every preset; a Game option, not part of the match), plus install_dir/texpack-v3 as the texture
+ * overrides cleared), bloom (its strength cleared), rain_hd, rain_puddles, wet_light_streaks (Quality), materials (Quality), damp_streets (Quality), neon_reflections (Quality), hair, skin, eyes and cloth (Quality), char_pbr and char_hair (Balanced and Quality), normal_maps and, dry_highlights and parallax (Quality), ssao (its strength cleared), contact_shadows, lamp_lights (its strength cleared), level_lights (Quality; level_lights_cheap off in every preset), neon_glow (its strength cleared; on in Balanced and Quality), char_lighting, world_lighting, fire_light and light_shafts (Quality and Ultra; light_shafts_cheap off in every preset, not part of the match), world_shadows (Quality; world_shadows_low off in every preset, matched only while world_shadows is on), soft_particles (off in every preset: opt-in), sharp_fonts (on in every preset), filmic, auto_exposure and cutscene_dof (with the filmic look: Balanced and Quality), sky_hd and sharp_faces, sharp_faces_over_pack and fps_overlay (off in every preset, not part of the match), and skip_intro (on in every preset; a Game option, not part of the match), plus install_dir/texpack-v3 as the texture
  * pack when that folder exists and none is chosen. Laptop (Performance): 1920x1080 fullscreen
  * widescreen, aniso 4, 2 frames in flight, sim60, hd-glass HUD, no bloom, no better rain, no puddles, no ambient
  * occlusion, no contact shadows, no lamp lights, no character lighting, no filmic look, no enhanced sky, and draw distance and effect pools back to as shipped (1).

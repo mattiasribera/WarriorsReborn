@@ -168,10 +168,16 @@ size_t dlog_context_format(char *buf, size_t cap, uint64_t now_ns) {
     return b.n;
 }
 
+/* The crash dump goes out synchronously after everything the asynchronous outlog still holds
+ * (outlog_panic: drain, then direct writes). Linux test binaries link diaglog.c without outlog.c:
+ * the weak reference is then null. */
 #ifdef _WIN32
 #include "platform/outlog.h"
 static void out_write(const char *p, size_t n) { outlog_write(0, p, n); }
+static void out_panic(void) { outlog_panic(); }
 #else
+void outlog_panic(void) __attribute__((weak));
+static void out_panic(void) { if (outlog_panic) outlog_panic(); }
 static void out_write(const char *p, size_t n) {
     while (n) {
         ssize_t w = write(1, p, n);
@@ -188,6 +194,7 @@ static char dump_buf[DLOG_CRUMBS * (DLOG_CRUMB_TEXT + 48) + 512];
 static int dump_busy;
 
 void dlog_crash_dump(const char *why) {
+    out_panic();
     uint64_t now = dlog_now_ns();
     char head[160];
     Buf h = {head, 0, sizeof head};

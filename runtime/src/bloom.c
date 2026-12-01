@@ -24,22 +24,25 @@ int bloom_arg(BloomConfig *c, const char *opt, const char *val) {
 
 int bloom_scene_draw(int offscreen, uint32_t draw_flags) { return !offscreen && (draw_flags & BLOOM_DRAW_DEPTH_TEST); }
 
-int bloom_halo_draw(const BloomDraw *d) {
+int bloom_over_draw(const BloomDraw *d) {
     const int add = !d->blend_eq || d->blend_eq == 0x8006 || d->blend_eq == 0xF006;   /* unset: ADD (the NV2A reset value) */
-    return d->blend_enable && d->blend_src == 0x302 && d->blend_dst == 0x303 && add && d->depth_test && !d->depth_write &&
-           d->fvf == BLOOM_HALO_FVF && d->prim == 5;
+    return d->blend_enable && d->blend_src == 0x302 && d->blend_dst == 0x303 && add && d->depth_test && !d->depth_write;
 }
+
+int bloom_halo_draw(const BloomDraw *d) { return bloom_over_draw(d) && d->fvf == BLOOM_HALO_FVF && d->prim == 5; }
 
 uint32_t bloom_order(const uint8_t *kind, uint32_t n, uint32_t *order) {
     uint32_t split = n, clear = 0, k = 0;
     for (uint32_t i = 0; i < n; i++)
-        if (kind[i] == BLOOM_OP_SCENE) split = i;
+        if (kind[i] == BLOOM_OP_SCENE || kind[i] == BLOOM_OP_OVER || kind[i] == BLOOM_OP_SOLID) split = i;
     if (split == n) {
         for (uint32_t i = 0; i < n; i++) order[i] = i;
         return 0;
     }
-    for (uint32_t i = 0; i < split; i++)
-        if (kind[i] == BLOOM_OP_CLEAR) clear = i + 1;   /* halos before it test against an earlier depth */
+    /* Halos move only past draws that do not cover them: a clear changes the depth they test
+     * against, and a depth-writing or over draw after them paints over them (halos write no depth). */
+    for (uint32_t i = 0; i <= split; i++)
+        if (kind[i] == BLOOM_OP_CLEAR || kind[i] == BLOOM_OP_SOLID || kind[i] == BLOOM_OP_OVER) clear = i + 1;
     for (uint32_t i = 0; i <= split; i++)
         if (kind[i] != BLOOM_OP_HALO || i < clear) order[k++] = i;
     const uint32_t at = k;

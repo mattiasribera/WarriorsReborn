@@ -399,6 +399,64 @@ static void test_speaker_coc(void) {
     CHECK(m < 0.08f && t90 > 15 && t90 < 45, "the focus pulls smoothly (at most %.3f stop per frame, 90%% in %.2f s)", m, t90 / 60.0f);
 }
 
+/* The filmic / depth-of-field anchor (dof_scene_draw): the last back-buffer draw of the 3D scene.
+ * A screen-space (2D) overlay the title draws with the depth test on (a depth-tested 2D card); in a
+ * frame running the depth of field it is not scene, so it is drawn after the blur, sharp. */
+static void test_anchor(void) {
+    /* back, depth test, rain layer, bar, cam3d, dof */
+    CHECK(dof_scene_draw(1, 1, 0, 0, 1, 1), "a depth-tested 3D draw is scene");
+    CHECK(!dof_scene_draw(1, 1, 0, 0, 0, 1), "a depth-tested 2D card in a depth-of-field frame is not scene");
+    CHECK(dof_scene_draw(1, 1, 0, 0, 0, 0), "without the depth of field the rule is unchanged (2D depth-tested draw counts)");
+    CHECK(!dof_scene_draw(1, 0, 0, 0, 1, 1) && !dof_scene_draw(1, 0, 0, 0, 1, 0), "no depth test: not scene");
+    CHECK(dof_scene_draw(1, 0, 1, 0, 0, 1) && dof_scene_draw(1, 0, 1, 0, 0, 0), "a rain layer is scene");
+    CHECK(!dof_scene_draw(1, 1, 0, 1, 1, 1) && !dof_scene_draw(1, 1, 0, 1, 0, 0), "a cutscene bar is not scene");
+    CHECK(!dof_scene_draw(0, 1, 0, 0, 1, 1) && !dof_scene_draw(0, 1, 0, 0, 1, 0), "an offscreen draw is not scene");
+    /* A cutscene frame: 3D world, a character, the card (2D, depth-tested), a subtitle (2D). */
+    const int depth[4] = {1, 1, 1, 0}, cam[4] = {1, 1, 0, 0};
+    int last_dof = -1, last_off = -1;
+    for (int i = 0; i < 4; i++) {
+        if (dof_scene_draw(1, depth[i], 0, 0, cam[i], 1)) last_dof = i;
+        if (dof_scene_draw(1, depth[i], 0, 0, cam[i], 0)) last_off = i;
+    }
+    CHECK(last_dof == 1, "depth of field: the anchor is after the character, before the card (%d)", last_dof);
+    CHECK(last_off == 2, "no depth of field: the anchor stays after the card as before (%d)", last_off);
+}
+
+/* A gang's title card (l9_mintro's Moonrunners card) is a 3D board the scene puts right in front of
+ * the camera, with no camera cut: the characters behind it leave the character grid and the centre
+ * meter reads the board at about 0.9 view units while the sharp range still spans the characters at
+ * 2.3-3.1. dof_focus_jump: a change between the characters' range (2 / 3) and the centre meter (1)
+ * whose target is at least DOF_JUMP_LOG2 away snaps, as a cut does: the card is sharp from its first
+ * frame, and the shot behind it is sharp again the frame it goes. */
+static void test_jump(void) {
+    /* The card hides the characters, but their faces still drive the speaker tracker (they are drawn
+     * behind it and keep talking): the speaker's range must not hold the focus on the hidden speaker. */
+    CHECK(dof_focus_source(1, 0, 1) == 1, "a speaker but no character visible (the card hides them): the centre meter");
+    CHECK(dof_focus_source(1, 1, 1) == 3, "a speaker with characters visible: the speaker");
+    CHECK(dof_focus_source(0, 1, 1) == 2, "characters, no speaker: their range");
+    CHECK(dof_focus_source(0, 0, 1) == 1 && dof_focus_source(1, 0, 0) == 0, "else the meter, or nothing metered");
+    const float chars[2] = {log2f(2.32f), log2f(3.07f)}, card[2] = {log2f(0.92f), log2f(0.92f)};
+    CHECK(dof_focus_jump(2, 1, chars, card), "characters -> a board in front of the camera (the card): snap");
+    CHECK(dof_focus_jump(3, 1, chars, card), "the speaker -> the card: snap");
+    CHECK(dof_focus_jump(1, 2, card, chars), "the card goes, the characters are back: snap");
+    const float wall[2] = {log2f(4.0f), log2f(4.0f)};
+    CHECK(!dof_focus_jump(2, 1, chars, wall), "characters walk off, the wall just behind them: a smooth pull");
+    const float far_[2] = {log2f(12.0f), log2f(12.0f)};
+    CHECK(!dof_focus_jump(2, 1, chars, far_), "characters walk off the grid, the far background: a smooth pull");
+    CHECK(!dof_focus_jump(1, 2, far_, chars), "and walk back onto it: a smooth pull (no flapping at the grid's edge)");
+    const float near_[2] = {log2f(1.2f), log2f(1.6f)};
+    CHECK(!dof_focus_jump(2, 2, chars, near_), "the characters walk toward the camera (a dolly): a smooth pull");
+    CHECK(!dof_focus_jump(1, 1, wall, card), "the centre meter alone (something passes in front): a smooth pull");
+    CHECK(!dof_focus_jump(2, 3, chars, card), "characters <-> speaker: the speaker's own pull (about half a second)");
+    CHECK(!dof_focus_jump(0, 1, chars, card) && !dof_focus_jump(2, 0, chars, card), "nothing metered: no snap (the range holds)");
+    /* The card shows 0.5 s: with the jump its range is at the card on its first frame; without it
+     * (tau 0.25 s) the near end is still about 1.7x the card's distance 8 frames in. */
+    RDof p;
+    dof_params(1, &p);
+    float n = dof_focus_step(chars[0], card[0], 1, 1.0f / 60, p.tau, dof_focus_jump(2, 1, chars, card));
+    CHECK(n == card[0], "the card's first frame: in focus");
+}
+
 int main(void) {
     test_args();
     test_params();
@@ -410,6 +468,8 @@ int main(void) {
     test_face();
     test_speaker();
     test_speaker_coc();
+    test_anchor();
+    test_jump();
     if (failures) {
         printf("%d FAILED\n", failures);
         return 1;

@@ -137,6 +137,9 @@ static void test_names(void) {
     CHECK(normal_maps_parse_name("0123456789abcdef.png", &h, &kind, &dds) == -1, "parse: a colour replacement is not a companion");
     CHECK(normal_maps_parse_name("0123456789abcdef.emit.png", &h, &kind, &dds) == -1, "parse: an emission mask is not a companion");
     CHECK(normal_maps_parse_name("0123456789abcdef_x.png", &h, &kind, &dds) == -1, "parse: unknown suffix refused");
+    /* --char-hair: <hash>_h, the hair map (strand flow, length, strand id) */
+    CHECK(!normal_maps_parse_name("0123456789abcdef_h.png", &h, &kind, &dds) && kind == NORMAL_MAPS_HAIR && dds == 0, "parse: hair map");
+    CHECK(!normal_maps_name(0x0123456789ABCDEFull, NORMAL_MAPS_HAIR, 0, b, sizeof b) && !strcmp(b, "0123456789abcdef_h.png"), "name: hair map");
     CHECK(normal_maps_parse_name("0123456789abcdef_n.jpg", &h, &kind, &dds) == -1, "parse: other extensions refused");
     CHECK(normal_maps_parse_name("0123456789abcdeg_n.png", &h, &kind, &dds) == -1, "parse: non-hex refused");
     CHECK(normal_maps_parse_name("0123456789abcdef_n.png.bak", &h, &kind, &dds) == -1, "parse: trailing text refused");
@@ -303,6 +306,32 @@ static void test_glossy_index(const char *root) {
     CHECK(normal_maps_glossy(0xAA) == -1, "glossy index: cleared with the index");
 }
 
+/* --char-pbr: a pack holding the NORMAL_MAPS_PBR_MARKER file offers its specular maps in the "pbr"
+ * contract; the flag follows the file actually offered (the first pack holding the map). */
+static void test_pbr_index(const char *root) {
+    char p[512], l[512];
+    snprintf(p, sizeof p, "%s/pbr", root);
+    snprintf(l, sizeof l, "%s/legacy", root);
+    mkdir(p, 0755);
+    mkdir(l, 0755);
+    touch(p, NORMAL_MAPS_PBR_MARKER);
+    touch(p, "00000000000000c1_s.png");
+    touch(p, "00000000000000c1_n.png");
+    touch(l, "00000000000000c1_s.png");
+    touch(l, "00000000000000c2_s.png");
+    normal_maps_index_clear();
+    CHECK(normal_maps_index_add(p) == 2 && normal_maps_index_add(l) == 1, "pbr index: the pbr pack first, then the legacy one");
+    CHECK(normal_maps_spec_pbr(0xC1) == 1, "pbr index: c1's specular map comes from the marked pack");
+    CHECK(normal_maps_spec_pbr(0xC2) == 0, "pbr index: c2's from the unmarked one: legacy");
+    CHECK(normal_maps_spec_pbr(0xC3) == 0, "pbr index: no map: not pbr");
+    normal_maps_index_clear();
+    CHECK(normal_maps_index_add(l) == 2 && normal_maps_index_add(p) == 1, "pbr index: legacy first");
+    CHECK(normal_maps_spec_pbr(0xC1) == 0, "pbr index: the first pack wins: legacy");
+    normal_maps_forget(0xC1, NORMAL_MAPS_SPECULAR);
+    normal_maps_index_clear();
+    CHECK(normal_maps_spec_pbr(0xC1) == 0, "pbr index: cleared with the index");
+}
+
 /* --reflections sssr's glass: a specular map is glossy when some texel of its first level of at most
  * 64 a side mirrors (shine B and gloss A as wet.frag glass_k: above NORMAL_MAPS_GLOSSY_MIN). */
 static void test_glossy(void) {
@@ -354,6 +383,7 @@ int main(void) {
     test_ktx2_index(dir);
     test_height_index(dir);
     test_glossy_index(dir);
+    test_pbr_index(dir);
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) printf("note: could not remove %s\n", dir);

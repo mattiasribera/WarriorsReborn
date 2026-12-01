@@ -1,0 +1,29 @@
+#version 450
+// --rt-shadows (renderer_rt_frame): the frame's caster vertices in the world, for the characters'
+// acceleration structure. Thread i is compact vertex i: the draw range holding it (rt_shadows.h
+// RtDrawRange: frame vertex src_first.. -> compact vertex dst_first.., in dst_first order) gives
+// its frame vertex, an RVertex of the frame's geometry buffer (23 words: clip x, y, z, w first);
+// its world position is clip_to_world x (x, y, w, 1) (rt_shadows.h rt_clip_apply).
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Frame { float fv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Ranges { uvec4 range[]; };   // src_first, count, dst_first, -
+layout(std430, set = 0, binding = 2) writeonly buffer Out { vec4 pos[]; };
+layout(push_constant) uniform P {
+    vec4 row[3];    // clip (x, y, w, 1) -> world
+    uint ndraws, nv;
+} pc;
+const uint RVERTEX_WORDS = 23u;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.nv) return;
+    uint lo = 0u, hi = pc.ndraws;   // the last range with dst_first <= i
+    while (hi - lo > 1u) {
+        uint mid = (lo + hi) / 2u;
+        if (range[mid].z <= i) lo = mid;
+        else hi = mid;
+    }
+    uint src = (range[lo].x + (i - range[lo].z)) * RVERTEX_WORDS;
+    vec4 c = vec4(fv[src], fv[src + 1u], fv[src + 3u], 1.0);
+    pos[i] = vec4(dot(pc.row[0], c), dot(pc.row[1], c), dot(pc.row[2], c), 1.0);
+}

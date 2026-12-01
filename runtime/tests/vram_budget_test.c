@@ -24,6 +24,19 @@ int main(void) {
     vb_init(&b, 64 * MB);
     CHECK(b.cap == 64 * MB && b.floor == 64 * MB, "a maximum under the floor is the floor too");
 
+    /* The maximum by process mode: the 32-bit in-process renderer keeps 1 GiB, the 64-bit render
+     * helper (--render-process helper) 4 GiB, an explicit --texpack-budget wins in both. */
+    CHECK(vb_max_cap(0, 0) == GB, "in-process renderer: maximum 1 GiB (%llu MiB)", (unsigned long long)(vb_max_cap(0, 0) / MB));
+    CHECK(vb_max_cap(0, 1) == 4 * GB, "render64 helper: maximum 4 GiB (%llu MiB)", (unsigned long long)(vb_max_cap(0, 1) / MB));
+    CHECK(vb_max_cap(512, 0) == 512 * MB && vb_max_cap(512, 1) == 512 * MB, "--texpack-budget 512 wins in both modes");
+    CHECK(vb_max_cap(4096, 0) == 4 * GB, "--texpack-budget 4096 in process: 4 GiB as asked");
+    vb_init(&b, vb_max_cap(0, 1));
+    CHECK(vb_update(&b, 0, 0, 0) == 4 * GB, "render64 helper without budget numbers: cap stays 4 GiB");
+    vb_init(&b, vb_max_cap(0, 1));
+    vb_update(&b, 3000 * MB, 1000 * MB, 200 * MB);
+    CHECK(b.cap < 4 * GB && b.cap == vb_target(3000 * MB, 1000 * MB, 200 * MB) / VB_STEP * VB_STEP,
+          "render64 helper on a 3 GB budget: the driver's numbers still lower the cap (%llu MiB)", (unsigned long long)(b.cap / MB));
+
     /* Target. */
     CHECK(vb_target(2048 * MB, 600 * MB, 100 * MB) == 1161 * MB, "target: avail 1548 - 387 = %llu MiB",
           (unsigned long long)(vb_target(2048 * MB, 600 * MB, 100 * MB) / MB));

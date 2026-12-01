@@ -296,21 +296,52 @@ int xsb_cue_sound(const XsbBank *sb, uint32_t cue, uint32_t *rng, XsbSound *out)
 
 /* ---- wave reader ---- */
 void wave_reader_init(WaveReader *r, const XwbBank *wb, const XwbEntry *e, int loops) {
+    static int hooked;
+    if (!hooked) { audio_set_fill_hooks(wave_reader_fill, wave_reader_attach, wave_reader_release); hooked = 1; }
     memset(r, 0, sizeof *r);
     r->wb = wb;
     r->e = e;
     r->loops = loops;
 }
 
-/* Returns a pointer to n bytes of the entry at byte position pos (n <= sizeof io), or NULL. */
-static const uint8_t *wave_bytes(WaveReader *r, uint32_t pos, uint32_t n) {
+/* The read-ahead plan: where the reader is and how wave_reader_fill moves (block or frame units). */
+static void reader_plan(const WaveReader *r, AStreamPlan *p) {
+    const XwbEntry *e = r->e;
+    uint32_t unit = e->codec == XWB_XADPCM ? 36u * e->channels : (uint32_t)e->channels * (e->bits / 8);
+    *p = (AStreamPlan){r->pos, unit ? unit : 1, e->loop_start, e->loop_length, r->loops};
+}
+
+void wave_reader_attach(void *ctx) {
+    WaveReader *r = ctx;
+    if (r->stream || r->wb->mem || r->wb->fd < 0) return;
+    r->stream = astream_open(r->wb->fd, r->wb->data_offset + r->e->offset, r->e->length);
+    if (!r->stream) return;   /* no I/O thread: the reader stays synchronous */
+    AStreamPlan p;
+    reader_plan(r, &p);
+    astream_plan(r->stream, &p);
+}
+
+void wave_reader_release(void *ctx) {
+    WaveReader *r = ctx;
+    astream_close(r->stream);
+    r->stream = NULL;
+}
+
+/* Returns a pointer to n bytes of the entry at byte position pos (n <= sizeof io), or NULL. With a
+ * read-ahead stream it never waits: bytes not loaded yet give NULL with *pending set. */
+static const uint8_t *wave_bytes(WaveReader *r, uint32_t pos, uint32_t n, int *pending) {
     const XwbEntry *e = r->e;
     if (pos + n > e->length) return NULL;
     if (r->wb->mem) return r->wb->mem + e->offset + pos;
+    if (r->stream) {
+        int got = astream_read(r->stream, pos, n, r->io);
+        *pending = got == 0;
+        return got > 0 ? r->io : NULL;
+    }
     if (pos >= r->io_pos && pos + n <= r->io_pos + r->io_len) return r->io + (pos - r->io_pos);
     uint32_t want = sizeof r->io;
     if (pos + want > e->length) want = e->length - pos;
-    ssize_t got = plat_pread(r->wb->fd, r->io, want, (uint64_t)r->wb->data_offset + e->offset + pos);
+    ssize_t got = astream_pread(r->wb->fd, r->io, want, (uint64_t)r->wb->data_offset + e->offset + pos);
     if (got < (ssize_t)n) return NULL;
     r->io_pos = pos;
     r->io_len = (uint32_t)got;
@@ -326,10 +357,24 @@ static int wave_wrap(WaveReader *r, uint32_t block) {
     return 1;
 }
 
+/* An underrun: frames not read ahead yet. The reader keeps its position and outputs silence for
+ * the rest of the call (done frames were real), so the voice neither ends nor waits for the disk. */
+static int wave_underrun(const WaveReader *r, int16_t *dst, int done, int max) {
+    if (done) return done;
+    memset(dst, 0, (size_t)max * r->e->channels * sizeof *dst);
+    astream_note_underrun(max);
+    return max;
+}
+
 int wave_reader_fill(void *ctx, int16_t *dst, int max) {
     WaveReader *r = ctx;
     const XwbEntry *e = r->e;
-    int ch = e->channels, done = 0;
+    int ch = e->channels, done = 0, pending = 0;
+    if (r->stream) {   /* the read-ahead follows the reader (loops may have changed since the start) */
+        AStreamPlan p;
+        reader_plan(r, &p);
+        astream_plan(r->stream, &p);
+    }
     if (e->codec == XWB_XADPCM) {
         uint32_t block = 36u * ch;
         while (done < max) {
@@ -342,7 +387,8 @@ int wave_reader_fill(void *ctx, int16_t *dst, int max) {
             }
             uint32_t end = (e->loop_length && r->loops ? e->loop_start + e->loop_length : e->length) / block * block;
             if (r->pos >= end && !wave_wrap(r, block)) break;
-            const uint8_t *b = wave_bytes(r, r->pos, block);
+            const uint8_t *b = wave_bytes(r, r->pos, block, &pending);
+            if (pending) return wave_underrun(r, dst + done * ch, done, max);
             if (!b) break;   /* truncated data or a read error ends the wave */
             xadpcm_decode_block(b, ch, r->blk);
             r->pos += block;
@@ -359,7 +405,8 @@ int wave_reader_fill(void *ctx, int16_t *dst, int max) {
         uint32_t n = (end - r->pos) / fb, room = (uint32_t)(max - done);
         if (n > room) n = room;
         if (n * fb > sizeof r->io) n = sizeof r->io / fb;
-        const uint8_t *b = wave_bytes(r, r->pos, n * fb);
+        const uint8_t *b = n ? wave_bytes(r, r->pos, n * fb, &pending) : NULL;
+        if (pending) return wave_underrun(r, dst + done * ch, done, max);
         if (!n || !b) break;
         for (uint32_t i = 0; i < n * ch; i++)
             dst[done * ch + i] = e->bits == 16 ? (int16_t)rd16(b + i * 2) : (int16_t)((b[i] - 128) << 8);

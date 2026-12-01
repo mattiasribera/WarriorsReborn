@@ -15,6 +15,7 @@ layout(std430, set = 0, binding = 2) readonly buffer Prog { uvec4 ins[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Consts { vec4 cst[]; };
 layout(std430, set = 0, binding = 4) readonly buffer Data { uint data[]; };
 layout(std430, set = 0, binding = 8) writeonly buffer Verts { uint verts[]; };
+layout(std430, set = 0, binding = 11) writeonly buffer Kept { vec4 kept[]; };   // --taa: Job.pad = n + 1 keeps the clip positions from n
 layout(push_constant) uniform Pc { uint first_job; } pc;   // the dispatch's jobs (one size class)
 
 uint rd8(uint o) { return (data[o >> 2] >> ((o & 3u) * 8u)) & 0xFFu; }
@@ -170,6 +171,7 @@ void main() {
     precise float cw = O[0].w;
     precise vec4 clip = vec4(O[0].x * cw, O[0].y * cw, O[0].z * cw, cw);
     for (int k = 0; k < 4; k++) verts[at + uint(k)] = floatBitsToUint(clip[k]);
+    if (j.pad != 0u) kept[j.pad - 1u + i] = clip;
     verts[at + 4u] = argb(vec4(sat(O[3].x), sat(O[3].y), sat(O[3].z), sat(O[3].w)));
     verts[at + 5u] = argb(vec4(sat(O[4].x), sat(O[4].y), sat(O[4].z), sat(O[4].w)));
     for (int t = 0; t < 4; t++) {

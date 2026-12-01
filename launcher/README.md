@@ -28,8 +28,9 @@ is one file; ship `third_party/inter/LICENSE.txt` with it as `licenses/Inter-LIC
 (see Third-party software).
 
 The icon of `warriors-launcher.exe`, `TheWarriors.exe` and the launcher window is the port's own
-Wonder Wheel (a geometric Ferris wheel, no game artwork): `assets/icon/wonder-wheel.ico`
-(16 to 256 px) and `wonder-wheel.svg`, both made by `python3 tools/icon/make_icon.py`.
+spray-painted WR (no game artwork) on a steel tile: `assets/icon/wr-tile.ico` (16 to 256 px). The
+game window and its taskbar button use the WR alone, `assets/icon/wr-bare.ico`. The vector letters
+are `assets/icon/wr.svg`; `wr-tile-1024.png` and `wr-bare-1024.png` are the full-size renders.
 
 ## Run
 
@@ -43,6 +44,9 @@ warriors-launcher --report <ini> [profile]     # print the bug report of the las
 warriors-launcher --capture <page> <png> [ini] # draw one page off-screen into a PNG (never writes the ini)
 warriors-launcher --extract-iso <iso> <dir>    # check and extract your disc image (exit 0 ok, 1 failed,
                                                # 3 not an Xbox image or not The Warriors)
+warriors-launcher --dump-coney <game dir> <dir> # write the Home's Coney Island art read from your game
+                                               # (wheel/neon/sign.png, the Home scene's baked home-wheel.png and
+                                               # home-neon0-3.png, coney.txt); exit 1 if a piece is missing
 ```
 
 In-game settings: PLAY passes the game, in its environment,
@@ -74,9 +78,9 @@ images to yourself.
 A sidebar on the left lists the pages (Home, Display, Game, Controls, Options); at its bottom are the
 profile, the game status in plain words and a big PLAY button, on every page (off while the first-run
 wizard is open, on every step, until Finish or "Skip setup"). The pages are
-translucent cards of settings rows over the background: each row has a name and a one-line
-explanation on the left and its control on the right, segmented buttons for choices and switches
-for on/off settings; the demanding values say "Heavy on laptops". Keyboard and gamepad
+cards of settings rows over the night: each row has a name and a one-line explanation on the left
+and its control on the right, option plates for choices and switches for on/off settings; the
+demanding values say "Heavy on laptops". See "The inner pages" below for how they look. Keyboard and gamepad
 navigation work (arrows / D-pad, Enter / A, Esc / B). Changes are saved automatically.
 
 The launcher speaks English or Spanish: Options, "Launcher language" (stored as `ui_language`
@@ -91,8 +95,9 @@ Spanish is neutral Spanish with tú: it fails on common voseo forms such as "que
 and the keyboard play player 1, the second one player 2 (press Start on it in a story mission, or
 choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
 
-- **Home**: THE WARRIORS with the status ("Ready to play", or what is missing and a button to
-  the page that fixes it), three summary cards (display mode and resolution, frame rate and
+- **Home**: a window onto Coney Island at night (see "The Home scene") with "The Warriors Reborn"
+  and the status over it ("Ready to play", or what is missing and a button to the page that fixes
+  it), three summary cards as enamel subway signs (display mode and resolution, frame rate and
   V-Sync, game language) that open their page, the last game session with "View log", "Open last
   log" and "Close the launcher on PLAY". "View log" shows the last 2000 lines of the last game log
   in the launcher (followed while the game writes it), with a filter for warnings and errors and
@@ -317,6 +322,57 @@ read and replaced; other titles' folders and the rest of the hard disk are never
 nothing is deleted outside the backup folder. A copy cut short by closing the launcher is left as
 `<name>.partial` and removed at the next backup.
 
+### The Home scene
+
+The top of Home is a night view of Coney Island drawn by the launcher (`src/home_scene.h` and
+`page_home` in `src/gui.cpp`): an almost black sky with a few faint stars, a dark skyline, a
+magenta haze low on the horizon, the boardwalk's posts with dim lamps, light diagonal rain and a
+sodium street lamp top right that flickers now and then. Once the profile's game copy checks out,
+the game's own Wonder Wheel stands on the right, read at run time from YOUR game files (the
+`coney.h` loader, on a worker: about 1.5 s the first time, later from the cached chunk list
+`disc-chunks.bin` in the cache folder below): the wheel prop with its texture at 55% opacity, its
+four neon rings mapped with the neon texture (three lit tube segments per bay) and a soft glow,
+the "WONDER WHEEL" sign of level 100 on the hub, and the corner bulbs of the eight rim carts. The
+wheel and the neons are rasterized once into images (`home_bake`) and turned as quads. They move
+with the game's menu scene `wonderwheel_100.scn`: the scene loops every 20 s while the wheel
+turns 45 degrees, and the launcher adds 45 degrees per loop so the wheel keeps turning; the
+neons switch on and off with the scene's events (code 25 on, 24 off, assumed; `neon_d` has none
+and stays lit). Without a game the scene has no wheel.
+
+The sidebar is the side of a subway car: brushed steel with seams and rivets, the WR mark
+(`assets/icon/wr-bare.ico`, embedded) with WARRIORS / REBORN, the selected page on a strip of
+torn gaffer tape, and PLAY as a slab of red spray paint whose drips slowly grow. Every 16 s the
+window lights of a passing train sweep across it. A faint film grain covers the window.
+
+### The inner pages
+
+Display, Game, Controls, Mods and Options share the Home's night (the dark sky gradient and the
+sodium street lamp top right) and a small component kit (`src/kit.h`, its layout rules in
+`src/kit_layout.h`, pinned by `build/kit_layout_test`):
+
+- the page title is a subway station's name band: the name in capitals on a black band with a
+  cream line, framed by brown tiles, the subtitle on its right (under it in a narrow window);
+- each card is a riveted steel panel;
+- choices are option plates, one steel plate per choice, the chosen one sprayed red. Plates never
+  wrap onto a second line: up to three sit beside the setting's name when they fit, more than three
+  (or ones too wide for the column) take their own full-width line under the name, and a line too
+  short for them gets less padding, then smaller text;
+- on/off switches light up as a sodium indicator lamp when on;
+- text and path fields are recessed, buttons are flat steel, the main action is a red spray button;
+- key bindings are keycaps in recessed slots, with the key groups in brass.
+
+The first-run wizard keeps the game's splash behind it. Its steps are a subway line under the
+"Welcome" station band: one station per step (passed ones filled cream, the current one lit red,
+the next ones hollow) and an end station, "Ready to play", that shows the Wonder Wheel from your
+game (a drawn wheel without it). Station names get smaller, then wrap, so they never collide on a
+small window. Its choices (disc image or folder, the presets) are steel plates with an indicator
+lamp that lights red when chosen; the presets sit side by side when each gets enough room, else one
+per line. Next is the red spray button; while the step is not done it is plain steel with a
+readable label, and the line under it, in sodium light, says what is missing.
+
+While Home is shown the window redraws about 30 times a second (any input still wakes it at
+once). `--capture` draws one still: the scene's first frame with every neon lit.
+
 ### Background
 
 The background is art from YOUR installed game, read from the profile's game folder when the game
@@ -349,10 +405,10 @@ exists and none is chosen. **Performance** adds `--frames-in-flight 2` and nothi
 puts draw distance and effect pools back to as shipped; **Balanced** adds temporal anti-aliasing (TAA, no MSAA) with temporal upscaling (`--taa-upscale quality`), soft shadows
 (shadow quality Normal), bloom, better rain, and the first step of a farther draw distance
 (`--draw-distance 1.5 --prop-detail 2`), more effects (`--fx-scale 2`), the cinematic look, the enhanced sky, sharp faces and puddles,
-without ambient occlusion or lamp lights; **Quality** adds MSAA 2x with TAA and temporal upscaling (`--taa-upscale ultra`: the scene at
+character lighting with realistic lighting and hair definition, without ambient occlusion or lamp lights; **Quality** adds MSAA 2x with TAA and temporal upscaling (`--taa-upscale ultra`: the scene at
 1477x831 for 1080p), texture filtering 16x, shadow quality High, soft shadows, shadow range, bloom,
 better rain with puddles, ambient occlusion (GTAO High), contact shadows, lamp lights, real level lights, per-pixel scene lighting,
-relief, the character materials, world shadows, volumetric fog, the cinematic look, the enhanced sky and sharp faces; **Ultra** is
+relief, the character materials, realistic lighting and hair definition, world shadows, volumetric fog, the cinematic look, the enhanced sky and sharp faces; **Ultra** is
 Quality at full resolution (no upscaling) with the street lamps' character shadows (`--lamp-shadows`); **Integrated graphics**
 (shown between Performance and Balanced) is the profile tuned by hand on an Intel Iris Xe laptop (driver 101.6913, from about
 20-25 fps to 55-60): `--resolution 1600x900` (fullscreen keeps the display's mode and scales the game's 1600x900 into it),
@@ -446,7 +502,16 @@ changed; no game files come with the port.
   of the image are refused with a plain error, before anything is written.
 
 The game runs in its own folder. Relative paths in a profile are relative to that folder, and a
-relative game executable path is relative to the launcher's folder. Each Play writes
+relative game executable path is relative to the launcher's folder.
+
+Portable folders: every path the profile stores (game program, game copy, save folder, texture,
+sound and glyph packs, neon masks, mods folder, key map) is saved relative when it lies inside
+that folder (the AppImage's `WARRIORS_DATA_DIR` for everything but the game program), so a copy
+moved to another drive, user or PC, or a Steam Deck, keeps working. Paths elsewhere stay
+absolute and keep working as before. A profiles file saved with absolute paths still loads; its
+paths inside the folder are shown and saved relative from then on. Windows paths match without
+case and with either separator (`C:\Games\W`, `c:/games/w`, `\\server\share`); a path with
+`..` is kept as typed. Each Play writes
 `logs/<profile>-<YYYYmmdd-HHMMSS>.log` next to the launcher; its first line is the command.
 
 ## Mods page
@@ -459,6 +524,15 @@ Mods that change save data are marked. "Open folder" opens the mods folder; fold
 (`runtime/src/modini.c`). Under each mod, in warning colour: "Changes save data", and the mod's safety
 check (`runtime/src/modcheck.c`): leftovers from an older version in its folder, missing files, or a
 `min_runtime` newer than this game's mods version (it will not run).
+
+Choosing a folder does not switch any mod on. When the chosen folder is a single mod's own folder
+(it has a `mod.ini` and no mods inside), the page uses the folder that holds it instead and says so
+in the folder card (GitHub issue #10). When no mod will load, the page says why, under the
+list: mods found but none switched on (in warning colour once a folder was chosen); the mods one
+folder deeper (`Mods/mods/10-extra-hats`), with **Use that folder** to switch to the right one;
+`.zip` / `.7z` / `.rar` archives not extracted yet; folders
+without a `mod.ini` directly inside. Switched-on ids that are not in the folder are listed too
+(they do not run).
 
 "Save backups for mods" lists the backups the game makes in `<hdd>/mods-backups` before a game with a
 save-changing mod (newest 5 kept): the latest one, a picker, and "Restore save backup" ("Restaurar copia
@@ -567,6 +641,8 @@ frame_lock = false
 | `skin` | `--skin` (Display > Lighting, Realistic skin, shown under Character lighting next to Better hair while it is on and passed only with it; on in Quality only): the characters' skin lets the lamps, fire and level lights through the ears and edges with the light behind them (red), gets a warm shadow edge, a light sweat sheen (more on the face) and deeper creases (the skin is found in each character's texture on your computer; `--skin-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `eyes` | `--eyes` (Display > Lighting, Realistic eyes, shown under Character lighting after Realistic skin while it is on and passed only with it; on in Quality only): the characters' eyes catch a small, sharp, wet glint of the lamps, fire and level lights over an eyeball, a faint catchlight as bright as the scene's own light, and slightly darker lid edges (the eyes are found in each character's texture on your computer; `--eyes-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `cloth` | `--cloth` (Display > Lighting, Clothing materials, shown under Character lighting after Realistic eyes while it is on and passed only with it; on in Quality only): the characters' clothes react to the lights by material: leather (the vests) with a glossy highlight broken by its creases, denim with a low sheen and a fine weave, cotton matte (the clothes are classified in each character's texture on your computer; `--cloth-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
+| `char_pbr` | `--char-pbr` (Display > Lighting, Realistic lighting, shown under Character lighting after Clothing materials while it is on and passed only with it; on in Quality, Ultra and Balanced): key, fill and rim lights shape the characters, also away from lamps, with materials from the character maps; at launch the `char-maps` folder next to the game (else `char-maps-all`) is added as a `--texture-pack` before the relief pack (the first pack holding a map wins), with `--normal-maps` when the command line has none. Without the folder the toggle is shown off and disabled ("Needs the character maps folder (char-maps).") and neither `--char-pbr` nor Hair definition is passed; when the runtime's 8 texture packs are already listed the folder is left out the same way (logged once on stderr). A typed `--char-pbr` moves here; `--char-pbr-strength F` stays in Extra arguments | `false` (a profile saved as Quality, Ultra or Balanced without the key loads with it on) |
+| `char_hair` | `--char-hair --char-hair-shells 0` (Display > Lighting, Hair definition, under Realistic lighting and passed only with it, disabled without it; on in Quality, Ultra and Balanced): each character keeps its original painted hair, shaded along its strands, with no extra hair layers. A typed `--char-hair` stays in Extra arguments (alone it means the runtime's hair layers) | `false` (a profile saved as Quality, Ultra or Balanced without the key loads with it on) |
 | `parallax` | `--parallax` (Display > Lighting, Parallax relief, shown under Relief while it is on; on in Quality only): brick, cobbles, stone and wooden planks sink in and shift in 3D as the camera moves, from the height that `tools/parallax_height.py` writes into the relief pack's normal maps (a pack without it draws as before; `--parallax-depth F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `fire_light` | `--fire-light` (`--fire-light-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `level_lights`, `level_lights_cheap` | `--level-lights`, then `--level-lights-max 12` when cheap is set (another `--level-lights-max N` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on), `false` |

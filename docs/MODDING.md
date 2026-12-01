@@ -259,7 +259,7 @@ need (arguments as the game's own scripts pass them):
 | `Teleport(handle, {x, y, z}, heading)` | Move a character or object. |
 | `TeleportToFlag(handle, flag, -1)` | Move to one of the level's named spots. |
 | `CfgObj(model, kind, ...)` | Object setup (start-up only); `"hat_object"` entries are hats: argument 19 `OBJECT.TYPE_HAT` flies off on hard hits and death, `OBJECT.TYPE_RIOT_HAT` never leaves the head. |
-| `CfgHat(animA, animB, model, offset, rotation)` | Where a model's hat leaves the head in one knock-down animation (start-up only). |
+| `CfgHat(slot, character, model, offset, rotation)` | Where a hat model sits on the head of one character type (`CfgChar` id; used when a Warrior wears it, start-up only). `slot` only picks the storage: the game keeps 48 hats per slot; with mods the runtime moves the hats past 48 to a free slot of the same character (log `[hats] CfgHat: slot ...`), where the game finds them. |
 | `HuDrop(h, hat, a, b)` | With `hat` = 1, knocks the character's hat off with the game's own code (a hat of type `OBJECT.TYPE_RIOT_HAT` or held by `HuSetKeepHat` stays). The other two flags run other drop code of the game (not documented here; pass 0). Not used by the game's scripts. |
 | `ScheduleFunc(name, ms)` | Call the global function `name` later. |
 | `GetGameTime()` | Game time in ms. |
@@ -300,6 +300,7 @@ There are 20, in the repository and in the release zip.
 | `90-gore` | `gore` | "Brutal fights" / "Peleas más brutales": more of the game's own blood per hit, ground pools that stay and blood on fighters that stays; `boot` only (the runtime's `ModBlood` settings), it spawns nothing itself. See [Brutal fights](#brutal-fights-90-gore-id-gore). |
 | `91-own-crate` | `own-crate` | "A crate of our own" / "Una caja propia": the example of a mod's [own assets](#your-own-assets). A 0.6 m wooden crate stands in the hideout beside where the hub starts (x -184.2, y 95.0), solid to walk into, and knocks when placed and when the player walks into it. Its mesh is `own/crate.glb` (made by `tools/mod_examples/make_crate_glb.py`, Python standard library, deterministic: the same bytes on every run), drawn instead of a sheet of paper (`dyn_s_paper_list`) at the one point `crate.lua` gives its placed group; its wood texture is painted by `assets.ini` (`canvas` + two `place = wood` fills), its collision is the .glb's `collision` box (`[collision]`, level95) and the knock is synthesised (`[sound knock]`, two `synth` lines). Nothing in it comes from the game. Needs mods version 1.7. |
 | `92-radar-colors` | `radar-colors` | "Gang colours on the radar" / "Colores de pandilla en el radar": enemy dots take their gang's colour, transit cops are bright green and riot cops dark grey, through `ModRadarColor`. See [Gang colours on the radar](#gang-colours-on-the-radar-92-radar-colors-id-radar-colors). |
+| `93-new-bloods` | `new-bloods` | "New Bloods: Jones, Malcolm and Lynx" / "Nuevos Warriors: Jones, Malcolm y Lynx": the three Warriors the game names but never shows hang out in the hideout in place of the repeated New Bloods and walk the Coney streets with the roaming Warriors. Cutscenes are not changed. See [New Bloods](#new-bloods-93-new-bloods-id-new-bloods). |
 | `95-jukebox` | `jukebox` | "Jukebox" / "Radio": a walk-up prompt a few steps south of the hideout's boom box opens an album-style list of the game's radio songs with the cover art read from your own game; each song plays as soon as the selection rests on it, A keeps it on the radio while you stay in the hideout (remembered with `ModSave`), "Shuffle" plays them all at random, "The game's radio" gives the game's own back. See [Jukebox](#jukebox-95-jukebox-id-jukebox). |
 | `96-cowboy-hat` | `cowboy-hat` | "Cowboy keeps his hat" / "Cowboy no pierde su sombrero": Cowboy's hat stays on his head in every fight (in the original game it flies off when he takes a beating). `boot` only, through the game's own `HuSetKeepHat`. |
 | `97-no-combo-slowmo` | `no-combo-slowmo` | "No combo slow motion" / "Sin cámara lenta en combos": in single player the fight combos that slow the whole fight down (X+A, A, A and others, most of all with Rage on) play at full speed, as in co-op. `boot` only, through `ModComboSlowMo` (min_runtime 1.10). |
@@ -433,6 +434,13 @@ Every 100 ms the mod asks the game (`HuHasHat`) whether each Cleon still wears t
 once one does not (a hard hit knocked it off), it turns `cleon-bandana/knocked` on: Cleon shows his
 flashback head and the hat object, falling and then lying on the ground, is drawn as the bandana
 until the level reloads (each level starts with the group off).
+The game's own fight code does not knock it off everywhere (version 1.5: in mission 2, level 80, no
+hit ever did, though the hat was on and `HuDrop` takes it off), so the same 100 ms check also knocks it
+off with the game's `HuDrop(h, 1, 0, 0)`, the rule More hats fly uses for police caps: when one hit
+takes 10 % or more of his health, when a hit takes him under 20 %, when hits less than 2 s apart
+take 10 % or more of it, and when he is knocked out or dies. Version 1.6 added the 2 s rule: a real hit takes about 5 % of
+Cleon's health (level 81: 100 -> 94.8 -> 89.5 %), so in 1.5 a beating from 100 to 38 % never knocked it off.
+Log: `[mods] log: cleon-bandana: a hit knocks the bandana off (health 94.8 % -> 89.5 %, 10.5 % in a run of hits)`.
 
 Limit: the group applies to every draw of Cleon's model: if a level had two Cleons and one lost the
 bandana, both would show the flashback head (an instance group, below, would make it per character).
@@ -761,9 +769,10 @@ seldom does: `dyn_sata_bo` (Spider's helmet, `samo_bo`), `dyn_panz_lt` (Isaac's 
 `dyn_panz_so` (the beret of Keenan and Theo, `panz_so_vb1`, `panz_so_vb2`). `CfgObj` gives them the
 settings they already have; `poses.lua` adds donor poses only for the pairs they lack.
 
-**Knock-off poses** (version 1.4). The game registers, per hat, where it sits on the head in each
-knock-down animation (`CfgHat`); a hat without a pose for the animation is put in the head joint's own
-frame, inside the head and turned the wrong way (1.3: Lamar's red cap, `dyn_we_ma2`, and Scopes'
+**Knock-off poses** (version 1.4). The game registers, per hat and per character type (`CfgHat`, the
+second argument is the `CfgChar` id), where the hat sits on the head when a Warrior wears it; a hat
+without a pose for its wearer is put in the head joint's own frame, inside the head and turned the
+wrong way (1.3: Lamar's red cap, `dyn_we_ma2`, and Scopes'
 black cap, `dyn_scps`). None of the riot hats has a pose of its own, so `after.config_preload2`
 (`poses.lua`) gives each the police cap's poses (`dyn_cops_va`, 22) and, for the pairs the cap lacks,
 the pimp's hat's (`dyn_pimp_va`), as a change of the worn transform: the donor's pose relative to its
@@ -1418,6 +1427,68 @@ civilian model (a few extras use `civl_*`) keeps the game's dot. Change a colour
 after the start-up configuration, and `[radar] dot colours at 000f2b60 (add), 000f12a0 (colour),
 000f1190 and 000f08f0 (frame)` once. With `--mods-trace` every character dot the radar adds is logged
 (`[radar] dot of <handle> (character <id>, kind 6, layer 0): ffffffff -> ff8a1eff`).
+
+## New Bloods (`93-new-bloods`, id `new-bloods`)
+
+"New Bloods: Jones, Malcolm and Lynx" / "Nuevos Warriors: Jones, Malcolm y Lynx". Off by default;
+`saves = no`. Files: `newbloods.lua` (`boot`: the mod's table and rules, no game calls), `hideout.lua`
+(`after.level95` and `after.level95_clubhouse`), `streets.lua` (`after.level95_coney`).
+
+**What the game leaves out**: Jones (`CfgChar` 41), Malcolm (43) and Lynx (45) are configured, and
+`level95.lua`'s `WarriorNames` still names them, but no hub script places them. The hideout's extras
+come from each chapter's `WarriorsExtras` table (`NumExtraWarriors` of them; past nine a second gang,
+`ExtraWarriors2`, repeats the first entries), which repeats the other New Bloods (49 Terrence, 50 West,
+51 Ace, 52 Rhino, 53 Cody, 54 Royce), so the same faces stand in the room twice. The Coney streets'
+roaming Warriors (`CharGenSpawner1`, given to the two `WarriorRoam` spawners and to `coney.WarrNet`,
+which gives each a partner) only use 49-51 or 52-54. Their skins (`warr_jn`, `warr_ma` on the
+`warr_so_va` mesh, `warr_ly` on `warr_so_vb`) are only in their rumble paks,
+`rumble_char_41.pak`, `rumble_char_43.pak` and `rumble_char_45.pak`: until those are precached,
+`HuCreate` of one of them gives back a dead character.
+
+**Hideout**: `clubhouse.Setup` (level95 when the hub starts, level95_clubhouse each time the player
+walks back in) is wrapped. The paks cannot be precached before the extras are created (a
+`PrecacheWorld` while the hub's scripts load keeps the chapter script from loading), so the extras are
+created as the game makes them and the mod changes them once the hideout is up: 3 s after the setup it
+queues the three paks (`QueueFileToPrecache`) and calls `PrecacheWorld(10000, 500, nil)`, 5 s later
+`SetCharacterModel(id, false)` for the three (once per level load), and 1 s later each New Blood the
+room lacks takes the place of a duplicate (`NewBloods.Choose`: an id the room shows more than once, the
+last slots first, so `ExtraWarriors2`'s repeats go first): he is created like the game's extras (in
+that extra's gang, `BrSetType(h, 2)`, `HuSetScale(h, 1)`, `ClubhouseBrainConfig`), given the
+duplicate's flag and the hideout's animation for it (`flags.AssignHumanToFlag`,
+`anims.AssignClubhouseAnim`), and the duplicate is deleted. The room keeps its number of people. The
+first three extras are never replaced (some chapters use them in their hideout scenes). When a
+chapter's extras have no duplicate left (three or four different New Bloods), the missing ones join
+`GangExtraWarriors` on a free flag (the room has up to three more people). In the extras' own gangs
+they keep the extras' relations with every hub gang, so the hideout's brawls treat them like the
+others; without any extras gang they get a gang of their own (`GangCreate(19, "NewBloods", 0, 1)`,
+`GangMakeFriends` with gangs 0-6). A character whose handle is not alive with the asked id is never
+configured or seated and no duplicate is deleted: the round is tried again, up to three precaches.
+The watch is a `ScheduleFunc` tick (500 ms) armed again when it is overdue and after a flush of every
+scheduled function (level95 flushes them when the player walks out or in); leaving the hideout before
+it is done stops it (the next setup starts over).
+
+**Coney streets**: `rgangs.Setup` is wrapped to put 41, 43 and 45 in the zero (empty) entries of
+`CharGenSpawner1` before the spawners get the list, so the roaming pairs are drawn from six New Bloods
+instead of three; the spawners make no more people than before (the hub's `SetSpawnMax` and the
+60-character pool are untouched). `roam.PreloadCharacters` is wrapped: with `false` (right before the
+`PrecacheWorld` of the walk out of the door and of the return from a mini-game) it adds the three ids
+to `roam.PreloadedCharacters` and queues their paks, so the game's own `roam.PreloadCharacters(true)`
+loads their models after the precache and `roam.UnloadCharacters` unloads them at the next round, as
+it does for the mini-games' gangs. `coney.SetUpModels`, which loads the street spawners' models before
+any precache, runs with the three ids blanked out. The spawners wait at least 5 s before their first
+Warrior.
+
+**Not changed**: cutscenes (the game's scenes keep their own cast); the story missions; the Warriors
+the player leads. Nothing is saved.
+
+**Log** (`--mod new-bloods`): `[mods] new-bloods: level95: watching the hideout's extras` (also for
+`level95_clubhouse`), `[mods] new-bloods: streets: Jones, Malcolm and Lynx join the roaming Warriors`,
+and from the timed code `[mods] log: new-bloods: precaching rumble_char_41/43/45.pak (round 1)`,
+`[mods] log: new-bloods: Jones (41) in the hideout in place of a second Ace (51), flag 4`,
+`... (no duplicate to replace), flag 12`, `[mods] log: new-bloods: roaming Warriors: 3 New Bloods added
+(53 54 52 41 43 45)`, `[mods] log: new-bloods: streets: rumble_char_41/43/45.pak queued with the walk's
+precache`; on trouble `... Jones (41) not created (handle 0): paks not ready`, `... gave up: the paks
+did not load`, `... left the hideout before the New Bloods were placed`.
 
 ## Brutal fights (`90-gore`, id `gore`)
 

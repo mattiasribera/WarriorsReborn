@@ -17,6 +17,7 @@ struct Fonts {
     ImFont *label = nullptr;   /* settings row names */
     ImFont *caps = nullptr;    /* small capitals captions */
     ImFont *hero = nullptr;    /* the title on Home */
+    ImFont *display = nullptr; /* JUGAR on its spray slab */
 };
 extern Fonts fonts;
 
@@ -24,6 +25,9 @@ namespace col {
 extern const ImVec4 accent, accent_hover, accent_active, accent_text, on_accent, text, dim, nav, good, bad, warn;
 /* Translucent layers over the background: cards, the sidebar, pill wells, hover fills, lines. */
 extern const ImVec4 card, sidebar, sidebar_solid, well, hover, hover_strong, off, line, shade;
+/* Coney at night (the Home scene and the subway sidebar): sodium lamp light, spray-paint red, the
+ * enamel-sign ink and the night behind the scene. */
+extern const ImVec4 sodium, spray, spray_hi, spray_dark, ink, night_top, night_low;
 }
 
 /* Builds the font atlas (call before the renderer backend creates its texture) and sets the style.

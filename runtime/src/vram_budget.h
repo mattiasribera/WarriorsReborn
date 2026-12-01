@@ -1,7 +1,7 @@
 /* Adaptive texture-pack cache cap from the driver's memory budget (VK_EXT_memory_budget).
  *
  * The renderer frees its least recently used textures (and drops its whole texture cache only when
- * that cannot get under the cap) when the cache holds more than its cap (renderer_set_texture_budget). With a texture pack the cap is 1 GiB (or --texpack-budget MB);
+ * that cannot get under the cap) when the cache holds more than its cap (renderer_set_texture_budget). With a texture pack the cap is 1 GiB with the in-process renderer, 4 GiB with the 64-bit render helper (or --texpack-budget MB; vb_max_cap);
  * when the driver reports how much device-local memory this process may use (budget) and uses
  * (usage), the cap follows what is left for textures:
  *
@@ -38,6 +38,12 @@ typedef struct VramBudget {
     uint32_t grow_streak, cooldown;
 } VramBudget;
 
+#define VB_MAX_INPROC (1024 * VB_MIB)  /* the cache's default maximum with the in-process (32-bit) renderer */
+#define VB_MAX_RENDER64 (4096 * VB_MIB) /* ... with the 64-bit render helper (--render-process helper) */
+/* The cache's maximum (bytes): --texpack-budget MB when given (user_mb > 0), else 4 GiB when the
+ * 64-bit render helper draws (render64: its own address space holds the renderer, so full-size
+ * 2048 px packs fit) and 1 GiB with the in-process renderer. The driver's budget still lowers it. */
+uint64_t vb_max_cap(unsigned user_mb, int render64);
 /* Starts at the maximum cap (bytes; 0 = 1 GiB). */
 void vb_init(VramBudget *b, uint64_t max_cap);
 /* The cache size the numbers leave room for (before clamping and hysteresis). */

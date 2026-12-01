@@ -30,6 +30,10 @@ extern "C" {
  * resolution, CRT error handlers (invalid parameter, abort, unhandled exceptions) and a copy
  * of all output in <log_name>.log next to the executable. */
 void plat_init(const char *log_name);
+/* Gives the calling thread's top-level windows (the game window, right after it is created) the
+ * program's icon. Windows: icon resource 2 of TheWarriors.exe, read from the file on disk because
+ * the XBE image is mapped over the loader's own image and its resources. Elsewhere: nothing. */
+void plat_window_icon(void);
 /* Called right after the XBE image is mapped at base..end. Windows: restores a valid PE header
  * at the process image base (MZ + e_lfanew over unused XBE header bytes) and returns 1, after
  * which the XBE magic at base no longer reads "XBEH". Linux: 0. */
