@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.2.0 (beta) - 2026-11-30
+
+A new launcher, realistic character lighting, ray-traced lamp shadows on RTX cards, a 4 GiB
+texture cache with the 64-bit renderer, Jones, Malcolm and Lynx back in the hideout, and fewer
+stutters and crowd slowdowns.
+
+### Launcher
+
+- **New look.** The Home page opens on Coney Island at night: the Wonder Wheel from your own game
+  turning with the menu's animation, its neon lit segment by segment, rain and a flickering sodium
+  lamp (without the game files the scene shows no wheel). The sidebar is a subway car panel, and
+  every inner page uses a steel-and-sodium kit: station-band titles, riveted panels, option plates
+  and lamp toggles. Film grain is only on the Home page, and fainter.
+- **Setup wizard as a subway line**: its four steps are stations ending at "Ready to play".
+  Steps and checks are unchanged.
+- **Realistic character lighting** and **Hair definition** toggles under Character lighting (on in
+  Balanced, Quality and Ultra). They need a character maps folder (`char-maps`) next to the game
+  and are greyed out with a hint without one. See [docs/TEXTURE_PACKS.md](docs/TEXTURE_PACKS.md#8-character-material-maps-experimental).
+- **Ray-traced shadows (RTX)** toggle under the lamp shadows: needs the 64-bit renderer and is off
+  in every preset.
+- **Portable folders**: paths inside the launcher's or the game's folder are saved relative to it,
+  so a copied folder keeps working on another drive, user or Steam Deck. Old profiles still load.
+  (#9)
+- **Mods folder**: choosing one mod's own folder now uses the folder that holds it, and the Mods
+  page says why no mod loads (every mod off, a nested folder, archives still to extract, folders
+  without `mod.ini`). (#10)
+- New spray-painted WR icon for the launcher, the game, its window and taskbar button, also with
+  the 64-bit renderer.
+
+### Graphics
+
+- **Realistic character lighting** (`--char-pbr`, with `--char-lighting`): characters get
+  physically based shading with a key, fill and rim light taken from the level's own light, sky
+  and ground ambient and the street lamps, instead of the game's baked vertex colour. Skin has a
+  softer, warmer highlight, denim and cotton a fabric sheen, and leather a grain-broken shine, so
+  nothing looks like plastic. The material maps are made from your own copy of the game; none ship
+  with the port.
+- **Hair definition** (`--char-hair`, `--char-hair-shells 0` for the painted hair only): strand
+  highlights along the hair's flow, with optional shell layers for volume.
+- **Ray-traced lamp shadows** (`--rt-shadows`, 64-bit renderer, GPUs with Vulkan ray queries such
+  as NVIDIA RTX): the character shadows of lamps and fires are traced against the characters' real
+  pose instead of a stretched top-down outline. See [docs/RT_SHADOWS.md](docs/RT_SHADOWS.md).
+- **4 GiB texture-pack cache** with the 64-bit renderer (still lowered by the driver's memory
+  budget; the in-process renderer keeps 1 GiB, `--texpack-budget` still wins).
+- Cutscene cameras no longer show walls, planks or heads they stand inside: geometry in front of
+  the near plane is clipped as on the Xbox.
+- A gang's title card (the Moonrunners' board among them) is no longer blurred by the cutscene
+  depth of field; the focus snaps to it at once.
+
+### Performance & stability
+
+- Fewer stutters: streamed audio is read ahead on its own thread, so the mixer never waits on the
+  disk, and the log is written by a background thread (`XBRUN_LOG_SYNC=1` writes it directly).
+- Crowds in the hideout run faster: TAA reuses last frame's skinned positions instead of skinning
+  every character twice, and HD meshes are drawn only up close (`--mesh-pack-lod`, 7 m by default;
+  `off` draws them everywhere).
+
+### Mods
+
+- New example mod **New Bloods: Jones, Malcolm and Lynx** (off by default): the three Warriors the
+  game names but never shows walk the hideout and Coney.
+- Cleon loses his bandana 1.7: hard hits and a run of light hits knock it off in every level,
+  mission 2 included.
+- Hats past the game's 48 worn poses per character no longer sit inside the head with mods that add
+  many (the Coney dealer's red cap with Dirty Fights).
+
+### Fixes
+
+- No light copy of a character's shadow where it meets the world shadows.
+- With bloom, the Rumble player discs no longer cover their health rings or the fighters' feet.
+- 60 fps simulation (`--sim60`): lying, kneeling and carried characters no longer shake or jump
+  in cutscenes, scripted turns no longer drift, hit recovery and the camera shake keep their 30 Hz
+  speed.
+- Docs: the lamp shadows are on in Ultra, not Quality.
+
+### Tools
+
+- `xbctl opt char-hair` and `xbctl opt rt-shadows` switch those options in a running game for
+  A/B comparisons.
+- The Windows files carry version information 0.2.0.
+
 ## v0.1.9.1 (beta) - 2026-11-27
 
 - **Linux AppImage:** the launcher no longer says the game program is "Not found" when its profile
