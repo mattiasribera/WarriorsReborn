@@ -1,0 +1,32 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "WarriorsReborn",
+  "repo": "mattiasribera/WarriorsReborn",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own Xbox disc image (.iso) of The Warriors.",
+      "help": "A dump of your original game disc. It is extracted once (about 5.2 GB) into the game's data folder.",
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }],
+      "check": { "xdvdfs": "default.xbe" }
+    }
+  ],
+  "prepare": {
+    "program": ["warriors-launcher.exe"],
+    "args": ["--prepare", "{data}/game", "--iso={input:game}"],
+    "label": "Extracting your disc (about 5.2 GB)",
+    "done": ["{data}/game/.warriors-prepared"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["TheWarriors.exe"],
+    "args": ["{data}/game/default.xbe", "{data}/game", "--hdd", "{data}/hdd", "--photo-dir", "{data}/Photos"]
+  },
+  "saves": ["{data}/hdd/partition1/UDATA"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "saves": [{ "path": "{data}/hdd/partition1/UDATA" }],
+    "logs": [{ "path": "{install}" }]
+  }
+}

@@ -110,6 +110,19 @@ install -m 0755 "$xbrun" "$appdir/usr/lib/warriorsreborn/xbrun"
 strip --strip-debug "$appdir/usr/bin/warriors-launcher" "$appdir/usr/bin/xbrun-render64" \
     "$appdir/usr/lib/warriorsreborn/xbrun"
 install -m 0644 "$here/warriorsreborn.desktop" "$appdir/warriorsreborn.desktop"
+# recomplauncher.json at the AppDir root (read by third-party launchers straight from the image): the
+# repository's file, which is written for the Windows zip, with the entry AppRun needs: the AppImage
+# is the program (an .AppImage entry is rebound to the installed file), AppRun --xbrun starts the
+# game, --prepare falls through to usr/bin/warriors-launcher, and WARRIORS_DATA_DIR is the launcher's
+# {data} so nothing lands in the user's home (AppRun, xbrun.sh).
+python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+name = ["WarriorsReborn-x86_64.AppImage"]
+env = {"WARRIORS_DATA_DIR": "{data}"}
+d["prepare"].update(program=name, env=env)
+d["start"].update(program=name, env=env, args=["--xbrun"] + d["start"]["args"])
+open(sys.argv[2], "w").write(json.dumps(d, indent=2) + "\n")' "$repo/recomplauncher.json" "$appdir/recomplauncher.json"
+chmod 0644 "$appdir/recomplauncher.json"
 # the port's own geometric icon (tools/icon/make_icon.py, no game art), 256 px
 python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import make_icon as m
 open(sys.argv[2], "wb").write(m.png(m.render(256)))' "$repo/tools/icon" "$appdir/warriorsreborn.png"

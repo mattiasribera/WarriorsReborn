@@ -10,7 +10,7 @@ Zip layout (WarriorsReborn-vX.Y.Z-windows-x64.zip):
 
     WarriorsReborn-vX.Y.Z/
         ARGUMENTS.md  MODDING.md  README.txt  SDL2.dll  THIRD_PARTY_NOTICES.txt
-        TheWarriors.exe  phonon.dll  warriors-launcher.exe  xbrun-core.dll
+        TheWarriors.exe  phonon.dll  recomplauncher.json  warriors-launcher.exe  xbrun-core.dll
         characters-hd/  empty but for its README.txt: the launcher's optional character models
         licenses/     license texts of the port and the third-party software
         mods/         the example Lua mods (each folder's mod.ini, .lua and .col files only)
@@ -54,7 +54,8 @@ STEAM_AUDIO_VERSION = "4.8.1"  # runtime/third_party/steam-audio/build.sh
 
 # Top-level files of the release folder, in zip order.
 TOP_FILES = ["ARGUMENTS.md", "MODDING.md", "README.txt", "SDL2.dll", "THIRD_PARTY_NOTICES.txt",
-             "TheWarriors.exe", "phonon.dll", "warriors-launcher.exe", "xbrun-core.dll"]
+             "TheWarriors.exe", "phonon.dll", "recomplauncher.json", "warriors-launcher.exe",
+             "xbrun-core.dll"]
 PROGRAMS = {
     "TheWarriors.exe": "runtime/build/TheWarriors.exe",
     "xbrun-core.dll": "runtime/build/xbrun-core.dll",
@@ -414,6 +415,8 @@ def package(repo, version, sdl2_devel, zig_lib, vulkan_headers, out_dir, date_ep
     files = {
         "ARGUMENTS.md": read_file(os.path.join(repo, "docs/ARGUMENTS.md"), "ARGUMENTS.md"),
         "MODDING.md": read_file(os.path.join(repo, "docs/MODDING.md"), "MODDING.md"),
+        # for third-party launchers (RecompLauncher): the install and start recipe, no game files
+        "recomplauncher.json": read_file(os.path.join(repo, "recomplauncher.json"), "recomplauncher.json"),
         "THIRD_PARTY_NOTICES.txt": read_file(os.path.join(repo, "THIRD_PARTY_NOTICES.md"),
                                              "THIRD_PARTY_NOTICES.md"),
         "README.txt": (read_file(readme, "--readme") if readme
