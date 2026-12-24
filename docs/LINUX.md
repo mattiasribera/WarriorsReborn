@@ -49,7 +49,9 @@ with the options of [ARGUMENTS.md](ARGUMENTS.md), in the data folder.
 
 ## Steam Deck
 
-The Deck runs the same AppImage. SteamOS already has everything listed above.
+The Deck runs the same AppImage. SteamOS already has everything listed above. A player confirmed
+v0.1.9.1 on a Steam Deck in both Desktop Mode and Game Mode, at about 60 fps with a 7 W power limit
+([issue #9](https://github.com/mattiasribera/WarriorsReborn/issues/9)).
 
 ### Install (Desktop Mode)
 
@@ -82,7 +84,7 @@ Mouse").
 
 ### Tips for the Deck
 
-- In the launcher pick the **Laptop** preset, or a 1280x800 resolution, for a steady frame rate.
+- In the launcher pick the **Performance** preset, or a 1280x800 resolution, for a steady frame rate.
 - The Steam overlay and Steam's performance settings (frame limit, TDP) apply as for any game.
 
 ## Troubleshooting

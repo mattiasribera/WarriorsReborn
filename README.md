@@ -1,26 +1,32 @@
 # WarriorsReborn
 
-A native Windows and Linux runtime that runs **your own copy** of *The Warriors* for the original
-Xbox on a PC.
+A native Windows and Linux port of *The Warriors* (original Xbox) that runs **your own copy** of the
+game on a PC, with 60 fps, widescreen, modern lighting and mods.
 
-It loads the game's original `default.xbe` from your disc at its native addresses and runs the
-game's own x86 code directly on the CPU. The runtime supplies what the console would: a
-replacement for the Xbox kernel, and high-level implementations of the Direct3D 8, audio (XACT /
-DirectSound) and input APIs, drawn with Vulkan and played through SDL2.
+**[Download the latest release](https://github.com/mattiasribera/WarriorsReborn/releases/latest)**:
+`WarriorsReborn-vX.Y.Z-windows-x64.zip` for Windows, `WarriorsReborn-X.Y.Z-x86_64.AppImage` for
+Linux and Steam Deck. No game files are included: you need your own disc image of the USA version.
 
-What it is not:
+## What's new in the PC port
 
-- **Not an emulator of the whole console.** There is no CPU, GPU or APU emulation; only the API
-  boundary the game calls is reimplemented on the host.
-- **Not a decompilation.** The repository contains no game code, decompiled or otherwise, and no
-  game data. The game's code and assets only ever come from the disc you provide.
+- **60 fps** (experimental) with fixes for the minigames and timers made for 30 fps, and optional
+  frame generation to 120 fps on a 120 Hz screen.
+- **Widescreen and high resolutions**: 16:9, 1080p to 4K, supersampling, MSAA, TAA, FSR 1 and
+  dynamic resolution.
+- **New lighting**: street lamps, fires and neon light the streets and people per pixel and cast
+  shadows, with bloom, ambient occlusion, light shafts, volumetric fog and an optional film grade.
+- **Rain and night sky**: thin rain streaks with splashes, wet streets that reflect the lights,
+  puddles, and a sharper sky with stars, clouds and a lit skyline.
+- **Sharper picture**: menu and HUD text rebuilt at 4x, the disc's movies at your resolution,
+  sharper faces, and texture packs you build from your own copy.
+- **Better sound**: 48 kHz resampling, room reverb, 3D cues, separate dialogue, music and effects
+  volumes, and Steam Audio headphone sound.
+- **Lua mods**: 13 example mods, each turned on or off in the launcher.
+- **A launcher** that installs the game from your disc image, picks a preset for your graphics card,
+  rebinds keys and controllers and backs up your saves.
 
-## Linux and Steam Deck
-
-`make appimage` builds `WarriorsReborn-<version>-x86_64.AppImage` (launcher, game runtime and its own
-32-bit libraries, no game data): see [`docs/LINUX.md`](docs/LINUX.md) for desktop Linux and Steam Deck.
-
-## Features
+<details>
+<summary>Full feature list, with the command-line options</summary>
 
 - **60 fps mode** (`--sim60`, experimental) with rate fixes for minigames and HUD timers authored
   for 30 fps, plus a frame-pacing lock for smooth presentation.
@@ -114,16 +120,51 @@ What it is not:
   - "Copy report for a bug": a plain-text report of the last session with personal paths removed.
 - Keyboard and mouse controls (rebindable), SDL game controllers, fullscreen toggle.
 
+Every option you can type in the launcher's **Extra arguments** field is listed in
+[`docs/ARGUMENTS.md`](docs/ARGUMENTS.md).
+
+</details>
+
+## The launcher
+
+The launcher sets everything up before you play. Its first-run setup walks through four steps:
+the game program, your game copy (it checks and extracts your disc image), the save folder and a
+graphics preset. The Display, Controls and other pages hold every setting; the Home page shows a
+scene drawn from your own game files. These pictures show the redesigned launcher of the next
+release.
+
+| | |
+|---|---|
+| ![Launcher Home page](docs/screenshots/launcher-home.jpg) | ![Launcher first-run setup, game copy step](docs/screenshots/launcher-setup.jpg) |
+| ![Launcher Display page](docs/screenshots/launcher-display.jpg) | ![Launcher Controls page](docs/screenshots/launcher-controls.jpg) |
+
+Every launcher setting is described in [`launcher/README.md`](launcher/README.md).
+
+## How it works
+
+The runtime loads the game's original `default.xbe` from your disc at its native addresses and
+runs the game's own x86 code directly on the CPU. It supplies what the console would: a
+replacement for the Xbox kernel, and high-level implementations of the Direct3D 8, audio (XACT /
+DirectSound) and input APIs, drawn with Vulkan and played through SDL2.
+
+What it is not:
+
+- **Not an emulator of the whole console.** There is no CPU, GPU or APU emulation; only the API
+  boundary the game calls is reimplemented on the host.
+- **Not a decompilation.** The repository contains no game code, decompiled or otherwise, and no
+  game data. The game's code and assets only ever come from the disc you provide.
+
 ## Install (Windows)
 
-1. Download `WarriorsReborn-v0.1.8-windows-x64.zip` from the release page and unzip it into any
-   folder (keep its files together).
+1. Download `WarriorsReborn-vX.Y.Z-windows-x64.zip` from the
+   [release page](https://github.com/mattiasribera/WarriorsReborn/releases/latest) and unzip it
+   into any folder (keep its files together).
 2. Run `warriors-launcher.exe`.
-3. In the first-run wizard, point it at **your own legally obtained** Xbox disc image (`.iso`) of
+3. In the first-run setup, point it at **your own legally obtained** Xbox disc image (`.iso`) of
    the **USA (NTSC) version** (the European PAL version is not supported, see Requirements).
    The launcher checks that it is The Warriors and copies the game files out of it once (about
    5.2 GB, next to the launcher by default). Your `.iso` is only read. Nothing is downloaded.
-4. Pick a preset (**Performance**, **Balanced**, **Quality** or **Ultra**; the launcher suggests one for your graphics card) and press **PLAY**.
+4. Pick a preset (the launcher suggests one for your graphics card) and press **PLAY**.
 
 If your browser or Windows blocks the download or the launcher (it is not code-signed yet), see
 [`docs/DOWNLOAD_WARNINGS.md`](docs/DOWNLOAD_WARNINGS.md) (English and Spanish).
@@ -143,13 +184,22 @@ Optional, not included: an HD texture pack (built with the tools in `tools/` fro
 runtime dumps from **your own** copy, see "Optional tools") and a button-icon pack (your own edited
 copy of the game's button-icon atlas, see `runtime/README.md`). Both are chosen in the launcher.
 
-Linux (from source): x86_64 with 32-bit glibc (`libc6:i386`), the 32-bit SDL2 library
-(`libsdl2-2.0-0:i386`) and a 32-bit Vulkan driver; run `launcher/build/warriors-launcher`.
+See [`runtime/README.md`](runtime/README.md) for the runtime's command line, controls and design
+notes.
 
-See [`launcher/README.md`](launcher/README.md) for every launcher setting and
-[`runtime/README.md`](runtime/README.md) for the runtime's command line, controls and design notes.
-Every game option you can type in the launcher's **Extra arguments** field is listed in
-[`docs/ARGUMENTS.md`](docs/ARGUMENTS.md).
+## Linux and Steam Deck
+
+The `WarriorsReborn-X.Y.Z-x86_64.AppImage` from the release page is one file with the launcher, the
+game runtime and its own 32-bit libraries (no game data). Make it executable, start it, and the
+launcher's setup asks for your game, as on Windows. A player confirmed it on a Steam Deck in both
+Desktop Mode and Game Mode, at about 60 fps with a 7 W power limit
+([issue #9](https://github.com/mattiasribera/WarriorsReborn/issues/9)).
+
+[`docs/LINUX.md`](docs/LINUX.md) covers desktop Linux, adding it to Steam on the Deck, controllers
+and troubleshooting. `make appimage` builds the AppImage from source.
+
+Linux without the AppImage (from source): x86_64 with 32-bit glibc (`libc6:i386`), the 32-bit SDL2
+library (`libsdl2-2.0-0:i386`) and a 32-bit Vulkan driver; run `launcher/build/warriors-launcher`.
 
 ## Verifying a download
 
@@ -159,12 +209,12 @@ check that a zip you downloaded was built by this repository's workflow, and tha
 `SHA256SUMS.txt` from the same release page:
 
 ```sh
-gh attestation verify WarriorsReborn-v0.1.8-windows-x64.zip --repo mattiasribera/WarriorsReborn
+gh attestation verify WarriorsReborn-vX.Y.Z-windows-x64.zip --repo mattiasribera/WarriorsReborn
 sha256sum -c SHA256SUMS.txt
 ```
 
 On Windows without these tools, compare the output of
-`certutil -hashfile WarriorsReborn-v0.1.8-windows-x64.zip SHA256` with `SHA256SUMS.txt`. The zip
+`certutil -hashfile WarriorsReborn-vX.Y.Z-windows-x64.zip SHA256` with `SHA256SUMS.txt`. The zip
 can also be rebuilt from source with `tools/package_release.py` (see `tools/README.md`).
 
 ## Code signing policy
@@ -271,8 +321,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, especially what can never be cont
 - *The Warriors* and all related names and marks are trademarks of their respective owners;
   "Xbox" is a trademark of Microsoft. They are used here only to identify the game and platform
   the runtime is compatible with.
-- Do not open issues or pull requests containing game files, extracted assets, screenshots of
-  game content or decompiled game code; they will be removed.
+- Do not open issues or pull requests containing game files, extracted assets or decompiled game
+  code; they will be removed. Screenshots that show a problem are welcome.
 
 ## Licence
 
