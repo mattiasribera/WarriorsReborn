@@ -1,4 +1,6 @@
-/* warriors-launcher [profiles.ini]
+/* warriors-launcher [--show-launcher] [profiles.ini]
+ *   --show-launcher               open the window even when "Start the game directly" is on (as
+ *                                 holding Shift while it starts does on Windows)
  *   --smoke <ini>                 load the profiles, draw a few frames, exit 0 (headless CI with
  *                                 SDL_VIDEODRIVER=dummy)
  *   --capture <page> <png> [ini]  draw one page off-screen (software renderer, no window) and
@@ -20,6 +22,11 @@
  *   --extract-iso <iso> <dir>     check the disc image's default.xbe, then extract the image into
  *                                 dir (files already there with the same size are skipped);
  *                                 exit 0 done, 1 failed, 3 not The Warriors or not a disc image
+ *   --prepare <dir> [--iso=<iso>] windowless setup step for RecompLauncher (recomplauncher.json):
+ *                                 --extract-iso into dir, printing "progress <0..1> <text>" lines;
+ *                                 "progress 1 Already built" and exit 0 when dir is already complete
+ *                                 (no --iso needed then); exit 0 done, 1 failed, 3 not The Warriors
+ *                                 (after a "wrong-input game <reason>" line)
  *   --dump-coney <game dir> <dir> load the Home's Coney Island art from the game folder and write
  *                                 its textures (wheel/neon/sign.png), the Home scene's baked
  *                                 images (home-wheel.png, home-neon0-3.png) and a mesh and scene
@@ -28,6 +35,8 @@
  * Play writes logs/<profile>-<time>.log next to the launcher. The background is the blurred boot
  * splash (or title image) of the profile's own game copy (titleimage.h), cached in the per-user
  * cache folder. */
+#include "ico_png.h"
+#include "autostart.h"
 #include "coney.h"
 #include "home_scene.h"
 #include "gui.h"
@@ -35,6 +44,7 @@
 #include "iso.h"
 #include "imgui.h"
 #include "png.h"
+#include "prepare.h"
 #include "theme.h"
 #include "titleimage.h"
 #include "uiscale.h"
@@ -44,6 +54,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -94,6 +105,19 @@ static bool select_profile(App &app, const std::string &name) {
     return true;
 }
 
+/* Waits for the game app_play started; the in-game "restart now" (exit code SM_EXIT_RESTART)
+ * starts the profile again. False when that restart could not start (err says why). */
+static bool wait_for_game(App &app, std::string *err) {
+    for (;;) {
+        child_wait(app.child);
+        printf("log: %s\nexit code: %d\n", app.log_path.c_str(), app.child.exit_code);
+        const bool again = app_after_exit(app, err);
+        if (!app.sync_note.empty()) printf("%s\n", app.sync_note.c_str());
+        if (!again) return err->empty();
+        printf("restart: profile %s started again with --skip-intro\n", app.run_profile.c_str());
+    }
+}
+
 static int headless(App &app, const std::string &mode, const std::string &profile) {
     if (!select_profile(app, profile)) return 2;
     if (mode == "--report") { /* the bug report of the profile's last log, as Copy report puts it on the clipboard */
@@ -117,19 +141,52 @@ static int headless(App &app, const std::string &mode, const std::string &profil
         fprintf(stderr, "play: %s\n", err.c_str());
         return 2;
     }
-    for (;;) {   /* the in-game "restart now" (exit code SM_EXIT_RESTART) starts the profile again */
-        child_wait(app.child);
-        printf("log: %s\nexit code: %d\n", app.log_path.c_str(), app.child.exit_code);
-        const bool again = app_after_exit(app, &err);
-        if (!app.sync_note.empty()) printf("%s\n", app.sync_note.c_str());
-        if (!again) {
-            if (err.empty()) break;
-            fprintf(stderr, "play: restart: %s\n", err.c_str());
-            return 2;
-        }
-        printf("restart: profile %s started again with --skip-intro\n", app.run_profile.c_str());
+    if (!wait_for_game(app, &err)) {
+        fprintf(stderr, "play: restart: %s\n", err.c_str());
+        return 2;
     }
     return app.child.exit_code;
+}
+
+/* #19 "Start the game directly": the controllers attached now, for the argv PLAY builds
+ * (launch_argv: a PlayStation pad picks the auto button icons), as the window's pad list has them. */
+static void scan_pads_for_launch(App &app) {
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) return;
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        if (!SDL_IsGameController(i)) continue;
+        PadView v;
+        v.connected = v.is_controller = true;
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        SDL_GameControllerType type = SDL_GameControllerTypeForIndex(i);
+        v.playstation = type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5;
+#endif
+        app.pads.push_back(v);
+    }
+    SDL_Quit();
+}
+
+/* #19 "Start the game directly": the selected profile started as PLAY does, without the window;
+ * the launcher waits in the background for the in-game settings and the in-game restart, as it
+ * does with its window open (or exits at once with "Close the launcher on PLAY"). False when the
+ * game did not start: the window opens with the reason in app.message. */
+static bool start_directly(App &app, int &exit_code) {
+    scan_pads_for_launch(app);
+    app.mod_prep_sync = true;   /* "Preparing mods" on this thread: no window to show it in */
+    std::string err;
+    if (!app_play(app, &err)) {
+        app.mod_prep_sync = false;
+        app.pads.clear();
+        app.message = trf(S::could_not_start, err.c_str());
+        return false;
+    }
+    if (app.dirty) app_save(app);   /* last_log, as the window saves it */
+    exit_code = 0;
+    if (app.quit) return true;
+    const bool ok = wait_for_game(app, &err);
+    if (app.dirty) app_save(app);
+    if (!ok) fprintf(stderr, "play: restart: %s\n", err.c_str());
+    exit_code = ok ? app.child.exit_code : 2;
+    return true;
 }
 
 static void imgui_init(float density = 1) {
@@ -151,12 +208,13 @@ extern const unsigned int mark_ico_size;
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
-/* The size x size 32-bit DIB entry of an .ico as top-down B G R A rows; false when it has none. */
+/* The size x size entry of an .ico (a PNG, or a 32-bit DIB) as top-down B G R A rows; false when it has none. */
 static bool ico_entry(const uint8_t *d, uint32_t n, int size, std::vector<uint8_t> &px) {
     const uint32_t count = n >= 6 ? (uint32_t)(d[4] | d[5] << 8) : 0, row = (uint32_t)size * 4;
     for (uint32_t i = 0; i < count && 6 + 16 * (i + 1) <= n; i++) {
         const uint8_t *e = d + 6 + 16 * i;
         uint32_t bytes = le32(e + 8), off = le32(e + 12);
+        if (e[0] == (size & 0xFF) && e[1] == (size & 0xFF) && off <= n && n - off >= bytes && icopng::decode(d + off, bytes, size, px)) return true;
         if (e[0] != (size & 0xFF) || e[1] != (size & 0xFF) || off > n || n - off < bytes || bytes < 40 + size * row) continue;
         const uint8_t *b = d + off;
         if (le32(b) != 40 || le32(b + 4) != (uint32_t)size || (b[14] | b[15] << 8) != 32) continue;
@@ -906,8 +964,13 @@ static int dump_coney(const std::string &disc_dir, const std::string &out_dir) {
 }
 
 int main(int argc, char **argv) {
+    const bool shift = shift_key_held();   /* first: Shift held while the launcher starts opens it (#19) */
     std::vector<std::string> args = utf8_args(argc, argv);
+    bool show_launcher = false;   /* --show-launcher: the window even with "Start the game directly" on */
+    if (args.size() >= 2 && args[1] == "--show-launcher") show_launcher = true, args.erase(args.begin() + 1);
     if (args.size() == 4 && args[1] == "--extract-iso") return extract_iso(args[2], args[3]);
+    if ((args.size() == 3 || args.size() == 4) && args[1] == "--prepare" && (args.size() == 3 || args[3].compare(0, 6, "--iso=") == 0))
+        return prepare_run(args[2], args.size() == 4 ? args[3].substr(6) : std::string(), stdout, stderr);
     if (args.size() == 4 && args[1] == "--dump-coney") return dump_coney(args[2], args[3]);
     if (args.size() >= 4 && args[1] == "--capture" && args.size() <= 5) {
         std::string ini = args.size() == 5 ? args[4] : path_join(launcher_home(), "warriors-launcher.ini");
@@ -916,6 +979,14 @@ int main(int argc, char **argv) {
         app_load(app, ini, path_join(launcher_home(), "logs"));
         return capture(app, args[2], args[3]);
     }
+    /* #14: started with a game's arguments (default.xbe first): the launcher was chosen as the game program. */
+    std::string first = args.size() >= 2 ? args[1] : "";
+    for (char &ch : first) ch = (char)std::tolower((unsigned char)ch);
+    if (first.size() >= 4 && first.compare(first.size() - 4, 4, ".xbe") == 0) {
+        fprintf(stderr, "warriors-launcher: started as the game program (with %s). In the launcher, set the game "
+                        "program to TheWarriors.exe, not warriors-launcher.exe.\n", args[1].c_str());
+        return 2;
+    }
     std::string mode, ini = path_join(launcher_home(), "warriors-launcher.ini"), profile;
     size_t i = 1;
     if (i < args.size() && args[i].compare(0, 2, "--") == 0) mode = args[i++];
@@ -923,9 +994,9 @@ int main(int argc, char **argv) {
     if (i < args.size()) profile = args[i++];
     bool known = mode.empty() || mode == "--smoke" || mode == "--print-argv" || mode == "--play" || mode == "--report";
     if (!known || i < args.size() || (!mode.empty() && args.size() < 3)) {
-        fprintf(stderr, "usage: warriors-launcher [profiles.ini] | --smoke <ini> | --print-argv <ini> [profile] |"
+        fprintf(stderr, "usage: warriors-launcher [--show-launcher] [profiles.ini] | --smoke <ini> | --print-argv <ini> [profile] |"
                         " --play <ini> [profile] | --report <ini> [profile] | --capture <page> <png> [ini] |"
-                        " --extract-iso <iso> <dir>\n");
+                        " --extract-iso <iso> <dir> | --prepare <dir> [--iso=<iso>]\n");
         return 2;
     }
     if (mode == "--smoke" && !is_file(ini)) {
@@ -938,6 +1009,11 @@ int main(int argc, char **argv) {
     for (const std::string &w : app.warnings) fprintf(stderr, "%s: %s\n", ini.c_str(), w.c_str());
     if (mode == "--print-argv" || mode == "--play" || mode == "--report") return headless(app, mode, profile);
     if (mode.empty()) app_sync_startup(app);   /* the window's start-up; --play merges in headless() */
+    if (mode.empty() && app.file.settings.start_directly &&
+        autostart_game(true, shift, show_launcher, app_autostart_checks_ok(app))) {
+        int code = 0;
+        if (start_directly(app, code)) return code;
+    }
     if (mode == "--smoke") printf("smoke: %zu profiles from %s\n", app.file.profiles.size(), ini.c_str());
     return run_gui(app, mode == "--smoke" ? SMOKE_FRAMES : 0);
 }

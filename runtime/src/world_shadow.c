@@ -137,6 +137,8 @@ int world_shadow_build(const WorldShadowConfig *c, const float wvp[4][4], const 
         for (int j = 0; j < 4; j++) o.world_to_map[i][j] = (float)light[i][j];
     }
     o.clearance = (float)(WORLD_SHADOW_ROOF / depth);
+    o.texel = (float)texel;
+    o.depth = (float)depth;
     const double gl = hypot(fwd[0], fwd[1]);
     o.ahead[0] = gl > 1e-6 ? (float)(fwd[0] / gl) : 1.0f;
     o.ahead[1] = gl > 1e-6 ? (float)(fwd[1] / gl) : 0.0f;

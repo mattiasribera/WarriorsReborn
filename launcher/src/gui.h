@@ -214,6 +214,8 @@ struct App {
     bool sync_jobs = false;             /* --capture: the workers' results are waited for */
 
     Child child;
+
+    GameLock game_lock;   /* held from PLAY until the game exits (#19: another launcher sees it running) */
     bool launched = false;
     std::string run_profile, log_path;
     /* "Run benchmark": the report file of the run in progress (bench_pending) or of the last one, and
@@ -265,6 +267,9 @@ void app_sync_startup(App &app);
 /* The game exited: its pending settings merged and saved; on the restart exit code (RestartPolicy)
  * the same profile started again with --skip-intro. True when it was started again. */
 bool app_after_exit(App &app, std::string *err);
+/* #19: nothing stops PLAY and nothing on Home asks first (first-run setup, the copy's checks, the
+ * crash-with-mods notice, a profiles file problem, a game a launcher started still running): "Start the game directly" may skip the window. */
+bool app_autostart_checks_ok(App &app);
 /* Play once with --no-mods added (Home's notice after a crash with mods); the profile is unchanged. */
 bool app_play_no_mods(App &app, std::string *err);
 /* Runs the selected profile with --bench (add_bench_args); the report is read when the game exits. */

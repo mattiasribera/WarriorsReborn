@@ -26,6 +26,10 @@ uses the same 32-bit `SDL2.dll`. The font (Inter, `third_party/inter`, SIL Open 
 embedded in the binary at build time (`tools/embed_files.py`, needs `python3`), so the launcher
 is one file; ship `third_party/inter/LICENSE.txt` with it as `licenses/Inter-LICENSE.txt`
 (see Third-party software).
+If a profile's game program is set to the launcher itself (`warriors-launcher.exe`), the launcher
+switches it to `TheWarriors.exe` in the same folder when there is one, and otherwise the Game page
+says "Wrong game program"; started with a game's arguments, the launcher prints that instead of its
+usage and exits with code 2.
 
 The icon of `warriors-launcher.exe`, `TheWarriors.exe` and the launcher window is the port's own
 spray-painted WR (no game artwork) on a steel tile: `assets/icon/wr-tile.ico` (16 to 256 px). The
@@ -35,7 +39,7 @@ are `assets/icon/wr.svg`; `wr-tile-1024.png` and `wr-bare-1024.png` are the full
 ## Run
 
 ```sh
-warriors-launcher [profiles.ini]
+warriors-launcher [--show-launcher] [profiles.ini] # --show-launcher: the window even with "Start the game directly"
 warriors-launcher --smoke <ini>                # draw a few frames and exit 0 (SDL_VIDEODRIVER=dummy for CI)
 warriors-launcher --print-argv <ini> [profile] # the argv Play starts, one argument per line
 warriors-launcher --play <ini> [profile]       # Play without the window; exits with the game's code
@@ -44,10 +48,25 @@ warriors-launcher --report <ini> [profile]     # print the bug report of the las
 warriors-launcher --capture <page> <png> [ini] # draw one page off-screen into a PNG (never writes the ini)
 warriors-launcher --extract-iso <iso> <dir>    # check and extract your disc image (exit 0 ok, 1 failed,
                                                # 3 not an Xbox image or not The Warriors)
+warriors-launcher --prepare <dir> [--iso=<iso>] # windowless setup step of third-party launchers (below)
 warriors-launcher --dump-coney <game dir> <dir> # write the Home's Coney Island art read from your game
                                                # (wheel/neon/sign.png, the Home scene's baked home-wheel.png and
                                                # home-neon0-3.png, coney.txt); exit 1 if a piece is missing
 ```
+
+Start the game directly (#19): with Options, "Start the game directly" on (`start_directly`, off by
+default), opening the launcher starts the selected profile right away, as PLAY does (the same argv,
+save backup, mods preparation and in-game settings), without showing the window. The launcher then
+waits in the background for the game's in-game settings and restart, or exits at once with "Close
+the launcher on PLAY". The window opens instead when Shift is held while the launcher starts
+(Windows), when it is started with `--show-launcher` (any system; on Linux this is the only way, as
+there is no window to read Shift from), and whenever PLAY would not start or Home has something to
+say first: the first-run setup, a game copy that fails its checks, the "game closed with mods on"
+notice, a profiles file that failed to load or had warnings, a game a launcher started still
+running, or a game that could not be started (the reason is shown). "Still running" is seen across
+launcher processes: PLAY takes a lock the game inherits (Windows: the named mutex
+`Local\WarriorsRebornGame`; Linux: `flock` on `game.lock` in the user data folder), so it holds
+until the game exits even when the launcher closed.
 
 In-game settings: PLAY passes the game, in its environment,
 `WARRIORS_PROFILE_INI` (this profiles file), `WARRIORS_PROFILE`, `WARRIORS_SETTINGS_PENDING`
@@ -127,7 +146,7 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
     them: it depends on the screen).
   - **Image**: widescreen, anti-aliasing, supersampling, FSR 1 upscaling (`--fsr`, off in every preset), temporal upscaling (`--taa-upscale`, FSR 2 style: `quality` in Balanced, `ultra` in Quality, `balanced` in Integrated graphics, off in Performance and Ultra; one upscaler at a time: picking one turns the other off), dynamic resolution ("Resolución dinámica (mantener 60 fps)" / "Dynamic resolution (hold 60 fps)", `--dynres auto`, shown with temporal upscaling: on in every preset that upscales), TAA sharpness (`--taa-sharpness`, a slider shown while TAA or temporal upscaling is on; presets leave it to the runtime default: 0.5 up to `ultra`, more at lower render sizes, 0.85 at `performance`), variable rate shading ("Sombreado de tasa variable (VRS)" / "Variable rate shading (VRS)", `--vrs auto`; on in Quality and Ultra, off in Performance, Balanced and Integrated graphics, where it saved less than its rate pass costs), texture filtering, sharpness, draw
     distance, sharp faces, HD movies, frames in flight.
-  - **Lighting**: lamp lights, fire light, neon glow, character lighting, per-pixel scene
+  - **Lighting**: lamp lights, fire light, fight details, neon glow, character lighting, per-pixel scene
     lighting, light shafts, volumetric fog.
   - **Shadows**: shadow quality, soft shadows, shadow range, contact shadows, ambient occlusion,
     shadows from street lamps.
@@ -157,13 +176,30 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
   quality Low, Medium or High: `--gtao-quality`; GTAO High in Quality, Classic when turned on in
   the other presets), contact shadows (`--contact-shadows`:
   a short soft shadow on the ground right under people and objects), puddles (under better rain,
-  shown while it is on: `--rain-hd-puddles`, puddles with drop ripples on the open wet street; on in Balanced and Quality; light reflections on wet streets, also under better rain: `--wet-light-streaks`, lamps and fires mirrored in the wet ground as long streaks; on in Quality; wet ground by material, also under better rain: `--materials`, each surface wet in its own way (asphalt glossy with puddles, dirt dark mud, grass barely wet), read from the game disc at each level load; on in Quality), damp streets (`--damp-streets`, shown with or without better rain: on dry nights asphalt gets a faint damp sheen that mirrors lamps, neon and fires, never indoors or while it rains, read from the game disc; on in Quality), neon reflections (`--neon-reflections`, shown while the neon glow is on: the glowing signs mirrored in their own colour on wet and damp streets, puddles included; on in Quality), lamp lights (`--lamp-lights`: street
+  shown while it is on: `--rain-hd-puddles`, puddles with drop ripples on the open wet street; on in Balanced and Quality; light reflections on wet streets, also under better rain: `--wet-light-streaks`, lamps and fires mirrored in the wet ground as long streaks; on in Quality; running and dripping rain water ("Agua de lluvia que corre y gotea" in Spanish), also under better rain: `--rain-water`, water running along the kerbs (with puddles) and drops falling from awnings and ledges that splash on the ground; wet footprints ("Huellas mojadas"), shown while puddles are on: `--wet-footprints`, characters who step in a puddle leave fading wet footprints; both on in Quality, Ultra and Integrated graphics; wet ground by material, also under better rain: `--materials`, each surface wet in its own way (asphalt glossy with puddles, dirt dark mud, grass barely wet), read from the game disc at each level load; on in Quality), damp streets (`--damp-streets`, shown with or without better rain: on dry nights asphalt gets a faint damp sheen that mirrors lamps, neon and fires, never indoors or while it rains, read from the game disc; on in Quality), neon reflections (`--neon-reflections`, shown while the neon glow is on: the glowing signs mirrored in their own colour on wet and damp streets, puddles included; on in Quality), lamp lights (`--lamp-lights`: street
   lamps, fire and neon light the world around them, with a strength slider while it is on:
-  `--lamp-lights-strength F`), per-pixel scene lighting ("Iluminación del escenario por píxel" in
+  `--lamp-lights-strength F`), flickering lamps ("Faroles que parpadean" in Spanish; `--lamp-flicker`: about
+  1 in 8 street lamps, always the same ones, flicker now and then, their light, shadows, fog and halo
+  together; on in Quality, Ultra and Integrated), per-pixel scene lighting ("Iluminación del escenario por píxel" in
   Spanish; `--world-lighting`: the lamp lights fall on walls, floors and buildings per pixel, following
   their surfaces, on top of the original baked light; Quality only), fire light ("Luz del fuego (tachos)"
   in Spanish; `--fire-light`: burning barrels add a warm flickering light to the scene and character
-  lighting; Quality only), real level lights ("Luces reales del nivel" in Spanish; `--level-lights`: the lamp,
+  lighting; Quality only), fight details ("Detalles de pelea" in Spanish; `--fight-fx`: sparks where a blow lands,
+  dust where someone falls and glossy HD blood that leaves small wet pools; on in Quality, Ultra and Integrated
+  graphics, applied on the next start from the in-game menu), hit impact ("Impacto en golpes fuertes" in Spanish;
+  `--hit-impact`: an instant of colour separation and a slight image jolt on combo finishers and heavy blows, the jolt
+  following the camera shake setting; on in Quality, Ultra and Integrated graphics, applied on the next start), lens
+  flares ("Destellos de lente" in Spanish, next to bloom; `--lens-flares`: long, slightly blue horizontal streaks from
+  street lamps, neon and fires in view; on in Quality and Ultra graphics, applied on the next start), wet in the rain and sweat in fights ("Mojados por la
+  lluvia" and "Sudor en las peleas" in Spanish, under character lighting; `--wet-chars`: clothes darker and hair and skin
+  glistening in the rain, drying under cover; `--fight-sweat`: each fighter's skin shines more the longer the fight, needs
+  realistic skin; Quality, Ultra and Integrated graphics, live in the in-game menu), fire smoke ("Humo del fuego" in Spanish; `--fire-smoke`: smoke rises from burning
+  barrels and other fires, warm from the flames underneath and grey higher up, with a short burst where flames
+  flare up; Quality, Ultra and Integrated graphics), fresh graffiti paint ("Pintura fresca en los graffitis" in Spanish;
+  `--fresh-paint`: a tag you spray looks wet and glossy, catching the street lights, with a few drips, and dries over
+  about a minute and a half; Quality, Ultra and Integrated graphics), broken glass on the street ("Vidrios rotos en la
+  calle" in Spanish; `--broken-glass`: bottle shards on the sidewalks and along the walls twinkle under the street lamps
+  as you move, and a bottle that breaks leaves its shards; Quality, Ultra and Integrated graphics), real level lights ("Luces reales del nivel" in Spanish; `--level-lights`: the lamp,
   character and scene lighting use every light the level places, with its own colour and reach, instead of the
   lamp glows, with a "low cost" toggle while it is on: `--level-lights-max 12`, the 12 nearest lights instead of
   32, for integrated GPUs; Quality turns it on without the low-cost toggle, Integrated graphics with it), shadows from street lamps ("Sombras de los faroles" in Spanish; `--lamp-shadows`:
@@ -171,9 +207,10 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
   shadows ("Sombras del escenario" in Spanish; `--world-shadows`: buildings, train tracks, fences and cars
   cast shadows along the level's moonlight, the same direction as the people's shadows, with a "low cost"
   toggle while it is on: `--world-shadows-size 1024`, for integrated GPUs; Quality turns it on with the full map, Integrated graphics with the 1024 map), light
+  soft shadow edges ("Bordes de sombra suaves" in Spanish; `--shadow-pcss`, shown while the lamp or world shadows are on: sharp at the contact, softer farther from the caster; off in every preset), light
   shafts ("Haces de luz" in Spanish; `--light-shafts`: street lamps hang a
   soft cone of light in the air, thicker in the rain, with a "low cost" toggle while it is on:
-  `--light-shafts-cheap`, a coarser pass for integrated graphics; Quality only), volumetric fog ("Niebla volumétrica"; `--volfog`: the light of lamps, burning barrels and neon signs seen in the damp night air, stopped by walls, thicker in the rain; replaces the light shafts while on; with its quality Low / Medium / High while it is on: `--volfog-quality`; Quality turns it on at High, Integrated graphics at Low), soft particles (`--soft-particles`: smoke, fire and dust fade where
+  `--light-shafts-cheap`, a coarser pass for integrated graphics; Quality only), volumetric fog ("Niebla volumétrica"; `--volfog`: the light of lamps, burning barrels and neon signs seen in the damp night air, stopped by walls, thicker in the rain; replaces the light shafts while on; with its quality Low / Medium / High while it is on: `--volfog-quality`; Quality turns it on at High, Integrated graphics at Low; and under it, smoky interiors ("Interiores con humo"; `--interior-smoke`: a thin cigarette haze hanging in bars and hideouts, thicker under the ceiling, that shows the lamps' beams; on in Quality, Ultra and Integrated graphics)), soft particles (`--soft-particles`: smoke, fire and dust fade where
   they meet the ground and walls; on only in Integrated graphics), the on-screen counter (in Interface, "Contador en pantalla" in Spanish: "Show counter" / "Mostrar contador"
   passes `--fps-overlay`, then any of "FPS", "Milliseconds per frame (16.6 ms)", "CPU usage (%)" and "GPU usage (%)"
   (`--fps-overlay-items`, FPS only when turned on here; CPU 100% = every logical core, GPU = the game's own GPU
@@ -192,6 +229,10 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
   1080p);
   enhanced sky (`--sky-hd`: a procedural night sky in each level's colours with stars, drifting
   clouds, a moon and lit windows on the distant skyline);
+  3D city skyline ("Horizonte de la ciudad en 3D" in Spanish; `--skyline-3d`, only with the enhanced
+  sky, its toggle greyed out without it: the flat skyline backdrop becomes rings of 3D buildings that
+  shift as you move, with lit windows, landmark towers with red beacons and a bridge; on in the
+  presets that turn on the enhanced sky);
   sharp text ("Texto nítido" in Spanish; on in every preset, `--no-sharp-fonts` when off: the
   menu, HUD, mission and subtitle letters rebuilt at 4x from the game's own font atlases, the
   button icons unchanged);
@@ -203,6 +244,10 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
   HUD: the health-bar style (Original, HD, HD Glass, Glass) and, for the HD styles, Customize
   (empty-part and fill opacity, frost, height). No higher frame rates and no frame
   interpolation: the runtime runs the game at 30 or 60 updates per second.
+  motion blur ("Desenfoque de movimiento" in Spanish; `--motion-blur`, off in every preset and not part of the
+  preset match: fast camera turns and moving scenery smear along their motion, and with temporal
+  anti-aliasing the characters too; nothing blurs on a still picture; the HUD stays sharp; a typed
+  `--motion-blur=F` strength stays in the extra arguments),
 - **Game**: the game files (status, "Install from a disc image (.iso)", "Open folder", "Run the
   setup wizard"; the game program, your game folder with the `default.xbe` check and the save
   folder, each with Browse on Windows, or on Linux when `zenity` is installed; a typed path's
@@ -265,7 +310,7 @@ choose Vs. in Quick Rumble). See "2-player" in `runtime/README.md`.
   PlayStation controller (SDL's PS3, PS4 or PS5 type) connected at launch gets `--texture-pack <glyph_packs>/ps-black`
   before the texture pack when the folder holds it, else `--pad-icons ps-black`, and a note under the icons says so.
 - **Options**: profiles (select, New, Duplicate, Rename, Delete); the launcher language, the
-  interface size (see below), "Close the launcher on PLAY" and "Show advanced options"; Save backups (see below); with the latter, renderer, present mode, typed resolution, render
+  interface size (see below), "Close the launcher on PLAY", "Start the game directly" (see Run) and "Show advanced options"; Save backups (see below); with the latter, renderer, present mode, typed resolution, render
   targets, audio and video backends, `--stats`, `--load-profile`, `--trace`, frame lock, rate fixes, spawn scale,
   warp, key map file and the command with Copy; and About.
 
@@ -408,13 +453,13 @@ puts draw distance and effect pools back to as shipped; **Balanced** adds tempor
 character lighting with realistic lighting and hair definition, without ambient occlusion or lamp lights; **Quality** adds MSAA 2x with TAA and temporal upscaling (`--taa-upscale ultra`: the scene at
 1477x831 for 1080p), texture filtering 16x, shadow quality High, soft shadows, shadow range, bloom,
 better rain with puddles, ambient occlusion (GTAO High), contact shadows, lamp lights, real level lights, per-pixel scene lighting,
-relief, the character materials, realistic lighting and hair definition, world shadows, volumetric fog, the cinematic look, the enhanced sky and sharp faces; **Ultra** is
+relief, the character materials, realistic lighting and hair definition, world shadows, volumetric fog, the cinematic look, the enhanced sky, sharp faces, fight details, wet characters and fight sweat; **Ultra** is
 Quality at full resolution (no upscaling) with the street lamps' character shadows (`--lamp-shadows`); **Integrated graphics**
 (shown between Performance and Balanced) is the profile tuned by hand on an Intel Iris Xe laptop (driver 101.6913, from about
 20-25 fps to 55-60): `--resolution 1600x900` (fullscreen keeps the display's mode and scales the game's 1600x900 into it),
 TAA with `--taa-upscale balanced` (941x529 for 900p) and `--dynres auto`, texture filtering 16x, soft shadows at shadow
 quality Normal with shadow range, Quality's lighting and materials (GTAO Medium, lamp lights, character, world and fire light,
-hair, skin, eyes and cloth, relief and parallax, real level lights with the 12-light cap, world shadows on the 1024 map, wet
+fight details, hair, skin, eyes and cloth, wet characters and fight sweat, relief and parallax, real level lights with the 12-light cap, world shadows on the 1024 map, wet
 light streaks and materials), volumetric fog at Low instead of the light shafts, soft particles, Balanced's draw distance and
 effects, the cinematic look and the enhanced sky, without MSAA, FSR 1, contact shadows, damp streets, neon reflections or
 lamp shadows. Measured on an RTX 2060
@@ -500,6 +545,19 @@ changed; no game files come with the port.
 - Names with path separators, drive colons or control characters, `.`/`..`, folder tables with
   loops or entries outside the table, folders nested more than 32 deep and data past the end
   of the image are refused with a plain error, before anything is written.
+
+`--prepare <dir> [--iso=<iso>]` is the same extraction as a windowless setup step for third-party
+launchers (RecompLauncher's `prepare` in the release's `recomplauncher.json`). Nothing changes
+unless it is given. It prints `progress <0..1> <text>` lines while it works (the number never goes
+down), then `progress 1 Your disc is set up`, and exits 0. It never asks anything. When `<dir>` was
+already extracted completely (a run that finished leaves `<dir>/.warriors-prepared`, and
+`default.xbe` must still be The Warriors) it prints `progress 1 Already built` and exits 0 without
+reading the image, so `--iso` may be left out (or point at a file that is gone). A folder without
+the marker is a half-run (cancelled setup, killed process): the marker is removed first and the
+missing or cut-off files are extracted again, as `--extract-iso` resumes. Not The Warriors, or not
+a disc image: `wrong-input game <reason>` on stdout (the line RecompLauncher shows next to the disc
+picker), the reason on stderr, exit 3; any other failure (no space, write error) prints the
+reason on stderr and exits 1. `--extract-iso` and its output are unchanged.
 
 The game runs in its own folder. Relative paths in a profile are relative to that folder, and a
 relative game executable path is relative to the launcher's folder.
@@ -625,6 +683,8 @@ frame_lock = false
 | `rain_hd` | `--rain-hd` | `false` |
 | `rain_puddles` | `--rain-hd-puddles` (only with `--rain-hd`) | `false` |
 | `wet_light_streaks` | `--wet-light-streaks` (only with `--rain-hd`; `--wet-light-streaks-strength F` and `--wet-light-streaks-cap N` stay in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
+| `rain_water` | `--rain-water` (only with `--rain-hd`; Display > Effects, under Better rain; on in Quality, Ultra and Integrated graphics) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `wet_footprints` | `--wet-footprints` (only with `--rain-hd` and `--rain-hd-puddles`; Display > Effects, under Better rain; on in Quality, Ultra and Integrated graphics) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
 | `materials` | `--materials` (only with `--rain-hd`; `--materials-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `damp_streets` | `--damp-streets` (Display > Effects, Damp streets; with or without `--rain-hd`; `--damp-streets-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `neon_reflections` | `--neon-reflections` (Display > Effects, Neon reflections; passed only with `neon_glow`; `--neon-reflections-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
@@ -634,6 +694,7 @@ frame_lock = false
 | `ssao_mode`, `gtao_quality` | with `ssao`: `--ssao-mode gtao` (`classic` is left out), then `--gtao-quality low\|medium` with GTAO (`high` is left out) | `classic`, `high` |
 | `ssgi`, `ssgi_quality`, `ssgi_strength` | `--ssgi low\|medium\|high` (Display > Lighting, Bounce lighting (SSGI)) only with `ssao` in GTAO mode (otherwise left out and the row says it needs GTAO), then `--ssgi-strength 0.1-3` when the strength is set | `false`, `medium`, `-1` (left out: the runtime's 1); off in every preset |
 | `lamp_lights`, `lamp_lights_strength` | `--lamp-lights`, then `--lamp-lights-strength 0.1-3` when the strength is set | `false`, `-1` (left out: the runtime's 1) |
+| `lamp_flicker` | `--lamp-flicker` (Display > Lighting, Flickering lamps; passed on its own, right after the lamp lights; it shows with any of the lamp lighting effects; changes live from the in-game menu) | `false`; on in Quality, Ultra and Integrated (a profile saved as one of them without the key loads with it on) |
 | `world_lighting` | `--world-lighting` (`--world-lighting-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `normal_maps` | `--normal-maps` (Display > Lighting, Relief; on in Quality only), plus `--texture-pack <install>/relief-pack` as the last texture pack when that folder exists next to the game and is not listed yet; without the folder neither is passed and the toggle says so (`--normal-strength F`, `--specular-strength F` and `--normal-baked F` stay in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `dry_highlights` | `--dry-highlights` (Display > Lighting, Metal and glass highlights, shown under Relief while it is on; on in Quality only): cars, shop windows, metal shutters, fences and signs catch the lights with bright, tight highlights, from the material that `tools/material_shine.py` writes into the relief pack (a pack without it draws as before; `--dry-highlights-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
@@ -641,15 +702,26 @@ frame_lock = false
 | `skin` | `--skin` (Display > Lighting, Realistic skin, shown under Character lighting next to Better hair while it is on and passed only with it; on in Quality only): the characters' skin lets the lamps, fire and level lights through the ears and edges with the light behind them (red), gets a warm shadow edge, a light sweat sheen (more on the face) and deeper creases (the skin is found in each character's texture on your computer; `--skin-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `eyes` | `--eyes` (Display > Lighting, Realistic eyes, shown under Character lighting after Realistic skin while it is on and passed only with it; on in Quality only): the characters' eyes catch a small, sharp, wet glint of the lamps, fire and level lights over an eyeball, a faint catchlight as bright as the scene's own light, and slightly darker lid edges (the eyes are found in each character's texture on your computer; `--eyes-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `cloth` | `--cloth` (Display > Lighting, Clothing materials, shown under Character lighting after Realistic eyes while it is on and passed only with it; on in Quality only): the characters' clothes react to the lights by material: leather (the vests) with a glossy highlight broken by its creases, denim with a low sheen and a fine weave, cotton matte (the clothes are classified in each character's texture on your computer; `--cloth-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
+| `wet_chars` | `--wet-chars` (Display > Lighting, Wet in the rain / "Mojados por la lluvia", shown under Character lighting after Clothing materials while it is on and passed only with it; on in Quality, Ultra and Integrated graphics; live in the in-game menu): in the rain the characters soak in over a few seconds, their clothes darker and their hair and skin glistening, and dry slowly under cover or indoors | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `fight_sweat` | `--fight-sweat` (Display > Lighting, Sweat in fights / "Sudor en las peleas", after Wet in the rain, disabled without Realistic skin and passed only with Character lighting and Realistic skin; on in Quality, Ultra and Integrated graphics; live in the in-game menu): each fighter's skin gains a sweaty sheen the longer the fight goes on and dries after it | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
 | `char_pbr` | `--char-pbr` (Display > Lighting, Realistic lighting, shown under Character lighting after Clothing materials while it is on and passed only with it; on in Quality, Ultra and Balanced): key, fill and rim lights shape the characters, also away from lamps, with materials from the character maps; at launch the `char-maps` folder next to the game (else `char-maps-all`) is added as a `--texture-pack` before the relief pack (the first pack holding a map wins), with `--normal-maps` when the command line has none. Without the folder the toggle is shown off and disabled ("Needs the character maps folder (char-maps).") and neither `--char-pbr` nor Hair definition is passed; when the runtime's 8 texture packs are already listed the folder is left out the same way (logged once on stderr). A typed `--char-pbr` moves here; `--char-pbr-strength F` stays in Extra arguments | `false` (a profile saved as Quality, Ultra or Balanced without the key loads with it on) |
 | `char_hair` | `--char-hair --char-hair-shells 0` (Display > Lighting, Hair definition, under Realistic lighting and passed only with it, disabled without it; on in Quality, Ultra and Balanced): each character keeps its original painted hair, shaded along its strands, with no extra hair layers. A typed `--char-hair` stays in Extra arguments (alone it means the runtime's hair layers) | `false` (a profile saved as Quality, Ultra or Balanced without the key loads with it on) |
 | `parallax` | `--parallax` (Display > Lighting, Parallax relief, shown under Relief while it is on; on in Quality only): brick, cobbles, stone and wooden planks sink in and shift in 3D as the camera moves, from the height that `tools/parallax_height.py` writes into the relief pack's normal maps (a pack without it draws as before; `--parallax-depth F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
 | `fire_light` | `--fire-light` (`--fire-light-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on) |
+| `fight_fx` | `--fight-fx` | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `hit_impact` | `--hit-impact` | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `lens_flares` | `--lens-flares` | `false` (a profile saved as Quality or Ultra graphics without the key loads with it on) |
+| `fresh_paint` | `--fresh-paint` (Display > Lighting, Fresh graffiti paint; on in Quality, Ultra and Integrated graphics; `--fresh-paint-dry SEC` stays in Extra arguments) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `broken_glass` | `--broken-glass` (Display > Lighting, Broken glass on the street; on in Quality, Ultra and Integrated graphics) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
+| `fire_smoke` | `--fire-smoke` (Display > Lighting, Fire smoke; on in Quality, Ultra and Integrated graphics; `--fire-smoke-density F` stays in Extra arguments) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
 | `level_lights`, `level_lights_cheap` | `--level-lights`, then `--level-lights-max 12` when cheap is set (another `--level-lights-max N` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on), `false` |
 | `lamp_shadows` | `--lamp-shadows` (`--lamp-shadows-strength F` stays in Extra arguments) | `false` (a profile saved as Ultra without the key loads with it on) |
+| `rt_shadows`, `rt_world_shadows`, `rt_reflections` | `--rt-shadows` (Display > Shadows, Ray-traced shadows (RTX), under the lamp shadows; passed only with `lamp_shadows` and the 64-bit renderer), `--rt-world-shadows on` (shown under it; passed only with `rt_shadows`), `--rt-reflections` (Ray-traced reflections (RTX), shown under it; enabled and passed only with `rt_shadows`, `reflections` = `sssr` and `rain_hd` or `damp_streets`, otherwise the row says what it needs; [docs/RT_REFLECTIONS.md](../docs/RT_REFLECTIONS.md)) | `false` (every preset; not part of the preset match) |
 | `world_shadows`, `world_shadows_low` | `--world-shadows`, then `--world-shadows-size 1024` when low (`--world-shadows-strength F` and `--world-shadows-range M` stay in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on), `false` |
+| `shadow_pcss` | `--shadow-pcss`, only with `lamp_shadows` or `world_shadows` on (`--shadow-pcss-size F` stays in Extra arguments) | `false` |
 | `light_shafts`, `light_shafts_cheap` | `--light-shafts`, then `--light-shafts-cheap` when set (`--light-shafts-strength F` stays in Extra arguments) | `false` (a profile saved as Quality without the key loads with it on), `false` (no preset sets it; not part of the preset match) |
 | `volfog`, `volfog_quality` | `--volfog --volfog-quality Q` (Display: "Volumetric fog" / "Niebla volumétrica" with its quality Low / Medium / High; Q is `high` when the key is empty; `--volfog-strength F` stays in Extra arguments; the runtime skips `--light-shafts` while it runs) | `false` (on in Quality; a profile saved as Quality without the key loads with it on), empty = high (not part of the preset match) |
+| `interior_smoke` | `--interior-smoke` (only with `volfog`; Display > Effects, under Volumetric fog: "Smoky interiors" / "Interiores con humo"; on in Quality, Ultra and Integrated graphics) | `false` (a profile saved as Quality, Ultra or Integrated graphics without the key loads with it on) |
 | `neon_glow`, `neon_glow_strength` | `--neon-glow`, then `--neon-glow-strength 0.1-3` when the strength is set | `false`, `-1` (left out: the runtime's 1.25) |
 | `neon_masks` | `--texture-pack DIR` after the texture pack, only with `neon_glow` (presets set `<install>/neon-masks` when it exists) | empty |
 | `soft_particles_opt_in` | `--soft-particles` (`--soft-particles-distance F` stays in Extra arguments) | `false` |
@@ -657,6 +729,7 @@ frame_lock = false
 | `fps_overlay_items` | `--fps-overlay-items LIST` (`fps,ms,cpu,gpu` subset in that order; passed only when not `fps,ms`; empty = an older profile: FPS and ms) | empty |
 | `fps_overlay_corner` | `--fps-overlay-corner C` (`tl`, `tr`, `bl`, `br`; passed only when not `tl`) | empty (`tl`) |
 | `sky_hd` | `--sky-hd` | `false` |
+| `skyline_3d` | `--skyline-3d`, passed only with `sky_hd` (Display, 3D city skyline; on in Quality, Ultra, Balanced and Integrated graphics) | `false` (a profile saved as Quality, Ultra, Balanced or Integrated before the key existed loads with it on and keeps its preset) |
 | `sharp_fonts` | `--no-sharp-fonts` when `false` (the runtime's default is on) | `true` (a profile saved without the key loads with it on) |
 | `sharp_faces` | `--sharp-faces` | `false` |
 | `spray_time` | `--spray-time 100-200` | `110` |
@@ -666,7 +739,7 @@ frame_lock = false
 | `script_fixes` | `--no-script-fixes` when `false` | `true` |
 | `smart_allies` | `--smart-allies` (Game page, Gameplay: "Smarter allies"; off in every preset, not part of the preset match) | `false` |
 | `enemy_tactics` | `--enemy-tactics` (Game page, Gameplay: "Smarter enemies"; off in every preset, not part of the preset match) | `false` |
-| `gpu_vertex_programs` | `auto`: nothing, except `--no-gpu-vertex-programs` on a card detected as tier T0 (`gpu_tier = t0`; integrated graphics are always T0), with FSR off, whose GPU already limits the frame rate at full resolution (an Intel integrated-graphics laptop sat at 100% GPU with the pre-pass taking 4-14 ms), so the world's vertex programs stay on the CPU there; with FSR on nothing is added (the same laptop at FSR quality: CPU vertex programs 10-15 ms -> 0.02 ms per frame, 60 FPS); `on`: `--gpu-vertex-programs`; `off`: `--no-gpu-vertex-programs`. No control in the window: set the key, or type either flag in Extra arguments (it wins) | `auto` |
+| `gpu_vertex_programs` | `auto`: nothing, so the runtime default (on) holds on every card, integrated graphics included (an Intel Iris Xe without an upscaler spent a median 40 ms of CPU per frame on the world's vertex programs, 91 ms at worst, while its GPU worked 6.8 ms); `on`: `--gpu-vertex-programs`; `off`: `--no-gpu-vertex-programs`. No control in the window: set the key, or type either flag in Extra arguments (it wins) | `auto` |
 | `preset` | written by the launcher: `laptop`, `integrated`, `balanced`, `gaming`, `ultra` or `custom` (the preset the settings match; an unknown key loads as `custom` with its values intact) | |
 | `extra_args` | appended as typed (`"..."` groups, backslashes are literal) | empty |
 
@@ -696,7 +769,7 @@ the last word. Loading a profile moves the options a control now covers (`--sim6
 `--no-sim60`, `--hud-hd-glass`, `--supersample N`, `--shadow-scale N`, `--shadow-soft`,
 `--shadow-range`, `--no-shadow-range`,
 `--frames-in-flight N`, `--sharpen N`, `--bloom`, `--no-bloom`, `--bloom-strength F`, `--rain-hd`, `--no-rain-hd`, `--ssao`, `--no-ssao`, `--ssao-strength F`, `--ssao-mode M`, `--gtao-quality Q`,
-`--taa`, `--no-taa`, `--frame-gen`, `--no-frame-gen`, `--anim-interp`, `--no-anim-interp`, `--soft-particles`, `--no-soft-particles`, `--fps-overlay`, `--no-fps-overlay`, `--fps-overlay-items LIST`, `--fps-overlay-corner C`, `--sky-hd`, `--no-sky-hd`, `--sharp-fonts`, `--no-sharp-fonts`, `--sharp-faces`, `--no-sharp-faces`, `--audio-hrtf`, `--no-audio-hrtf`, `--audio-air`, `--no-audio-air`, `--audio-occlusion`, `--no-audio-occlusion`, `--audio-reverb-geo`, `--no-audio-reverb-geo`, `--neon-glow`, `--no-neon-glow`, `--neon-glow-strength F`, `--fx-scale N`, `--spray-time N`, `--dialogue-volume DB`, `--music-volume DB`, `--sfx-volume DB`, `--text-fixes`, `--no-text-fixes`, `--script-fixes`, `--no-script-fixes`) out of
+`--taa`, `--no-taa`, `--frame-gen`, `--no-frame-gen`, `--anim-interp`, `--no-anim-interp`, `--soft-particles`, `--no-soft-particles`, `--fps-overlay`, `--no-fps-overlay`, `--fps-overlay-items LIST`, `--fps-overlay-corner C`, `--sky-hd`, `--no-sky-hd`, `--skyline-3d`, `--no-skyline-3d`, `--sharp-fonts`, `--no-sharp-fonts`, `--sharp-faces`, `--no-sharp-faces`, `--audio-hrtf`, `--no-audio-hrtf`, `--audio-air`, `--no-audio-air`, `--audio-occlusion`, `--no-audio-occlusion`, `--audio-reverb-geo`, `--no-audio-reverb-geo`, `--neon-glow`, `--no-neon-glow`, `--neon-glow-strength F`, `--fx-scale N`, `--spray-time N`, `--dialogue-volume DB`, `--music-volume DB`, `--sfx-volume DB`, `--text-fixes`, `--no-text-fixes`, `--script-fixes`, `--no-script-fixes`) out of
 `extra_args` into their keys, and the command line stays the same (tested with the validated
 Windows command). The `soft_particles` key saved before v0.1.4 (when the Quality preset turned
 soft particles on) is ignored and not written back, so such a profile loads with soft particles off
@@ -706,7 +779,8 @@ after another `--hud` option, whose order matters.
 `[launcher]` keeps `selected` (the profile), `setup_done` (`0` opens the wizard), the Play
 page's `close_on_start`, `show_advanced`, the `last_page` shown, the `last_log` written, `crash_seen`
 (the crashed-with-mods log whose Home notice was answered, written when set), and
-`backup_saves` (`true`), `backup_count` (`5`, 1-20), `ui_scale` (`auto`) and `perf_overlay_asked` (`false`), written only when
+`backup_saves` (`true`), `backup_count` (`5`, 1-20), `ui_scale` (`auto`), `perf_overlay_asked` (`false`) and `start_directly`
+(`false`, "Start the game directly"), written only when
 changed. Once a graphics card was detected it also keeps the detection: `gpu_id`
 (`vendor:device:driver`, e.g. `10de:1f08:566.36`), `gpu_name`, `gpu_driver`, `gpu_tier` (`t0`-`t3`
 or `unknown`), `gpu_recommended` (a preset key), `gpu_vram_mb`, `gpu_budget_mb`, `gpu_bc` (`1`, `0`,

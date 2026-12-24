@@ -324,6 +324,7 @@ void hle_audio_set_occluder(int (*walls)(const float lis[3], const float src[3])
 /* Steam Audio: the level's geometry (src/acoustics.c) before the wall map. */
 static int (*geo_occluder)(uint32_t key, const float lis[3], const float src[3], float *gain, float *lp, float pos[3]);
 void (*hle_audio_listener_hook)(const float pos[3], const float front[3], const float top[3]);
+void (*hle_audio_cue_hook)(uint32_t index, const float pos[3]);
 void hle_audio_set_geo_occluder(int (*q)(uint32_t key, const float lis[3], const float src[3], float *gain, float *lp, float pos[3])) { geo_occluder = q; }
 /* The geometry's gain and one-pole for source key at src now, and where it seems to come from (*pos),
  * eased like the wall count (the apparent position as its offset from the source). 0, or -1 when the
@@ -718,6 +719,10 @@ static void cue_play(HleObj *c) {
     c->paused = 0;              /* playing a cue paused while prepared starts it */
     c->paused_voices = 0;
     cue_apply_3d(c);
+    if (c->is3d && hle_audio_cue_hook) {   /* --broken-glass: where a bottle breaks */
+        const HleObj *src = obj_get(c->source, OBJ_SOURCE);
+        if (src && src->has_pos) hle_audio_cue_hook(c->index, src->pos);
+    }
     if (c->is3d && hle_audio_log_limit > 0) {
         HleObj *src = obj_get(c->source, OBJ_SOURCE);
         float d = -1;

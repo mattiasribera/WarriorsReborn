@@ -1,5 +1,6 @@
 /* --sky-hd: see sky.h. */
 #include "sky.h"
+#include "skyline3d.h"
 #include <math.h>
 #include <string.h>
 
@@ -7,6 +8,8 @@ int sky_arg(SkyConfig *c, const char *opt, const char *val) {
     (void)val;
     if (!strcmp(opt, "--sky-hd")) c->on = 1;
     else if (!strcmp(opt, "--no-sky-hd")) c->on = 0;
+    else if (!strcmp(opt, "--skyline-3d")) c->city = 1;
+    else if (!strcmp(opt, "--no-skyline-3d")) c->city = 0;
     else return 0;
     return 1;
 }
@@ -194,4 +197,68 @@ void sky_skyline_build(const SkyPalette *pal, uint32_t shade, float rain, float 
     out->haze_dist = SKY_HAZE_DIST;
     out->windows = 1 - 0.4f * rain;
     out->seconds = seconds;
+}
+
+/* ---- --skyline-3d placement and parameters ---- */
+
+int sky_city_anchor(const RVertex *v, uint32_t n, SkyCityAnchor *out) {
+    if (!v || n < 3) return 0;
+    float lo[3], hi[3];
+    for (int j = 0; j < 3; j++) lo[j] = hi[j] = v[0].tex[2][j];
+    for (uint32_t i = 1; i < n; i++)
+        for (int j = 0; j < 3; j++) {
+            const float q = v[i].tex[2][j];
+            lo[j] = q < lo[j] ? q : lo[j];
+            hi[j] = q > hi[j] ? q : hi[j];
+        }
+    const float rx = 0.5f * (hi[0] - lo[0]), ry = 0.5f * (hi[1] - lo[1]), r = rx > ry ? rx : ry;
+    if (!(r >= SKY_CITY_MIN_RADIUS)) return 0;
+    out->centre[0] = 0.5f * (lo[0] + hi[0]);
+    out->centre[1] = 0.5f * (lo[1] + hi[1]);
+    out->centre[2] = lo[2];
+    out->radius = r;
+    out->height = hi[2] - lo[2];
+    return 1;
+}
+
+int sky_city_build(const SkyCityAnchor *a, const SkyPalette *pal, uint32_t shade, const float view[16], const float proj[16], float rain, float seconds,
+                   RSkyline3d *out) {
+    /* A perspective projection without skew, as sky_build: w = z_view x P11. */
+    if (!(proj[0] > 0) || !(proj[5] > 0) || proj[11] == 0 || proj[15] != 0 || !(a->radius > 0)) return 0;
+    rain = rain < 0 ? 0 : rain > 1 ? 1 : rain;
+    RSkyline3d s;
+    memset(&s, 0, sizeof s);
+    s.scale_u = a->radius / SKY3D_REF_RADIUS;
+    float up = a->height / a->radius / SKY3D_REF_HEIGHT_RATIO;
+    up = up < SKY_CITY_UP_MIN ? SKY_CITY_UP_MIN : up > SKY_CITY_UP_MAX ? SKY_CITY_UP_MAX : up;
+    s.scale_v = s.scale_u * up;
+    /* placement (row vectors): world = design x diag(su, su, sv) + centre */
+    float m[16] = {0};
+    m[0] = m[5] = s.scale_u;
+    m[10] = s.scale_v;
+    m[12] = a->centre[0];
+    m[13] = a->centre[1];
+    m[14] = a->centre[2];
+    m[15] = 1;
+    /* the projection with a depth range of its own: z_clip = A z_view + B with w = P11 z_view, so that
+     * z / w goes from 0 at view distance n to 1 at f (A = P11 f / (f - n), B = -n f / (f - n)) */
+    float p[16];
+    memcpy(p, proj, sizeof p);
+    const float n = SKY_CITY_NEAR, f = SKY_CITY_FAR_MUL * s.scale_u * SKY3D_OUTER_RADIUS;
+    p[2] = p[6] = 0;
+    p[10] = proj[11] * f / (f - n);
+    p[14] = -n * f / (f - n);
+    float mv[16];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) mv[4 * i + j] = m[4 * i] * view[j] + m[4 * i + 1] * view[4 + j] + m[4 * i + 2] * view[8 + j] + m[4 * i + 3] * view[12 + j];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) s.clip[4 * i + j] = mv[4 * i] * p[j] + mv[4 * i + 1] * p[4 + j] + mv[4 * i + 2] * p[8 + j] + mv[4 * i + 3] * p[12 + j];
+    s.facade = shade_color(pal->silhouette, shade);
+    s.glow = s.haze = shade_color(pal->ramp[0], shade);
+    s.haze_max = SKY_CITY_HAZE_MAX + (SKY_CITY_HAZE_RAIN - SKY_CITY_HAZE_MAX) * rain;
+    s.haze_dist = SKY_CITY_HAZE_DIST * s.scale_u;
+    s.windows = 1 - 0.4f * rain;
+    s.seconds = seconds;
+    *out = s;
+    return 1;
 }

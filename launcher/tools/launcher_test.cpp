@@ -5,6 +5,7 @@
  * textures and XBE sections. No game data. Run from any folder; scratch files
  * go to launcher/build/test-scratch (next to this binary). */
 #include "../src/async.h"
+#include "../src/autostart.h"
 #include "../src/backup.h"
 #include "../src/command.h"
 #include "../src/gpu.h"
@@ -15,6 +16,7 @@
 #include "../src/padmap.h"
 #include "../src/platform.h"
 #include "../src/png.h"
+#include "../src/prepare.h"
 #include "../src/profile.h"
 #include "../src/report.h"
 #include "../src/titleimage.h"
@@ -314,8 +316,8 @@ static void test_recommended(const std::string &scratch) {
                              "--texture-pack", path_join(inst, "neon-masks"),
                              "--resolution", "1920x1080", "--widescreen", "--fullscreen", "--msaa", "2", "--taa", "--aniso", "16",
                              "--stats", "--sim60", "--hud-hd-glass", "--taa-upscale", "ultra", "--dynres", "auto", "--vrs", "auto",
-                             "--shadow-scale", "2", "--shadow-soft", "--shadow-range", "--bloom", "--rain-hd", "--rain-hd-puddles", "--wet-light-streaks", "--materials", "--damp-streets", "--ssao", "--ssao-mode", "gtao",
-                             "--contact-shadows", "--lamp-lights", "--neon-glow", "--neon-reflections", "--char-lighting", "--hair", "--skin", "--eyes", "--cloth", "--char-pbr", "--char-hair", "--char-hair-shells", "0", "--world-lighting", "--normal-maps", "--dry-highlights", "--parallax", "--fire-light", "--level-lights", "--world-shadows", "--light-shafts", "--volfog", "--volfog-quality", "high", "--filmic", "--auto-exposure", "--cutscene-dof", "--sky-hd", "--sharp-faces", "--skip-intro"});
+                             "--shadow-scale", "2", "--shadow-soft", "--shadow-range", "--bloom", "--rain-hd", "--rain-hd-puddles", "--wet-light-streaks", "--rain-water", "--wet-footprints", "--materials", "--damp-streets", "--ssao", "--ssao-mode", "gtao",
+                             "--contact-shadows", "--lamp-lights", "--lamp-flicker", "--neon-glow", "--neon-reflections", "--char-lighting", "--hair", "--skin", "--eyes", "--cloth", "--wet-chars", "--fight-sweat", "--char-pbr", "--char-hair", "--char-hair-shells", "0", "--world-lighting", "--normal-maps", "--dry-highlights", "--parallax", "--fire-light", "--fight-fx", "--hit-impact", "--lens-flares", "--fire-smoke", "--fresh-paint", "--broken-glass", "--level-lights", "--world-shadows", "--light-shafts", "--volfog", "--volfog-quality", "high", "--interior-smoke", "--filmic", "--auto-exposure", "--cutscene-dof", "--sky-hd", "--skyline-3d", "--sharp-faces", "--skip-intro"});
     CHECK(join(a) == want, "recommended: validated command line (%s)", display_command(a, false).c_str());
 
     Profile q = recommended_profile(path_join(scratch, "no-packs"));
@@ -465,6 +467,38 @@ static void test_find_game_exe(const std::string &scratch) {
     CHECK(find_game_exe({here, up}, false).empty(), "find exe: POSIX looks for xbrun only");
     write_file(path_join(up, "xbrun"), "#!/bin/sh\n");
     CHECK(find_game_exe({here, up}, false) == path_join(up, "xbrun"), "find exe: POSIX xbrun one folder up");
+}
+
+/* #14: the game program field pointed at warriors-launcher.exe, so Play started the launcher with
+ * the game's arguments and it only printed its usage. The check names that case, and loading the
+ * profile points it back at the game program next to it when there is one. */
+static void test_launcher_as_game(const std::string &scratch) {
+    std::string dir = path_join(scratch, "selfpath");
+    make_dir(dir);
+    for (const char *n : {"TheWarriors.exe", "xbrun.exe", "warriors-launcher.exe"}) std::remove(path_join(dir, n).c_str());
+    write_file(path_join(dir, "warriors-launcher.exe"), "MZ");
+    CHECK(is_launcher_exe(path_join(dir, "warriors-launcher.exe")) && is_launcher_exe("C:\\W\\Warriors-Launcher.EXE") &&
+              is_launcher_exe("/opt/w/warriors-launcher"), "launcher as game: the launcher's names, any case");
+    CHECK(!is_launcher_exe(path_join(dir, "TheWarriors.exe")) && !is_launcher_exe("xbrun.exe") && !is_launcher_exe(""),
+          "launcher as game: game programs are not the launcher");
+
+    Profile p;
+    p.xbrun = path_join(dir, "warriors-launcher.exe");
+    CopyCheck c = check_copy(p);
+    CHECK(!c.xbrun_ok && c.xbrun_is_launcher && !c.ready(), "launcher as game: check fails and says why");
+    CHECK(!repair_launcher_as_game(p, dir, true) && p.xbrun == path_join(dir, "warriors-launcher.exe"),
+          "launcher as game: nothing to switch to, profile unchanged");
+    write_file(path_join(dir, "TheWarriors.exe"), "MZ");
+    CHECK(repair_launcher_as_game(p, dir, true) && p.xbrun == path_join(dir, "TheWarriors.exe"),
+          "launcher as game: switched to TheWarriors.exe next to it (%s)", p.xbrun.c_str());
+    c = check_copy(p);
+    CHECK(c.xbrun_ok && !c.xbrun_is_launcher, "launcher as game: the repaired path checks out");
+    CHECK(!repair_launcher_as_game(p, dir, true) && p.xbrun == path_join(dir, "TheWarriors.exe"),
+          "launcher as game: a game program is left alone");
+
+    p.xbrun = "warriors-launcher.exe";   /* relative: against the launcher's folder, kept relative */
+    CHECK(repair_launcher_as_game(p, dir, true) && p.xbrun == "TheWarriors.exe",
+          "launcher as game: a relative path stays relative (%s)", p.xbrun.c_str());
 }
 
 /* The AppImage (tools/appimage): WARRIORS_DATA_DIR moves the game's folder (relative profile paths,
@@ -965,15 +999,15 @@ static void test_presets(const std::string &scratch) {
     Profile g;
     apply_preset(g, Preset::Gaming, inst);
     CHECK(opts(g) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
-                     "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--taa-upscale|ultra|--dynres|auto|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
-                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
+                     "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--taa-upscale|ultra|--dynres|auto|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--rain-water|--wet-footprints|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
+                     "--contact-shadows|--lamp-lights|--lamp-flicker|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--wet-chars|--fight-sweat|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--fight-fx|--hit-impact|--lens-flares|--fire-smoke|--fresh-paint|--broken-glass|--level-lights|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--interior-smoke|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--skyline-3d|--sharp-faces|--skip-intro",
           "preset: gaming (%s)", opts(g).c_str());
     /* Ultra: Quality at full resolution with the lamps' character shadows. */
     Profile u;
     apply_preset(u, Preset::Ultra, inst);
     CHECK(opts(u) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
-                     "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
-                     "--contact-shadows|--lamp-lights|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|--skip-intro",
+                     "--msaa|2|--taa|--aniso|16|--sim60|--hud-hd-glass|--vrs|auto|--shadow-scale|2|--shadow-soft|--shadow-range|--bloom|--rain-hd|--rain-hd-puddles|--wet-light-streaks|--rain-water|--wet-footprints|--materials|--damp-streets|--ssao|--ssao-mode|gtao|"
+                     "--contact-shadows|--lamp-lights|--lamp-flicker|--neon-glow|--neon-reflections|--char-lighting|--hair|--skin|--eyes|--cloth|--wet-chars|--fight-sweat|--char-pbr|--char-hair|--char-hair-shells|0|--world-lighting|--normal-maps|--dry-highlights|--parallax|--fire-light|--fight-fx|--hit-impact|--lens-flares|--fire-smoke|--fresh-paint|--broken-glass|--level-lights|--lamp-shadows|--world-shadows|--light-shafts|--volfog|--volfog-quality|high|--interior-smoke|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--skyline-3d|--sharp-faces|--skip-intro",
           "preset: ultra (%s)", opts(u).c_str());
     CHECK(detect_preset(u) == Preset::Ultra && std::string(preset_key(Preset::Ultra)) == "ultra" && preset_from_key("ultra") == Preset::Ultra,
           "preset: ultra detected, key ultra");
@@ -1047,6 +1081,35 @@ static void test_presets(const std::string &scratch) {
     CHECK(!nb.fire_light && detect_preset(nb) == Preset::Balanced, "preset: Balanced leaves fire light off");
     apply_preset(nb, Preset::Laptop, inst);
     CHECK(!nb.fire_light && detect_preset(nb) == Preset::Laptop, "preset: Performance leaves fire light off");
+    nb = g;
+    nb.fight_fx = false;
+    CHECK(detect_preset(nb) == Preset::Custom, "preset: Quality without fight details is custom");
+    apply_preset(nb, Preset::Gaming, inst);
+    CHECK(nb.fight_fx && detect_preset(nb) == Preset::Gaming, "preset: Quality turns fight details on");
+    apply_preset(nb, Preset::Integrated, inst);
+    CHECK(nb.fight_fx && detect_preset(nb) == Preset::Integrated, "preset: Integrated turns fight details on");
+    apply_preset(nb, Preset::Ultra, inst);
+    CHECK(nb.fight_fx, "preset: Ultra turns fight details on");
+    apply_preset(nb, Preset::Balanced, inst);
+    CHECK(!nb.fight_fx && detect_preset(nb) == Preset::Balanced, "preset: Balanced leaves fight details off");
+    apply_preset(nb, Preset::Laptop, inst);
+    CHECK(!nb.fight_fx && detect_preset(nb) == Preset::Laptop, "preset: Performance leaves fight details off");
+    nb = g;
+    nb.wet_chars = false;
+    CHECK(detect_preset(nb) == Preset::Custom, "preset: Quality without wet characters is custom");
+    nb = g;
+    nb.fight_sweat = false;
+    CHECK(detect_preset(nb) == Preset::Custom, "preset: Quality without fight sweat is custom");
+    apply_preset(nb, Preset::Gaming, inst);
+    CHECK(nb.wet_chars && nb.fight_sweat && detect_preset(nb) == Preset::Gaming, "preset: Quality turns wet characters and fight sweat on");
+    apply_preset(nb, Preset::Integrated, inst);
+    CHECK(nb.wet_chars && nb.fight_sweat && detect_preset(nb) == Preset::Integrated, "preset: Integrated turns wet characters and fight sweat on");
+    apply_preset(nb, Preset::Ultra, inst);
+    CHECK(nb.wet_chars && nb.fight_sweat, "preset: Ultra turns wet characters and fight sweat on");
+    apply_preset(nb, Preset::Balanced, inst);
+    CHECK(!nb.wet_chars && !nb.fight_sweat && detect_preset(nb) == Preset::Balanced, "preset: Balanced leaves wet characters and fight sweat off");
+    apply_preset(nb, Preset::Laptop, inst);
+    CHECK(!nb.wet_chars && !nb.fight_sweat && detect_preset(nb) == Preset::Laptop, "preset: Performance leaves wet characters and fight sweat off");
     nb = u;
     nb.lamp_shadows = false;
     CHECK(detect_preset(nb) == Preset::Custom, "preset: Ultra without lamp shadows is custom");
@@ -1194,7 +1257,7 @@ static void test_balanced_preset(const std::string &scratch) {
     Profile b;
     apply_preset(b, Preset::Balanced, inst);
     CHECK(opts(b) == "--texture-pack|" + path_join(inst, "texpack-v3") + "|--texture-pack|" + path_join(inst, "neon-masks") + "|--resolution|1920x1080|--widescreen|--fullscreen|"
-                     "--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--sharp-faces|"
+                     "--taa|--aniso|4|--sim60|--hud-hd-glass|--taa-upscale|quality|--dynres|auto|--shadow-soft|--bloom|--rain-hd|--rain-hd-puddles|--neon-glow|--char-lighting|--char-pbr|--char-hair|--char-hair-shells|0|--filmic|--auto-exposure|--cutscene-dof|--sky-hd|--skyline-3d|--sharp-faces|"
                      "--draw-distance|1.5|--prop-detail|2|--fx-scale|2|--skip-intro",
           "balanced: command line (%s)", opts(b).c_str());
     CHECK(detect_preset(b) == Preset::Balanced, "balanced: detected");
@@ -1387,12 +1450,12 @@ static void test_integrated_preset() {
     const std::string o = "|" + opts(p) + "|";
     for (const char *want : {"|--resolution|1600x900|", "|--widescreen|", "|--fullscreen|", "|--taa|", "|--aniso|16|", "|--sim60|",
                              "|--taa-upscale|balanced|", "|--dynres|auto|", "|--shadow-soft|", "|--shadow-range|", "|--bloom|",
-                             "|--rain-hd|", "|--wet-light-streaks|", "|--materials|", "|--ssao|", "|--ssao-mode|gtao|",
+                             "|--rain-hd|", "|--wet-light-streaks|", "|--rain-water|", "|--wet-footprints|", "|--materials|", "|--ssao|", "|--ssao-mode|gtao|",
                              "|--gtao-quality|medium|", "|--lamp-lights|", "|--char-lighting|", "|--hair|", "|--skin|", "|--eyes|",
-                             "|--cloth|", "|--world-lighting|", "|--normal-maps|", "|--dry-highlights|", "|--parallax|", "|--fire-light|",
+                             "|--cloth|", "|--wet-chars|", "|--fight-sweat|", "|--world-lighting|", "|--normal-maps|", "|--dry-highlights|", "|--parallax|", "|--fire-light|", "|--fire-smoke|", "|--fresh-paint|--broken-glass|",
                              "|--level-lights|", "|--level-lights-max|12|", "|--world-shadows|", "|--world-shadows-size|1024|",
-                             "|--volfog|", "|--volfog-quality|low|", "|--soft-particles|", "|--filmic|", "|--auto-exposure|",
-                             "|--cutscene-dof|", "|--sky-hd|", "|--skip-intro|"})
+                             "|--volfog|", "|--volfog-quality|low|", "|--interior-smoke|", "|--soft-particles|", "|--filmic|", "|--auto-exposure|",
+                             "|--cutscene-dof|", "|--sky-hd|", "|--skyline-3d|", "|--skip-intro|"})
         CHECK(o.find(want) != std::string::npos, "integrated preset: %s in the command line (%s)", want, o.c_str());
     for (const char *never : {"|--msaa|", "|--fsr|", "|--contact-shadows|", "|--damp-streets|", "|--lamp-shadows|", "|--light-shafts|",
                               "|--supersample|", "|--fps-overlay|", "|--frames-in-flight|"})
@@ -1750,6 +1813,94 @@ static bool open_fails(const std::string &scratch, const std::string &bytes, con
     CHECK(failed, "iso malformed: %s is a clean error (%s)", what, err.c_str());
     std::remove(path.c_str());
     return failed;
+}
+
+/* The captured stdout and stderr of one prepare_run (--prepare): its lines and exit code. */
+struct PrepareRun {
+    int code = -1;
+    std::string out, err;
+};
+
+static PrepareRun run_prepare(const std::string &dir, const std::string &iso) {
+    PrepareRun r;
+    FILE *o = tmpfile(), *e = tmpfile();
+    r.code = prepare_run(dir, iso, o, e, 5);
+    for (FILE *f : {o, e}) {
+        std::string &dst = f == o ? r.out : r.err;
+        rewind(f);
+        char buf[512];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) dst.append(buf, n);
+        fclose(f);
+    }
+    return r;
+}
+
+static bool has_line(const std::string &text, const std::string &prefix) {
+    return text.compare(0, prefix.size(), prefix) == 0 || text.find("\n" + prefix) != std::string::npos;
+}
+
+/* --prepare (RecompLauncher's setup step): progress lines, "Already built", a half-run cleaned up. */
+static void test_prepare(const std::string &scratch) {
+    std::string xbe = fake_xbe("XBEH", "The Warriors");
+    std::string iso = path_join(scratch, "prepare disc.iso");
+    write_image(iso, fake_image(xbe).bytes);
+    std::string dest = path_join(scratch, "prepared game");
+    for (const char *rel : {"default.xbe", "zero.txt", "Media/a.bin", "Media/big file.dat", PREPARE_MARKER})
+        std::remove(path_join(dest, rel).c_str());
+
+    PrepareRun r = run_prepare(dest, iso);
+    CHECK(r.code == 0 && has_line(r.out, "progress 0 Checking") && has_line(r.out, "progress 1 Your disc is set up"),
+          "prepare: exit %d, first and last progress lines", r.code);
+    CHECK(r.out.find("wrong-input") == std::string::npos && r.err.empty(), "prepare: no error output (%s)", r.err.c_str());
+    CHECK(slurp(path_join(dest, "default.xbe")) == xbe && slurp(path_join(dest, "Media/big file.dat")) == std::string(5000, 'b') &&
+          is_file(path_join(dest, PREPARE_MARKER)), "prepare: the disc is extracted and marked finished");
+    /* every progress value is a number from 0 to 1 that never goes down */
+    double prev = 0;
+    bool sane = true;
+    size_t pos = 0;
+    while ((pos = r.out.find("progress ", pos)) != std::string::npos) {
+        double v = atof(r.out.c_str() + pos + 9);
+        sane = sane && v >= prev && v >= 0 && v <= 1;
+        prev = v;
+        pos += 9;
+    }
+    CHECK(sane && prev == 1, "prepare: progress values rise from 0 to 1");
+
+    /* Already built: the player's copy is not needed (or even there). */
+    r = run_prepare(dest, "");
+    CHECK(r.code == 0 && r.out == "progress 1 Already built\n",
+          "prepare: already built without the disc image (%s)", r.out.c_str());
+    r = run_prepare(dest, path_join(scratch, "no such disc.iso"));
+    CHECK(r.code == 0 && r.out.find("Already built") != std::string::npos, "prepare: already built ignores the disc image");
+
+    /* A half-run: a cut-off file and no marker. The marker never survives into a new run. */
+    std::remove(path_join(dest, PREPARE_MARKER).c_str());
+    write_file(path_join(dest, "Media/big file.dat"), "cut off");
+    r = run_prepare(dest, "");
+    CHECK(r.code == 1 && r.err.find("no disc image") != std::string::npos && r.out.empty(),
+          "prepare: a folder without the marker is not built; no image, exit 1 (%s)", r.err.c_str());
+    r = run_prepare(dest, iso);
+    CHECK(r.code == 0 && slurp(path_join(dest, "Media/big file.dat")) == std::string(5000, 'b') && is_file(path_join(dest, PREPARE_MARKER)),
+          "prepare: the half-run is finished (exit %d)", r.code);
+    write_file(path_join(dest, PREPARE_MARKER), "stale");
+    std::remove(path_join(dest, "default.xbe").c_str());
+    r = run_prepare(dest, iso);
+    CHECK(r.code == 0 && slurp(path_join(dest, "default.xbe")) == xbe && has_line(r.out, "progress 0 Checking"),
+          "prepare: a stale marker with a missing file builds again");
+
+    /* Not The Warriors, or not a disc: wrong-input game <reason>, exit 3, nothing written. */
+    std::string other = path_join(scratch, "prepare other.iso");
+    write_image(other, fake_image(fake_xbe("XBEH", "Other Game")).bytes);
+    std::string dest2 = path_join(scratch, "prepared other");
+    r = run_prepare(dest2, other);
+    CHECK(r.code == 3 && has_line(r.out, "wrong-input game This disc image is not The Warriors") && !is_file(path_join(dest2, PREPARE_MARKER)),
+          "prepare: another game is wrong-input, exit %d", r.code);
+    write_file(other, "not a disc image");
+    r = run_prepare(dest2, other);
+    CHECK(r.code == 3 && has_line(r.out, "wrong-input game "), "prepare: a file that is no disc image is wrong-input");
+    std::remove(other.c_str());
+    std::remove(iso.c_str());
 }
 
 static void test_iso(const std::string &scratch) {
@@ -3302,6 +3453,24 @@ static void test_taa_sharpness_key() {
           "taa sharpness: the row's label in Spanish and English");
 }
 
+/* --camera-shake: default 1 is left out, a value is passed and round-trips, a typed one moves out of extra_args. */
+static void test_camera_shake_key() {
+    Profile d;
+    CHECK(d.camera_shake == 1 && opts(d).find("--camera-shake") == std::string::npos, "camera shake: default 1 left out (%s)", opts(d).c_str());
+    Profile p;
+    p.camera_shake = 0.5f;
+    CHECK(opts(p).find("--camera-shake|0.5") != std::string::npos, "camera shake: passed (%s)", opts(p).c_str());
+    Profile z;
+    z.camera_shake = 0;
+    CHECK(opts(z).find("--camera-shake|0") != std::string::npos, "camera shake: 0 (off) is passed (%s)", opts(z).c_str());
+    Profile m;
+    m.extra_args = "--camera-shake 0.6 --camera-shake 3";
+    migrate_extra_args(m);
+    CHECK(m.camera_shake == 0.6f && m.extra_args == "--camera-shake 3", "camera shake: moved out of extra_args, out of range stays typed (%s)", m.extra_args.c_str());
+    CHECK(std::string(tr(S::camera_shake, Lang::Es)) == "Sacudida de cámara" && std::string(tr(S::camera_shake, Lang::En)) == "Camera shake",
+          "camera shake: label in both languages");
+}
+
 /* --saturation and --hdr: the keys round-trip, saturation 1 and HDR off
  * are left out, the peak and paper white only with HDR and when not their default, they move out of
  * extra_args, presets keep them (a display preference, not part of a preset's match), and the rows'
@@ -4112,6 +4281,119 @@ static void test_rt_shadows_key() {
     }
 }
 
+/* Motion blur (--motion-blur, motion_blur): passed when on, saved as motion_blur, off by default and in
+ * every preset, not part of the preset match; a typed --motion-blur moves into its field, a typed
+ * strength (--motion-blur=F) stays typed. */
+static void test_motion_blur_key() {
+    Profile p;
+    p.motion_blur = true;
+    CHECK(opts(p).find("--motion-blur") != std::string::npos, "motion blur: passed when on (%s)", opts(p).c_str());
+    Profile off = p; off.motion_blur = false;
+    CHECK(opts(off).find("--motion-blur") == std::string::npos, "motion blur: absent when off");
+    CHECK(!Profile().motion_blur, "motion blur: off by default");
+    ProfileFile f, g;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    CHECK(parse_ini(write_ini(f), g, &warn) && g.profiles.size() == 1 && g.profiles[0].motion_blur && warn.empty(), "motion blur: ini round trip");
+    CHECK(write_ini(f).find("\nmotion_blur = true\n") != std::string::npos, "motion blur: saved as motion_blur");
+    for (Preset preset : {Preset::Laptop, Preset::Integrated, Preset::Balanced, Preset::Gaming, Preset::Ultra}) {
+        Profile q;
+        apply_preset(q, preset, "");
+        CHECK(!q.motion_blur, "motion blur: off in preset %s", preset_key(preset));
+        q.motion_blur = true;
+        CHECK(detect_preset(q) == preset, "motion blur: not part of the %s match", preset_key(preset));
+    }
+    Profile m;
+    m.extra_args = "--motion-blur --motion-blur=1.5";
+    migrate_extra_args(m);
+    CHECK(m.motion_blur && m.extra_args == "--motion-blur=1.5", "motion blur: --motion-blur moves into its field, the typed strength stays (%s)", m.extra_args.c_str());
+    Profile n;
+    n.extra_args = "--no-motion-blur";
+    n.motion_blur = true;
+    migrate_extra_args(n);
+    CHECK(!n.motion_blur && n.extra_args.empty(), "motion blur: --no-motion-blur moves into its field");
+}
+
+/* Soft shadow edges (--shadow-pcss, shadow_pcss): passed only with the lamp or the world shadows on,
+ * saved as shadow_pcss, off by default and in every preset, not part of the preset match; a typed
+ * --shadow-pcss moves into its field. */
+static void test_shadow_pcss_key() {
+    Profile p;
+    p.world_shadows = p.shadow_pcss = true;
+    const std::string o = opts(p);
+    CHECK(o.find("--world-shadows|--shadow-pcss") != std::string::npos, "shadow pcss: after the world shadows (%s)", o.c_str());
+    Profile lamp = p; lamp.world_shadows = false; lamp.lamp_shadows = true;
+    CHECK(opts(lamp).find("--lamp-shadows|--shadow-pcss") != std::string::npos, "shadow pcss: with the lamp shadows alone (%s)", opts(lamp).c_str());
+    Profile none = p; none.world_shadows = false;
+    CHECK(opts(none).find("--shadow-pcss") == std::string::npos, "shadow pcss: not without either shadow");
+    Profile off = p; off.shadow_pcss = false;
+    CHECK(opts(off).find("--shadow-pcss") == std::string::npos, "shadow pcss: absent when off");
+    CHECK(!Profile().shadow_pcss, "shadow pcss: off by default");
+    ProfileFile f, g;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    CHECK(parse_ini(write_ini(f), g, &warn) && g.profiles.size() == 1 && g.profiles[0].shadow_pcss && warn.empty(), "shadow pcss: ini round trip");
+    CHECK(write_ini(f).find("\nshadow_pcss = true\n") != std::string::npos, "shadow pcss: saved as shadow_pcss");
+    for (Preset preset : {Preset::Laptop, Preset::Integrated, Preset::Balanced, Preset::Gaming, Preset::Ultra}) {
+        Profile q;
+        apply_preset(q, preset, "");
+        CHECK(!q.shadow_pcss, "shadow pcss: off in preset %s", preset_key(preset));
+        q.shadow_pcss = true;
+        CHECK(detect_preset(q) == preset, "shadow pcss: not part of the %s match", preset_key(preset));
+    }
+    Profile m;
+    m.extra_args = "--world-shadows --shadow-pcss";
+    migrate_extra_args(m);
+    CHECK(m.world_shadows && m.shadow_pcss && m.extra_args.empty(), "shadow pcss: moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile sz;
+    sz.extra_args = "--shadow-pcss-size 2";
+    migrate_extra_args(sz);
+    CHECK(sz.extra_args == "--shadow-pcss-size 2" && !sz.shadow_pcss, "shadow pcss: the light's size stays in Extra arguments (%s)", sz.extra_args.c_str());
+}
+
+/* Ray-traced reflections (--rt-reflections, rt_reflections) under the ray-traced shadows: passed only
+ * with the 64-bit renderer, the lamp shadows, the ray-traced shadows, the SSSR reflections and better
+ * rain or damp streets; saved as rt_reflections, off by default and in every preset, not part of the
+ * preset match; a typed --rt-reflections moves into its field. */
+static void test_rt_reflections_key() {
+    Profile p;
+    p.render64 = p.lamp_shadows = p.rt_shadows = p.rt_reflections = p.rain_hd = true;
+    p.reflections = "sssr";
+    const std::string o = opts(p);
+    CHECK(o.find("--rt-shadows|--rt-reflections") != std::string::npos, "rt reflections: after the rt shadows (%s)", o.c_str());
+    Profile damp = p; damp.rain_hd = false; damp.damp_streets = true;
+    CHECK(opts(damp).find("--rt-reflections") != std::string::npos, "rt reflections: with the damp streets too");
+    Profile dry = p; dry.rain_hd = false;
+    CHECK(opts(dry).find("--rt-reflections") == std::string::npos, "rt reflections: not without wet ground");
+    Profile classic = p; classic.reflections = "classic";
+    CHECK(opts(classic).find("--rt-reflections") == std::string::npos, "rt reflections: not with the classic reflections");
+    Profile nort = p; nort.rt_shadows = false;
+    CHECK(opts(nort).find("--rt-reflections") == std::string::npos, "rt reflections: not without the rt shadows");
+    Profile no64 = p; no64.render64 = false;
+    CHECK(opts(no64).find("--rt-reflections") == std::string::npos, "rt reflections: not without the 64-bit renderer");
+    Profile nolamp = p; nolamp.lamp_shadows = false;
+    CHECK(opts(nolamp).find("--rt-reflections") == std::string::npos, "rt reflections: not without the lamp shadows");
+    Profile off = p; off.rt_reflections = false;
+    CHECK(opts(off).find("--rt-reflections") == std::string::npos, "rt reflections: absent when off");
+    CHECK(!Profile().rt_reflections, "rt reflections: off by default");
+    ProfileFile f, g;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    CHECK(parse_ini(write_ini(f), g, &warn) && g.profiles.size() == 1 && g.profiles[0].rt_reflections && warn.empty(),
+          "rt reflections: ini round trip");
+    CHECK(write_ini(f).find("\nrt_reflections = true\n") != std::string::npos, "rt reflections: saved as rt_reflections");
+    for (Preset preset : {Preset::Laptop, Preset::Integrated, Preset::Balanced, Preset::Gaming, Preset::Ultra}) {
+        Profile q;
+        apply_preset(q, preset, "");
+        CHECK(!q.rt_reflections, "rt reflections: off in preset %s", preset_key(preset));
+        q.rt_reflections = true;
+        CHECK(detect_preset(q) == preset, "rt reflections: not part of the %s match", preset_key(preset));
+    }
+    Profile typed;
+    typed.extra_args = "--rt-reflections";
+    CHECK(migrate_extra_args(typed) > 0 && typed.rt_reflections && typed.extra_args.empty(), "rt reflections: a typed --rt-reflections moves into its field");
+}
+
 static void test_char_pbr_keys() {
     ProfileFile f, g;
     Profile p;
@@ -4769,6 +5051,58 @@ static void test_world_lighting_key() {
     CHECK(m.world_lighting && m.extra_args.empty(), "world lighting: moved out of extra_args (%s)", m.extra_args.c_str());
 }
 
+/* Flickering lamps (--lamp-flicker): saved as lamp_flicker; on in Quality, Ultra and Integrated and
+ * part of the match; a profile saved before it existed as one of them loads with it on and keeps its
+ * preset, others keep it off; typed in extra_args it moves into the option; passed on its own. */
+static void test_lamp_flicker_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.lamp_flicker = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].lamp_flicker && warn.empty(), "lamp flicker: ini round trip");
+    CHECK(write_ini(f).find("lamp_flicker = true") != std::string::npos, "lamp flicker: saved as lamp_flicker");
+    CHECK(!Profile().lamp_flicker, "lamp flicker: off by default");
+    for (Preset pr : {Preset::Laptop, Preset::Balanced, Preset::Gaming, Preset::Ultra, Preset::Integrated}) {
+        const bool on = pr == Preset::Gaming || pr == Preset::Ultra || pr == Preset::Integrated;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        CHECK(q.lamp_flicker == on && detect_preset(q) == pr, "lamp flicker: preset %d sets it %s", (int)pr, on ? "on" : "off");
+        Profile flipped = q;
+        flipped.lamp_flicker = !on;
+        CHECK(detect_preset(flipped) == Preset::Custom, "lamp flicker: preset %d with it flipped is custom", (int)pr);
+        ProfileFile o, h;
+        o.profiles.push_back(q);
+        std::string ini = write_ini(o), key = on ? "lamp_flicker = true\n" : "lamp_flicker = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "lamp flicker: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].lamp_flicker == on && h.profiles[0].preset == preset_key(pr),
+              "lamp flicker: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    for (const char *typed : {"--lamp-flicker", "--no-lamp-flicker"}) {
+        Profile m;
+        m.lamp_flicker = typed[2] == 'n';
+        m.extra_args = typed;
+        migrate_extra_args(m);
+        CHECK(m.lamp_flicker == (typed[2] == 'l') && m.extra_args.empty(), "lamp flicker: %s moved out of extra_args (%s)", typed,
+              m.extra_args.c_str());
+    }
+    Profile c;
+    c.lamp_flicker = true;
+    std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--lamp-flicker") != a.end(), "lamp flicker: passed as --lamp-flicker without lamp lights too");
+    c.lamp_lights = true;
+    a = build_argv(c);
+    const auto ll = std::find(a.begin(), a.end(), "--lamp-lights"), lf = std::find(a.begin(), a.end(), "--lamp-flicker");
+    CHECK(ll != a.end() && lf == ll + 1, "lamp flicker: right after --lamp-lights");
+    c.lamp_flicker = false;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--lamp-flicker") == a.end(), "lamp flicker: off passes nothing");
+}
+
 /* Fire light (--fire-light): saved as fire_light; a profile saved before it existed as Quality loads
  * with it on and keeps its preset, others keep it off; typed in extra_args it moves into the option. */
 static void test_fire_light_key() {
@@ -4804,6 +5138,447 @@ static void test_fire_light_key() {
     c.fire_light = true;
     const std::vector<std::string> a = build_argv(c);
     CHECK(std::find(a.begin(), a.end(), "--fire-light") != a.end(), "fire light: passed as --fire-light");
+}
+
+/* Fight details (--fight-fx): saved as fight_fx; a profile saved before it existed as Quality or
+ * Integrated loads with it on and keeps its preset, others keep it off; typed in extra_args it moves
+ * into the option (both spellings). */
+static void test_fight_fx_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.fight_fx = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].fight_fx && warn.empty(), "fight details: ini round trip");
+    CHECK(write_ini(f).find("fight_fx = true") != std::string::npos, "fight details: saved as fight_fx");
+    CHECK(!Profile().fight_fx, "fight details: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Integrated;
+        std::string ini = write_ini(o), key = on ? "fight_fx = true\n" : "fight_fx = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "fight details: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].fight_fx == on && h.profiles[0].preset == preset_key(pr),
+              "fight details: an older %s profile takes the preset's value and keeps its preset", preset_key(pr));
+    }
+    Profile m;
+    m.extra_args = "--fight-fx";
+    migrate_extra_args(m);
+    CHECK(m.fight_fx && m.extra_args.empty(), "fight details: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-fight-fx";
+    migrate_extra_args(m);
+    CHECK(!m.fight_fx && m.extra_args.empty(), "fight details: --no-fight-fx moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.fight_fx = true;
+    std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fight-fx") != a.end(), "fight details: passed as --fight-fx");
+    c.fight_fx = false;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fight-fx") == a.end(), "fight details: off passes nothing");
+    /* the fire light's flag (the option next to it) is unchanged */
+    c.fire_light = true;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fire-light") != a.end() && std::find(a.begin(), a.end(), "--fight-fx") == a.end(),
+          "fight details: the fire light still passes alone");
+}
+
+/* Lens flares and hit impact (--lens-flares, --hit-impact): saved as lens_flares and hit_impact; a
+ * profile saved before they existed takes its preset's value (lens flares: Quality and Ultra, as the
+ * light shafts; hit impact: Quality, Ultra and Integrated, as the fight details) and keeps its preset;
+ * typed in extra_args they move into the options (both spellings); each passes its own flag. */
+static void test_camfx_keys() {
+    ProfileFile f, g;
+    Profile p;
+    p.lens_flares = true;
+    p.hit_impact = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].lens_flares && g.profiles[0].hit_impact && warn.empty(), "camera fx: ini round trip");
+    CHECK(write_ini(f).find("lens_flares = true") != std::string::npos && write_ini(f).find("hit_impact = true") != std::string::npos,
+          "camera fx: saved as lens_flares and hit_impact");
+    CHECK(!Profile().lens_flares && !Profile().hit_impact, "camera fx: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Ultra, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool lens = pr == Preset::Gaming || pr == Preset::Ultra;
+        const bool hit = lens || pr == Preset::Integrated;
+        std::string ini = write_ini(o);
+        const std::string k1 = lens ? "lens_flares = true\n" : "lens_flares = false\n", k2 = hit ? "hit_impact = true\n" : "hit_impact = false\n";
+        size_t at = ini.find(k1);
+        CHECK(at != std::string::npos, "camera fx: the %s preset writes lens_flares", preset_key(pr));
+        if (at != std::string::npos) ini.erase(at, k1.size());
+        at = ini.find(k2);
+        CHECK(at != std::string::npos, "camera fx: the %s preset writes hit_impact", preset_key(pr));
+        if (at != std::string::npos) ini.erase(at, k2.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].lens_flares == lens && h.profiles[0].hit_impact == hit &&
+                  h.profiles[0].preset == preset_key(pr),
+              "camera fx: an older %s profile takes the preset's values and keeps its preset", preset_key(pr));
+    }
+    Profile m;
+    m.extra_args = "--lens-flares --hit-impact";
+    migrate_extra_args(m);
+    CHECK(m.lens_flares && m.hit_impact && m.extra_args.empty(), "camera fx: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-lens-flares --no-hit-impact";
+    migrate_extra_args(m);
+    CHECK(!m.lens_flares && !m.hit_impact && m.extra_args.empty(), "camera fx: --no-... moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.lens_flares = true;
+    std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--lens-flares") != a.end() && std::find(a.begin(), a.end(), "--hit-impact") == a.end(),
+          "camera fx: lens flares pass --lens-flares alone");
+    c.lens_flares = false;
+    c.hit_impact = true;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--hit-impact") != a.end() && std::find(a.begin(), a.end(), "--lens-flares") == a.end(),
+          "camera fx: hit impact passes --hit-impact alone");
+    c.hit_impact = false;
+    c.fight_fx = true;   /* the fight details next to it are unchanged */
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fight-fx") != a.end() && std::find(a.begin(), a.end(), "--hit-impact") == a.end() &&
+              std::find(a.begin(), a.end(), "--lens-flares") == a.end(),
+          "camera fx: off passes nothing; fight details still pass alone");
+}
+
+/* Fire smoke (--fire-smoke): saved as fire_smoke; a profile saved before it existed as Quality or
+ * Integrated loads with it on and keeps its preset, others keep it off; typed in extra_args it moves into
+ * the option; on in Quality, Ultra and Integrated (the integrated graphics preset: a small, bounded pool). */
+static void test_fire_smoke_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.fire_smoke = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].fire_smoke && warn.empty(), "fire smoke: ini round trip");
+    CHECK(write_ini(f).find("fire_smoke = true") != std::string::npos, "fire smoke: saved as fire_smoke");
+    CHECK(!Profile().fire_smoke, "fire smoke: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Integrated;
+        CHECK(q.fire_smoke == on, "fire smoke: preset %d sets it %s", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o), key = on ? "fire_smoke = true\n" : "fire_smoke = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "fire smoke: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].fire_smoke == on && detect_preset(h.profiles[0]) == pr,
+              "fire smoke: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.fire_smoke = false;
+    CHECK(detect_preset(u) == Preset::Custom, "fire smoke: Quality without fire smoke is custom");
+    Profile m;
+    m.extra_args = "--fire-smoke";
+    migrate_extra_args(m);
+    CHECK(m.fire_smoke && m.extra_args.empty(), "fire smoke: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-fire-smoke";
+    migrate_extra_args(m);
+    CHECK(!m.fire_smoke && m.extra_args.empty(), "fire smoke: --no-fire-smoke moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.fire_smoke = true;
+    const std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fire-smoke") != a.end(), "fire smoke: passed as --fire-smoke");
+    c.fire_smoke = false;
+    const std::vector<std::string> b = build_argv(c);
+    CHECK(std::find(b.begin(), b.end(), "--fire-smoke") == b.end(), "fire smoke: off passes nothing");
+}
+/* Fresh graffiti paint (--fresh-paint): saved as fresh_paint; a profile saved before it existed as Quality or
+ * Integrated loads with it on and keeps its preset, others keep it off; typed in extra_args it moves into
+ * the option; on in Quality, Ultra and Integrated (fire smoke's presets: a few host-built quads for a sprayed tag). */
+static void test_fresh_paint_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.fresh_paint = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].fresh_paint && warn.empty(), "fresh paint: ini round trip");
+    CHECK(write_ini(f).find("fresh_paint = true") != std::string::npos, "fresh paint: saved as fresh_paint");
+    CHECK(!Profile().fresh_paint, "fresh paint: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Integrated;
+        CHECK(q.fresh_paint == on, "fresh paint: preset %d sets it %s", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o), key = on ? "fresh_paint = true\n" : "fresh_paint = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "fresh paint: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].fresh_paint == on && detect_preset(h.profiles[0]) == pr,
+              "fresh paint: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.fresh_paint = false;
+    CHECK(detect_preset(u) == Preset::Custom, "fresh paint: Quality without fresh paint is custom");
+    Profile m;
+    m.extra_args = "--fresh-paint";
+    migrate_extra_args(m);
+    CHECK(m.fresh_paint && m.extra_args.empty(), "fresh paint: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-fresh-paint";
+    migrate_extra_args(m);
+    CHECK(!m.fresh_paint && m.extra_args.empty(), "fresh paint: --no-fresh-paint moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.fresh_paint = true;
+    const std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--fresh-paint") != a.end(), "fresh paint: passed as --fresh-paint");
+    c.fresh_paint = false;
+    const std::vector<std::string> b = build_argv(c);
+    CHECK(std::find(b.begin(), b.end(), "--fresh-paint") == b.end(), "fresh paint: off passes nothing");
+}
+
+/* Rain water and wet footprints (--rain-water, --wet-footprints, both need --rain-hd; the prints also
+ * --rain-hd-puddles): saved as rain_water and wet_footprints; a profile saved before they existed as
+ * Quality, Ultra or Integrated loads with them on and keeps its preset, others keep them off; typed in
+ * extra_args they move into the options; on in Quality, Ultra and Integrated (as --fire-smoke). */
+/* Broken glass (--broken-glass): saved as broken_glass; a profile saved before it existed as Quality or
+ * Integrated loads with it on and keeps its preset, others keep it off; typed in extra_args it moves into
+ * the option; on in Quality, Ultra and Integrated (fresh paint's and fire smoke's presets: a few hundred tiny host-built quads). */
+static void test_broken_glass_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.broken_glass = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].broken_glass && warn.empty(), "broken glass: ini round trip");
+    CHECK(write_ini(f).find("broken_glass = true") != std::string::npos, "broken glass: saved as broken_glass");
+    CHECK(!Profile().broken_glass, "broken glass: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Integrated;
+        CHECK(q.broken_glass == on, "broken glass: preset %d sets it %s", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o), key = on ? "broken_glass = true\n" : "broken_glass = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "broken glass: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].broken_glass == on && detect_preset(h.profiles[0]) == pr,
+              "broken glass: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.broken_glass = false;
+    CHECK(detect_preset(u) == Preset::Custom, "broken glass: Quality without broken glass is custom");
+    Profile m;
+    m.extra_args = "--broken-glass";
+    migrate_extra_args(m);
+    CHECK(m.broken_glass && m.extra_args.empty(), "broken glass: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-broken-glass";
+    migrate_extra_args(m);
+    CHECK(!m.broken_glass && m.extra_args.empty(), "broken glass: --no-broken-glass moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.broken_glass = true;
+    const std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--broken-glass") != a.end(), "broken glass: passed as --broken-glass");
+    c.broken_glass = false;
+    const std::vector<std::string> b = build_argv(c);
+    CHECK(std::find(b.begin(), b.end(), "--broken-glass") == b.end(), "broken glass: off passes nothing");
+}
+
+/* Rain water and wet footprints (--rain-water, --wet-footprints, both need --rain-hd; the prints also
+ * --rain-hd-puddles): saved as rain_water and wet_footprints; a profile saved before they existed as
+ * Quality, Ultra or Integrated loads with them on and keeps its preset, others keep them off; typed in
+ * extra_args they move into the options; on in Quality, Ultra and Integrated (as --fire-smoke). */
+static void test_rain_water_keys() {
+    ProfileFile f, g;
+    Profile p;
+    p.rain_water = p.wet_footprints = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].rain_water && g.profiles[0].wet_footprints && warn.empty(), "rain water: ini round trip");
+    CHECK(write_ini(f).find("rain_water = true") != std::string::npos && write_ini(f).find("wet_footprints = true") != std::string::npos,
+          "rain water: saved as rain_water and wet_footprints");
+    CHECK(!Profile().rain_water && !Profile().wet_footprints, "rain water: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Ultra, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Ultra || pr == Preset::Integrated;
+        CHECK(q.rain_water == on && q.wet_footprints == on, "rain water: preset %d sets them %s", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o);
+        for (const char *k : {"rain_water", "wet_footprints"}) {
+            const std::string key = std::string(k) + (on ? " = true\n" : " = false\n");
+            const size_t at = ini.find(key);
+            CHECK(at != std::string::npos, "rain water: the preset writes %s", k);
+            if (at != std::string::npos) ini.erase(at, key.size());
+        }
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].rain_water == on && h.profiles[0].wet_footprints == on &&
+                  detect_preset(h.profiles[0]) == pr,
+              "rain water: an older preset %d profile takes the preset's values and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.rain_water = false;
+    CHECK(detect_preset(u) == Preset::Custom, "rain water: Quality without rain water is custom");
+    apply_preset(u, Preset::Gaming, "");
+    u.wet_footprints = false;
+    CHECK(detect_preset(u) == Preset::Custom, "rain water: Quality without wet footprints is custom");
+    Profile m;
+    m.extra_args = "--rain-water --wet-footprints";
+    migrate_extra_args(m);
+    CHECK(m.rain_water && m.wet_footprints && m.extra_args.empty(), "rain water: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-rain-water --no-wet-footprints";
+    migrate_extra_args(m);
+    CHECK(!m.rain_water && !m.wet_footprints && m.extra_args.empty(), "rain water: the --no- forms moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.rain_hd = c.rain_puddles = c.rain_water = c.wet_footprints = true;
+    const std::vector<std::string> a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--rain-water") != a.end() && std::find(a.begin(), a.end(), "--wet-footprints") != a.end(),
+          "rain water: passed as --rain-water and --wet-footprints");
+    c.rain_puddles = false;
+    const std::vector<std::string> b = build_argv(c);
+    CHECK(std::find(b.begin(), b.end(), "--rain-water") != b.end() && std::find(b.begin(), b.end(), "--wet-footprints") == b.end(),
+          "rain water: the prints need the puddles");
+    c.rain_hd = false;
+    const std::vector<std::string> d = build_argv(c);
+    CHECK(std::find(d.begin(), d.end(), "--rain-water") == d.end() && std::find(d.begin(), d.end(), "--wet-footprints") == d.end(),
+          "rain water: nothing without rain HD");
+    c.rain_hd = c.rain_puddles = true;
+    c.rain_water = c.wet_footprints = false;
+    const std::vector<std::string> e = build_argv(c);
+    CHECK(std::find(e.begin(), e.end(), "--rain-water") == e.end() && std::find(e.begin(), e.end(), "--wet-footprints") == e.end(),
+          "rain water: off passes nothing");
+}
+
+/* 3D skyline (--skyline-3d, needs --sky-hd): saved as skyline_3d; on in the presets with the enhanced
+ * sky (Quality, Ultra, Balanced, Integrated); a profile of those presets saved before it existed loads
+ * with it on and keeps its preset; typed in extra_args it moves into the option. */
+static void test_skyline_3d_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.skyline_3d = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].skyline_3d && warn.empty(), "3d skyline: ini round trip");
+    CHECK(write_ini(f).find("skyline_3d = true") != std::string::npos, "3d skyline: saved as skyline_3d");
+    CHECK(!Profile().skyline_3d, "3d skyline: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Ultra, Preset::Balanced, Preset::Integrated, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr != Preset::Laptop;
+        CHECK(q.skyline_3d == on && q.skyline_3d == q.sky_hd, "3d skyline: preset %d sets it %s (as the enhanced sky)", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o), key = on ? "skyline_3d = true\n" : "skyline_3d = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "3d skyline: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].skyline_3d == on && detect_preset(h.profiles[0]) == pr,
+              "3d skyline: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.skyline_3d = false;
+    CHECK(detect_preset(u) == Preset::Custom, "3d skyline: Quality without the 3d skyline is custom");
+    Profile m;
+    m.extra_args = "--skyline-3d";
+    migrate_extra_args(m);
+    CHECK(m.skyline_3d && m.extra_args.empty(), "3d skyline: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-skyline-3d";
+    migrate_extra_args(m);
+    CHECK(!m.skyline_3d && m.extra_args.empty(), "3d skyline: --no-skyline-3d moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.sky_hd = c.skyline_3d = true;
+    const std::vector<std::string> a = build_argv(c);
+    const auto sky = std::find(a.begin(), a.end(), "--sky-hd"), city = std::find(a.begin(), a.end(), "--skyline-3d");
+    CHECK(sky != a.end() && city != a.end(), "3d skyline: passed as --skyline-3d with --sky-hd");
+    c.sky_hd = false;
+    const std::vector<std::string> b = build_argv(c);
+    CHECK(std::find(b.begin(), b.end(), "--skyline-3d") == b.end(), "3d skyline: nothing without the enhanced sky");
+    c.sky_hd = true;
+    c.skyline_3d = false;
+    const std::vector<std::string> d = build_argv(c);
+    CHECK(std::find(d.begin(), d.end(), "--skyline-3d") == d.end(), "3d skyline: off passes nothing");
+}
+
+/* Wet characters (--wet-chars) and fight sweat (--fight-sweat): saved as wet_chars and fight_sweat; a
+ * profile saved before they existed as Quality or Integrated loads with them on and keeps its preset,
+ * others keep them off; typed in extra_args they move into the options (both spellings); passed only
+ * with the character lighting (and the sweat with the skin too), which shades them. */
+static void test_char_sheen_keys() {
+    ProfileFile f, g;
+    Profile p;
+    p.wet_chars = true;
+    p.fight_sweat = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].wet_chars && g.profiles[0].fight_sweat && warn.empty(), "char sheen: ini round trip");
+    CHECK(write_ini(f).find("wet_chars = true") != std::string::npos && write_ini(f).find("fight_sweat = true") != std::string::npos,
+          "char sheen: saved as wet_chars and fight_sweat");
+    CHECK(!Profile().wet_chars && !Profile().fight_sweat, "char sheen: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Integrated;
+        std::string ini = write_ini(o);
+        for (const char *k : {"wet_chars", "fight_sweat"}) {
+            const std::string key = std::string(k) + (on ? " = true\n" : " = false\n");
+            const size_t at = ini.find(key);
+            CHECK(at != std::string::npos, "char sheen: the preset writes %s", k);
+            if (at != std::string::npos) ini.erase(at, key.size());
+        }
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].wet_chars == on && h.profiles[0].fight_sweat == on &&
+                  h.profiles[0].preset == preset_key(pr),
+              "char sheen: an older %s profile takes the preset's values and keeps its preset", preset_key(pr));
+    }
+    Profile m;
+    m.extra_args = "--wet-chars --fight-sweat";
+    migrate_extra_args(m);
+    CHECK(m.wet_chars && m.fight_sweat && m.extra_args.empty(), "char sheen: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-wet-chars --no-fight-sweat";
+    migrate_extra_args(m);
+    CHECK(!m.wet_chars && !m.fight_sweat && m.extra_args.empty(), "char sheen: the --no- spellings moved out of extra_args (%s)", m.extra_args.c_str());
+    auto has = [](const std::vector<std::string> &a, const char *o) { return std::find(a.begin(), a.end(), o) != a.end(); };
+    Profile c;
+    c.char_lighting = c.skin = c.wet_chars = c.fight_sweat = true;
+    std::vector<std::string> a = build_argv(c);
+    CHECK(has(a, "--wet-chars") && has(a, "--fight-sweat"), "char sheen: passed as --wet-chars and --fight-sweat");
+    c.skin = false;
+    a = build_argv(c);
+    CHECK(has(a, "--wet-chars") && !has(a, "--fight-sweat"), "char sheen: no sweat without the skin");
+    c.char_lighting = false;
+    a = build_argv(c);
+    CHECK(!has(a, "--wet-chars") && !has(a, "--fight-sweat"), "char sheen: nothing without the character lighting");
+    c.char_lighting = true;
+    c.skin = true;
+    c.wet_chars = c.fight_sweat = false;
+    a = build_argv(c);
+    CHECK(!has(a, "--wet-chars") && !has(a, "--fight-sweat") && has(a, "--skin") && has(a, "--char-lighting"),
+          "char sheen: off passes nothing; the skin and character lighting still pass");
+    CHECK(std::string(tr(S::wet_chars, Lang::En)) == "Wet in the rain" && std::string(tr(S::wet_chars, Lang::Es)) == "Mojados por la lluvia" &&
+              std::string(tr(S::fight_sweat, Lang::En)) == "Sweat in fights" && std::string(tr(S::fight_sweat, Lang::Es)) == "Sudor en las peleas" &&
+              *tr(S::wet_chars_desc, Lang::Es) && *tr(S::fight_sweat_desc, Lang::Es) && *tr(S::wet_chars_desc, Lang::En) && *tr(S::fight_sweat_desc, Lang::En),
+          "char sheen: the toggles' labels in English and Spanish");
 }
 
 /* Lamp shadows (--lamp-shadows): saved as lamp_shadows; a profile saved before it existed as Quality
@@ -5026,6 +5801,61 @@ static void test_light_shafts_key() {
     CHECK(std::find(a.begin(), a.end(), "--light-shafts-cheap") == a.end(), "light shafts: the full path passes no cheap flag");
 }
 
+/* Interior smoke (--interior-smoke, needs --volfog): saved as interior_smoke; a profile saved before
+ * it existed as Quality, Ultra or Integrated loads with it on and keeps its preset, others keep it off;
+ * typed in extra_args it moves into the options; on in Quality, Ultra and Integrated (volfog's presets);
+ * passed right after --volfog-quality, never without --volfog. */
+static void test_interior_smoke_key() {
+    ProfileFile f, g;
+    Profile p;
+    p.interior_smoke = true;
+    f.profiles.push_back(p);
+    std::vector<std::string> warn;
+    parse_ini(write_ini(f), g, &warn);
+    CHECK(g.profiles.size() == 1 && g.profiles[0].interior_smoke && warn.empty(), "interior smoke: ini round trip");
+    CHECK(write_ini(f).find("interior_smoke = true") != std::string::npos, "interior smoke: saved as interior_smoke");
+    CHECK(!Profile().interior_smoke, "interior smoke: off by default");
+    for (Preset pr : {Preset::Gaming, Preset::Ultra, Preset::Integrated, Preset::Balanced, Preset::Laptop}) {
+        ProfileFile o, h;
+        Profile q;
+        apply_preset(q, pr, "");
+        q.name = "q";
+        o.profiles.push_back(q);
+        const bool on = pr == Preset::Gaming || pr == Preset::Ultra || pr == Preset::Integrated;
+        CHECK(q.interior_smoke == on && (!on || q.volfog), "interior smoke: preset %d sets it %s (with volfog)", (int)pr, on ? "on" : "off");
+        std::string ini = write_ini(o);
+        const std::string key = on ? "interior_smoke = true\n" : "interior_smoke = false\n";
+        const size_t at = ini.find(key);
+        CHECK(at != std::string::npos, "interior smoke: the preset writes the key");
+        if (at != std::string::npos) ini.erase(at, key.size());
+        CHECK(parse_ini(ini, h, nullptr) && h.profiles.size() == 1 && h.profiles[0].interior_smoke == on && detect_preset(h.profiles[0]) == pr,
+              "interior smoke: an older preset %d profile takes the preset's value and keeps its preset", (int)pr);
+    }
+    Profile u;
+    apply_preset(u, Preset::Gaming, "");
+    u.interior_smoke = false;
+    CHECK(detect_preset(u) == Preset::Custom, "interior smoke: Quality without it is custom");
+    Profile m;
+    m.extra_args = "--interior-smoke";
+    migrate_extra_args(m);
+    CHECK(m.interior_smoke && m.extra_args.empty(), "interior smoke: moved out of extra_args (%s)", m.extra_args.c_str());
+    m.extra_args = "--no-interior-smoke";
+    migrate_extra_args(m);
+    CHECK(!m.interior_smoke && m.extra_args.empty(), "interior smoke: the --no- form moved out of extra_args (%s)", m.extra_args.c_str());
+    Profile c;
+    c.volfog = c.interior_smoke = true;
+    std::vector<std::string> a = build_argv(c);
+    auto it = std::find(a.begin(), a.end(), "--interior-smoke");
+    CHECK(it != a.end() && it - a.begin() >= 2 && it[-2] == "--volfog-quality", "interior smoke: passed as --interior-smoke after --volfog-quality");
+    c.volfog = false;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--interior-smoke") == a.end(), "interior smoke: nothing without volfog");
+    c.volfog = true;
+    c.interior_smoke = false;
+    a = build_argv(c);
+    CHECK(std::find(a.begin(), a.end(), "--interior-smoke") == a.end(), "interior smoke: off passes nothing");
+}
+
 /* Volumetric fog (--volfog): saved as volfog and volfog_quality; a profile saved before it existed as
  * Quality loads with it on and keeps its preset, others keep it off; typed in extra_args it moves into
  * the options. On it passes --volfog --volfog-quality (high unless low or medium is chosen). */
@@ -5073,9 +5903,10 @@ static void test_volfog_key() {
     CHECK(it != a.end() && it + 1 != a.end() && it[1] == "high", "volfog: the default quality passes high");
 }
 
-/* gpu_vertex_programs: auto (default) leaves the runtime's GPU world vertex programs on, except on a T0
- * card with FSR off (integrated graphics are always T0), where add_auto_gpu_vertex_programs passes
- * --no-gpu-vertex-programs; on / off in the profile, or the flag typed in extra_args, win. */
+/* gpu_vertex_programs: auto (default) adds nothing on any card, so the runtime default (world vertex
+ * programs on the GPU) holds on integrated graphics too: an Intel Iris Xe without an upscaler spent a
+ * median 40 ms of CPU per frame on them (91 ms at worst) while its GPU worked 6.8 ms. on / off in the
+ * profile, or the flag typed in extra_args, win. */
 static void test_gpu_vertex_programs_key() {
     CHECK(Profile().gpu_vertex_programs == "auto", "gpu vertex programs: auto by default");
     Profile p;
@@ -5094,46 +5925,38 @@ static void test_gpu_vertex_programs_key() {
     t0.tier = "t0";
     t2.tier = "t2";
     none.tier = "unknown";
-    Profile a;
-    const size_t n0 = build_argv(a).size();
-    std::vector<std::string> v = build_argv(a);
-    add_auto_gpu_vertex_programs(v, a, t0);
-    CHECK(v.size() == n0 + 1 && v.back() == "--no-gpu-vertex-programs", "gpu vertex programs: auto on T0 turns them off (%s)", join(v).c_str());
-    for (const GpuDetection *d : {&t2, &none}) {
-        v = build_argv(a);
-        add_auto_gpu_vertex_programs(v, a, *d);
-        CHECK(v.size() == n0, "gpu vertex programs: auto on %s keeps the runtime default (%s)", d->tier.c_str(), join(v).c_str());
-    }
-    /* With FSR on the card draws fewer pixels, so on T0 auto keeps them on the GPU (measured on an
-     * Intel integrated GPU: CPU vertex programs 10-15 ms -> 0.02 ms per frame, 60 fps at FSR quality). */
-    Profile fsr;
+    auto launch = [](const Profile &q, const GpuDetection &d) { return join(game_launch_argv(q, {}, d, false, ".")); };
+    auto count = [](const std::string &s, const std::string &x) {
+        size_t n = 0;
+        for (size_t i = s.find(x); i != std::string::npos; i = s.find(x, i + 1)) n++;
+        return n;
+    };
+    Profile fsr, tup;
     fsr.fsr = "quality";
-    const size_t nf = build_argv(fsr).size();
-    v = build_argv(fsr);
-    add_auto_gpu_vertex_programs(v, fsr, t0);
-    CHECK(v.size() == nf, "gpu vertex programs: auto on T0 with FSR keeps the runtime default (%s)", join(v).c_str());
-    Profile tup;   /* the temporal upscaler draws fewer pixels too */
     tup.taa_upscale = "balanced";
-    const size_t nt = build_argv(tup).size();
-    v = build_argv(tup);
-    add_auto_gpu_vertex_programs(v, tup, t0);
-    CHECK(v.size() == nt, "gpu vertex programs: auto on T0 with temporal upscaling keeps the runtime default (%s)", join(v).c_str());
+    for (const GpuDetection *d : {&t0, &t2, &none})
+        for (const Profile *q : {&p, &fsr, &tup}) {
+            Profile a = *q;
+            a.gpu_vertex_programs = "auto";
+            const std::string s = launch(a, *d);
+            CHECK(s.find("gpu-vertex-programs") == std::string::npos, "gpu vertex programs: auto on %s adds nothing (%s)", d->tier.c_str(), s.c_str());
+        }
     Profile on;
     on.gpu_vertex_programs = "on";
-    v = build_argv(on);
-    add_auto_gpu_vertex_programs(v, on, t0);
-    CHECK(v.back() == "--gpu-vertex-programs" && join(v).find("--no-gpu-vertex-programs") == std::string::npos,
-          "gpu vertex programs: an explicit on wins on T0 (%s)", join(v).c_str());
+    std::string s = launch(on, t0);
+    CHECK(count(s, "--gpu-vertex-programs") == 1 && s.find("--no-gpu-vertex-programs") == std::string::npos,
+          "gpu vertex programs: an explicit on on T0, once (%s)", s.c_str());
     Profile off;
     off.gpu_vertex_programs = "off";
-    v = build_argv(off);
-    add_auto_gpu_vertex_programs(v, off, t2);
-    CHECK(v.back() == "--no-gpu-vertex-programs" && v.size() == n0 + 1, "gpu vertex programs: an explicit off stays off on T2, once (%s)", join(v).c_str());
+    for (const GpuDetection *d : {&t0, &t2}) {
+        s = launch(off, *d);
+        CHECK(count(s, "--no-gpu-vertex-programs") == 1, "gpu vertex programs: an explicit off on %s, once (%s)", d->tier.c_str(), s.c_str());
+    }
     Profile typed;
-    typed.extra_args = "--gpu-vertex-programs";
-    v = build_argv(typed);
-    add_auto_gpu_vertex_programs(v, typed, t0);
-    CHECK(join(v).find("--no-gpu-vertex-programs") == std::string::npos, "gpu vertex programs: a typed flag wins on T0 (%s)", join(v).c_str());
+    typed.extra_args = "--no-gpu-vertex-programs";
+    s = launch(typed, t2);
+    CHECK(count(s, "--no-gpu-vertex-programs") == 1 && s.find(" --gpu-vertex-programs") == std::string::npos,
+          "gpu vertex programs: a typed flag is passed as typed (%s)", s.c_str());
 }
 
 /* The video-memory meter (vram.h): the frame targets follow the runtime's allocations exactly,
@@ -5540,6 +6363,93 @@ static void test_mod_assets(const std::string &scratch) {
           "mod assets: Spanish strings (neutral tú)");
 }
 
+/* #19: "Start the game directly", Shift / --show-launcher to open the launcher, and the checks that
+ * fall back to the launcher. */
+/* #19: the "a game is running" lock across launcher processes (Linux: flock on a file). */
+static void test_game_lock(const std::string &scratch) {
+    const std::string name = path_join(scratch, "game.lock");
+    remove_file(name);
+    CHECK(!game_lock_taken(name), "game lock: free at first");
+    GameLock a, b;
+    CHECK(game_lock_acquire(a, name) && game_lock_taken(name), "game lock: acquired, then taken");
+    CHECK(!game_lock_acquire(b, name), "game lock: a second holder is refused");
+    game_lock_release(a);
+    CHECK(!game_lock_taken(name) && game_lock_acquire(b, name), "game lock: free again after release");
+    game_lock_release(b);
+    /* the game started with the lock keeps it after the launcher lets go (Close the launcher on PLAY) */
+    std::string err, log = path_join(scratch, "game-lock.log");
+    Child g;
+    bool spawned = game_lock_acquire(a, name) && child_spawn(g, {"/bin/sleep", "0.4"}, "", log, &err);
+    game_lock_keep_private(a);
+    game_lock_release(a);
+    CHECK(spawned && game_lock_taken(name), "game lock: the game started with it keeps it held");
+    child_wait(g);
+    CHECK(!game_lock_taken(name), "game lock: free once that game exits");
+    /* a program started after keep_private does not get it */
+    Child other;
+    spawned = game_lock_acquire(a, name);
+    game_lock_keep_private(a);
+    spawned = spawned && child_spawn(other, {"/bin/sleep", "0.4"}, "", log, &err);
+    game_lock_release(a);
+    CHECK(spawned && !game_lock_taken(name), "game lock: later programs do not inherit it");
+    child_wait(other);
+}
+
+static void test_autostart() {
+    int direct = 0;
+    for (int opt = 0; opt < 2; opt++)
+        for (int shift = 0; shift < 2; shift++)
+            for (int arg = 0; arg < 2; arg++)
+                for (int ok = 0; ok < 2; ok++) {
+                    bool want = opt && !shift && !arg && ok;
+                    if (autostart_game(opt, shift, arg, ok) != want) {
+                        printf("     autostart_game(%d, %d, %d, %d) != %d\n", opt, shift, arg, ok, want);
+                        direct = -100;
+                    }
+                    direct += autostart_game(opt, shift, arg, ok);
+                }
+    CHECK(direct == 1, "autostart: only option on, no Shift, no --show-launcher and checks ok start the game");
+    CHECK(!autostart_game(false, false, false, true), "autostart: option off (the default) opens the launcher");
+    CHECK(!autostart_game(true, true, false, true), "autostart: Shift held opens the launcher");
+    CHECK(!autostart_game(true, false, true, true), "autostart: --show-launcher opens the launcher");
+    CHECK(!autostart_game(true, false, false, false), "autostart: a failing check opens the launcher");
+    AutostartChecks c;
+    CHECK(autostart_checks_ok(c), "autostart: a ready copy with nothing to show passes");
+    c = AutostartChecks(), c.wizard = true;
+    CHECK(!autostart_checks_ok(c), "autostart: the first-run setup opens the launcher");
+    c = AutostartChecks(), c.ready = false;
+    CHECK(!autostart_checks_ok(c), "autostart: a copy that fails the XBE/disc checks opens the launcher");
+    c = AutostartChecks(), c.crash_notice = true;
+    CHECK(!autostart_checks_ok(c), "autostart: a due crash-with-mods notice opens the launcher");
+    c = AutostartChecks(), c.load_problem = true;
+    CHECK(!autostart_checks_ok(c), "autostart: a profiles file problem opens the launcher");
+    c = AutostartChecks(), c.game_running = true;
+    CHECK(!autostart_checks_ok(c), "autostart: a game already running (another launcher's) opens the launcher");
+
+    ProfileFile f, g;
+    f.profiles.push_back(Profile());
+    CHECK(!f.settings.start_directly && write_ini(f).find("start_directly") == std::string::npos,
+          "ini: start_directly off by default and not written then");
+    f.settings.start_directly = true;
+    CHECK(parse_ini(write_ini(f), g, nullptr) && g.settings.start_directly && g.settings.unknown.empty(),
+          "ini: start_directly round trip");
+    ProfileFile h;
+    CHECK(parse_ini("[launcher]\nselected = a\nstart_directly = false\n", h, nullptr) && !h.settings.start_directly,
+          "ini: start_directly = false read");
+    /* the existing [launcher] settings keep their values next to it */
+    ProfileFile e, r;
+    e.profiles.push_back(Profile());
+    e.settings.setup_done = 1, e.settings.close_on_start = true, e.settings.show_advanced = true;
+    e.settings.ui_language = "es", e.settings.ui_scale = "1.25", e.settings.backup_saves = false, e.settings.backup_count = 7;
+    e.settings.perf_overlay_asked = true, e.settings.last_page = "options", e.settings.crash_seen = "x.log";
+    e.settings.start_directly = true;
+    const LauncherSettings &t = r.settings;
+    CHECK(parse_ini(write_ini(e), r, nullptr) && t.setup_done == 1 && t.close_on_start && t.show_advanced && t.ui_language == "es" &&
+              t.ui_scale == "1.25" && !t.backup_saves && t.backup_count == 7 && t.perf_overlay_asked && t.last_page == "options" &&
+              t.crash_seen == "x.log" && t.start_directly && t.unknown.empty(),
+          "ini: the other [launcher] settings keep their values with start_directly");
+}
+
 int main() {
     std::string scratch = path_join(exe_dir(), "test-scratch");
     make_dir(scratch);
@@ -5547,6 +6457,16 @@ int main() {
     test_char_lighting_key();
     test_world_lighting_key();
     test_fire_light_key();
+    test_fight_fx_key();
+    test_camfx_keys();
+    test_char_sheen_keys();
+    test_fire_smoke_key();
+    test_fresh_paint_key();
+    test_broken_glass_key();
+    test_rain_water_keys();
+    test_interior_smoke_key();
+    test_skyline_3d_key();
+    test_lamp_flicker_key();
     test_lamp_shadows_key();
     test_level_lights_key();
     test_world_shadows_key();
@@ -5562,6 +6482,7 @@ int main() {
     test_recommended(scratch);
     test_glyph_auto(scratch);
     test_find_game_exe(scratch);
+    test_launcher_as_game(scratch);
     test_appimage_data_dir(scratch);
     test_portable_path();
     test_portable_profile(scratch);
@@ -5580,8 +6501,11 @@ int main() {
     test_gpu_tiers();
     test_png();
     test_iso(scratch);
+    test_prepare(scratch);
     test_titleimage(scratch);
     test_i18n();
+    test_autostart();
+    test_game_lock(scratch);
     test_keymap(scratch);
     test_pad_remap(scratch);
     test_backup(scratch);
@@ -5606,6 +6530,7 @@ int main() {
     test_upscaler_pills();
     test_taa_sharpness_key();
     test_hdr_saturation_keys();
+    test_camera_shake_key();
     test_dynres_key();
     test_vrs_key();
     test_anim_interp_key();
@@ -5624,6 +6549,9 @@ int main() {
     test_relief_pack();
     test_char_pbr_keys();
     test_rt_shadows_key();
+    test_rt_reflections_key();
+    test_motion_blur_key();
+    test_shadow_pcss_key();
     test_char_maps_pack(scratch);
     test_sky_hd_key();
     test_sharp_fonts_key();

@@ -30,6 +30,10 @@ X(install_game, "Install the game", "Instalar el juego")
 X(fix_game_page, "Fix it on the Game page", "Corregir en la página Juego")
 X(fix_options, "Fix it in Options", "Corregir en Opciones")
 X(cannot_find_exe, "The launcher cannot find %s.", "El lanzador no encuentra %s.")
+X(exe_is_launcher_head, "Wrong game program", "Programa del juego equivocado")
+X(exe_is_launcher, "The game program is set to the launcher itself. Choose %s, in the same folder.",
+  "El programa del juego apunta al propio lanzador. Elige %s, en la misma carpeta.")
+X(is_launcher, "this is the launcher", "es el lanzador")
 X(choose_program, "Choose the game program", "Elegir el programa del juego")
 X(install_detail,
   "Install the game from an Xbox disc image (.iso), or choose the folder with the game files.",
@@ -191,6 +195,13 @@ X(no_game_since,
 X(open_last_log, "Open last log", "Abrir último registro")
 X(close_on_play, "Close the launcher on PLAY", "Cerrar el lanzador al JUGAR")
 X(close_on_play_desc, "Closes this window once the game starts.", "Cierra esta ventana cuando empieza el juego.")
+X(start_directly, "Start the game directly", "Iniciar el juego directamente")
+X(start_directly_desc,
+  "Opening the launcher starts the game with this profile. Hold Shift while it opens to see the launcher instead.",
+  "Al abrir el lanzador, el juego empieza con este perfil. Mantén pulsado Mayús mientras se abre para ver el lanzador.")
+X(start_directly_desc_cli,
+  "Opening the launcher starts the game with this profile. Start it with --show-launcher to see the launcher instead.",
+  "Al abrir el lanzador, el juego empieza con este perfil. Ábrelo con --show-launcher para ver el lanzador.")
 X(display_sub,
   "Picture and smoothness. Changes apply the next time you start the game.",
   "Imagen y fluidez. Los cambios se aplican la próxima vez que abras el juego.")
@@ -288,6 +299,10 @@ X(saturation, "Saturation", "Saturación")
 X(saturation_desc,
   "How vivid the colors are, for the whole picture. 1.00 is the game as it is; higher is more vivid, lower more muted. Works in SDR and HDR.",
   "Qué tan vivos son los colores, en toda la imagen. 1.00 es el juego tal cual; más alto es más vivo, más bajo más apagado. Funciona en SDR y en HDR.")
+X(camera_shake, "Camera shake", "Sacudida de cámara")
+X(camera_shake_desc,
+  "How much the camera shakes on footfalls, landings, hits and combo finishers. 1.00 is the game as it is; lower is calmer, 0 turns it off. Rumble is not changed.",
+  "Cuánto se sacude la cámara con los pasos, las caídas, los golpes y los remates de combo. 1.00 es el juego tal cual; más bajo es más calmado, 0 la apaga. La vibración del control no cambia.")
 X(hdr, "HDR", "HDR")
 X(hdr_desc,
   "HDR10 output for HDR displays: neon signs, lamps and glows get brighter than white while the HUD and text stay at a comfortable brightness. Auto uses it when the display offers HDR (on Windows, turn on HDR in the display settings first); otherwise the game stays SDR and the log says why. Applies on the next start.",
@@ -861,6 +876,16 @@ X(wet_light_streaks, "Light reflections on wet streets", "Reflejos de luces en l
 X(wet_light_streaks_desc,
   "When it rains, street lamps and fires are mirrored in the wet ground as long streaks of light, even when the lamp is out of view.",
   "Cuando llueve, los faroles y fuegos se reflejan en el suelo mojado como largas estelas de luz, incluso si el farol no está a la vista.")
+/* Rain water (Display, under Better rain; Quality and Integrated) */
+X(rain_water, "Running and dripping rain water", "Agua de lluvia que corre y gotea")
+X(rain_water_desc,
+  "When it rains, water runs along the kerbs and the foot of walls (with puddles on), and drops fall from the edges of awnings, ledges and cornices and splash on the ground.",
+  "Cuando llueve, el agua corre junto a los cordones y al pie de las paredes (con los charcos activados) y caen gotas desde los bordes de toldos, salientes y cornisas que salpican al llegar al suelo.")
+/* Wet footprints (Display, under Better rain with puddles; Quality and Integrated) */
+X(wet_footprints, "Wet footprints", "Huellas mojadas")
+X(wet_footprints_desc,
+  "Characters who step in a puddle leave darker, glossier footprints for the next few steps, which fade away over a few seconds.",
+  "Quien pisa un charco deja huellas más oscuras y brillantes en los pasos siguientes, que se van borrando en unos segundos.")
 /* Wet ground by material (Display, under Better rain; Quality) */
 X(materials, "Wet ground by material", "Suelo mojado según el material")
 X(materials_desc,
@@ -923,6 +948,11 @@ X(lamp_lights_desc,
   "Las farolas, el fuego y los neones iluminan el suelo, las paredes y las personas que tienen cerca.")
 X(lamp_lights_strength, "Lamp light strength", "Intensidad de las luces de faroles")
 X(lamp_lights_strength_desc, "How bright the light around lamps gets.", "Cuánto iluminan las luces alrededor de los faroles.")
+/* Flickering lamps (Display, Quality) */
+X(lamp_flicker, "Flickering lamps", "Faroles que parpadean")
+X(lamp_flicker_desc,
+  "A few street lamps flicker now and then: a brief dip, rarely a short stutter. Their light, shadows and glow flicker with them. Needs one of the lamp lighting effects.",
+  "Algunos faroles parpadean de vez en cuando: una breve bajada de luz y, rara vez, un titubeo corto. Su luz, sus sombras y su resplandor parpadean con ellos. Necesita alguno de los efectos de luz de los faroles.")
 /* Level lights (Display, Quality) */
 X(level_lights, "Real level lights", "Luces reales del nivel")
 X(level_lights_desc,
@@ -966,6 +996,15 @@ X(cloth, "Clothing materials", "Materiales de ropa")
 X(cloth_desc,
   "Clothes react to light by material: leather vests shine with highlights broken by their creases, jeans get a low sheen and cotton stays matte. Stays dark at night. Needs character lighting.",
   "La ropa reacciona a la luz según su material: los chalecos de cuero brillan con reflejos que se cortan en sus arrugas, la mezclilla tiene un brillo tenue y el algodón se mantiene mate. Sigue oscuro de noche. Necesita la iluminación de personajes.")
+/* Wet characters and fight sweat (Display > Lighting, under character lighting after Clothing; Quality and Integrated) */
+X(wet_chars, "Wet in the rain", "Mojados por la lluvia")
+X(wet_chars_desc,
+  "In the rain characters get wet: their clothes turn darker and their hair and skin glisten. They soak in over a few seconds outdoors and dry slowly under cover or indoors. Needs character lighting.",
+  "Con lluvia los personajes se mojan: la ropa se oscurece y el pelo y la piel brillan. Se empapan en pocos segundos al aire libre y se secan despacio bajo techo o adentro. Necesita la iluminación de personajes.")
+X(fight_sweat, "Sweat in fights", "Sudor en las peleas")
+X(fight_sweat_desc,
+  "Each fighter's skin gains a sweaty sheen the longer the fight goes on, and dries off after it. Needs character lighting and realistic skin.",
+  "La piel de cada luchador va ganando brillo de sudor a medida que la pelea se alarga, y se seca después. Necesita la iluminación de personajes y la piel realista.")
 /* Realistic lighting and hair definition (Display > Lighting, under character lighting after Clothing
  * materials; Quality and Balanced): --char-pbr with the char-maps folder next to the game (add_char_maps_pack) */
 X(char_pbr, "Realistic lighting", "Iluminación realista")
@@ -977,7 +1016,16 @@ X(rt_shadows, "Ray-traced shadows (RTX)", "Sombras con ray tracing (RTX)")
 X(rt_shadows_desc,
   "The lamp shadows of the characters are traced with rays on graphics cards with ray tracing: they follow the real shape of legs and arms, and cost a little less than the usual ones. Without ray tracing the game keeps the usual shadows. Needs the 64-bit renderer.",
   "Las sombras de los personajes bajo los faroles se calculan con rayos en tarjetas con ray tracing: siguen la forma real de piernas y brazos, y cuestan un poco menos que las de siempre. Sin ray tracing el juego mantiene las sombras de siempre. Necesita el renderizador de 64 bits.")
+X(rt_world_shadows, "Ray-traced buildings (RTX)", "Edificios con ray tracing (RTX)")
+X(rt_world_shadows_desc,
+  "Buildings, walls and scenery also cast ray-traced shadows from the moon and the street lamps, with contact shadows in streets and alleys. Costs more GPU time than the character shadows alone.",
+  "Los edificios, las paredes y el escenario también proyectan sombras con rayos de la luna y de los faroles, con sombras de contacto en calles y callejones. Cuesta más a la GPU que solo las sombras de los personajes.")
 X(rt_shadows_needs_render64, "Needs the 64-bit renderer (Options).", "Necesita el renderizador de 64 bits (Opciones).")
+X(rt_reflections, "Ray-traced reflections (RTX)", "Reflejos con ray tracing (RTX)")
+X(rt_reflections_desc,
+  "Puddles, wet streets, shop windows, glass and car paint also reflect what is off screen or hidden, traced with rays against the buildings and the characters. Costs more GPU time; meant for RTX cards. Without ray tracing the reflections stay as they are.",
+  "Los charcos, las calles mojadas, las vidrieras, los vidrios y la pintura de los autos también reflejan lo que está fuera de la pantalla o tapado, calculado con rayos contra los edificios y los personajes. Cuesta más a la GPU; pensado para tarjetas RTX. Sin ray tracing los reflejos quedan como siempre.")
+X(rt_reflections_needs_sssr, "Needs the SSSR reflections and better rain or damp streets.", "Necesita los reflejos SSSR y la lluvia mejorada o las calles húmedas.")
 X(char_hair, "Hair definition", "Definición del pelo")
 X(char_hair_desc,
   "Keeps each character's original hair and gives it definition: highlights run along the painted strands instead of lying flat on them. Needs realistic lighting.",
@@ -998,6 +1046,36 @@ X(fire_light, "Fire light (barrels)", "Luz del fuego (tachos)")
 X(fire_light_desc,
   "Burning barrels cast a warm, flickering light on nearby walls, floors and people. Needs per-pixel scene lighting (and character lighting for people).",
   "Los tachos encendidos dan una luz cálida y titilante a las paredes, el suelo y las personas cercanas. Necesita la iluminación del escenario por píxel (y la de personajes para las personas).")
+/* Fight details (Display, Quality and Integrated) */
+X(fight_fx, "Fight details", "Detalles de pelea")
+X(fight_fx_desc,
+  "Sparks where a blow lands, a puff of dust when someone falls to the ground, and HD blood: glossy drops that leave small wet pools on the ground for a few seconds.",
+  "Chispas donde conecta un golpe, una nube de polvo cuando alguien cae al suelo y sangre HD: gotas brillantes que dejan pequeños charcos húmedos en el suelo durante unos segundos.")
+/* Hit impact (Display, Quality, Ultra and Integrated) */
+X(hit_impact, "Hit impact", "Impacto en golpes fuertes")
+X(hit_impact_desc,
+  "Strong blows (combo finishers, heavy hits) give the image an instant of colour separation and a slight jolt. Gentle and brief; the jolt follows the camera shake setting.",
+  "Los golpes fuertes (remates de combo, golpes pesados) dan a la imagen un instante de separación de colores y un leve temblor. Suave y breve; el temblor sigue el ajuste de temblor de cámara.")
+/* Lens flares (Display, Quality and Ultra) */
+X(lens_flares, "Lens flares", "Destellos de lente")
+X(lens_flares_desc,
+  "Cinematic lens flares: long horizontal streaks, slightly blue, when a strong light such as a street lamp, neon sign or fire comes into view.",
+  "Destellos de lente de cine: reflejos horizontales alargados, levemente azules, cuando una luz fuerte como un farol, un cartel de neón o un fuego entra en cámara.")
+/* Fire smoke (Display, Quality and Integrated) */
+X(fire_smoke, "Fire smoke", "Humo del fuego")
+X(fire_smoke_desc,
+  "Smoke rises from burning barrels and other fires, glowing warm from the flames underneath and turning grey as it climbs, with a short burst of smoke where flames flare up.",
+  "Del fuego de los barriles y otras llamas sube humo, cálido por las llamas que lo iluminan desde abajo y cada vez más gris a medida que asciende, con una bocanada breve donde las llamas se avivan.")
+/* Fresh graffiti paint (Display, Quality and Integrated) */
+X(fresh_paint, "Fresh graffiti paint", "Pintura fresca en los graffitis")
+X(fresh_paint_desc,
+  "A tag you spray looks freshly painted: wet and glossy, catching the street lights, with a few drips running down from it, and it dries over about a minute and a half.",
+  "Un graffiti que pintas se ve recién hecho: húmedo y brillante, con reflejos de las luces de la calle y algunas chorreaduras que bajan, y se seca en un minuto y medio aproximadamente.")
+/* Broken glass (Display, Quality and Integrated) */
+X(broken_glass, "Broken glass on the street", "Vidrios rotos en la calle")
+X(broken_glass_desc,
+  "Broken bottle glass lies on the sidewalks and along the walls and twinkles under the street lamps as you move, and a bottle that breaks leaves its shards on the ground.",
+  "Hay vidrios de botellas rotas en las aceras y junto a las paredes que brillan bajo los faroles cuando te mueves, y una botella que se rompe deja sus pedazos en el suelo.")
 /* Lamp shadows (Display, Quality only) */
 X(lamp_shadows, "Shadows from street lamps", "Sombras de los faroles")
 X(lamp_shadows_desc,
@@ -1012,6 +1090,11 @@ X(world_shadows_low, "World shadows: low cost", "Sombras del escenario: bajo cos
 X(world_shadows_low_desc,
   "A smaller shadow map with slightly softer edges, for integrated graphics.",
   "Un mapa de sombras más pequeño, con bordes un poco más suaves, para gráficos integrados.")
+/* Soft shadow edges (Display, under the lamp and world shadows) */
+X(shadow_pcss, "Soft shadow edges", "Bordes de sombra suaves")
+X(shadow_pcss_desc,
+  "Shadows are sharp where they touch the ground and get softer farther from what casts them. Costs a little more; applies to the world and street lamp shadows.",
+  "Las sombras son nítidas donde tocan el suelo y se suavizan lejos de lo que las proyecta. Cuesta un poco más; vale para las sombras del escenario y de los faroles.")
 /* Light shafts (Display, Quality only) */
 X(light_shafts, "Light shafts", "Haces de luz")
 X(light_shafts_desc,
@@ -1026,6 +1109,11 @@ X(volfog, "Volumetric fog", "Niebla volumétrica")
 X(volfog_desc,
   "The light of street lamps, burning barrels and neon signs seen in the damp night air, thicker in the rain. Walls stop it and the night stays dark. Replaces the light shafts.",
   "La luz de los faroles, los tachos encendidos y los carteles de neón se ve en el aire húmedo de la noche, más densa con la lluvia. Las paredes la detienen y la noche sigue oscura. Reemplaza los haces de luz.")
+/* Interior smoke (Display, under Volumetric fog; Quality, Ultra and Integrated) */
+X(interior_smoke, "Smoky interiors", "Interiores con humo")
+X(interior_smoke_desc,
+  "Indoors, in bars and hideouts, a thin cigarette haze hangs in the air, thicker under the ceiling and drifting slowly, and the lamps' beams stand out in it. Outdoors nothing changes.",
+  "En los interiores, como bares y escondites, flota una fina capa de humo de cigarrillo, más densa cerca del techo y que se mueve despacio, y los haces de luz de las lámparas se marcan en ella. Afuera no cambia nada.")
 X(volfog_quality, "Volumetric fog quality", "Calidad de la niebla volumétrica")
 X(volfog_quality_desc,
   "Low and Medium use a coarser grid and fewer lights per frame, for integrated graphics and older cards.",
@@ -1083,11 +1171,22 @@ X(cutscene_dof, "Cutscene depth of field", "Profundidad de campo en escenas")
 X(cutscene_dof_desc,
   "In the story scenes the characters in the middle stay in focus while the background and anything close to the camera soften, like a film camera. Gameplay, subtitles and the HUD stay sharp.",
   "En las escenas de la historia los personajes del centro quedan enfocados y el fondo y lo que está muy cerca de la cámara se suavizan, como con una cámara de cine. El juego, los subtítulos y el HUD siguen nítidos.")
+/* Motion blur (Display, opt-in) */
+X(motion_blur, "Motion blur", "Desenfoque de movimiento")
+X(motion_blur_desc,
+  "Fast camera turns and moving scenery smear along their motion, like a film camera. With temporal anti-aliasing the characters blur along their own movement too. Nothing blurs while the camera and the people stand still, and the HUD and subtitles stay sharp. A little costly.",
+  "Los giros rápidos de la cámara y el escenario en movimiento se difuminan en la dirección en que se mueven, como con una cámara de cine. Con el suavizado temporal también se difuminan los personajes al moverse. No se difumina nada mientras la cámara y la gente están quietas, y el HUD y los subtítulos siguen nítidos. Cuesta un poco.")
 /* Enhanced sky (Display, Quality) */
 X(sky_hd, "Enhanced sky", "Cielo mejorado")
 X(sky_hd_desc,
   "A sharper night sky in each level's own colours, with stars, drifting clouds, a moon and lit windows on the distant skyline.",
   "Un cielo nocturno más nítido con los colores de cada nivel: estrellas, nubes que se mueven, luna y ventanas encendidas en los edificios lejanos.")
+/* 3D skyline (Display, with the enhanced sky) */
+X(skyline_3d, "3D city skyline", "Horizonte de la ciudad en 3D")
+X(skyline_3d_desc,
+  "The flat painted skyline behind the levels becomes a 3D New York: rows of buildings at different distances that shift as you move, with lit windows, a few landmark towers with red beacons and a bridge in the haze.",
+  "El horizonte pintado y plano detrás de los niveles se convierte en una Nueva York en 3D: hileras de edificios a distintas distancias que se desplazan al moverte, con ventanas encendidas, algunas torres altas con balizas rojas y un puente entre la bruma.")
+X(skyline_3d_needs_sky, "Needs the enhanced sky.", "Necesita el cielo mejorado.")
 /* Sharp fonts (Display, every preset) */
 X(sharp_fonts, "Sharp text", "Texto nítido")
 X(sharp_fonts_desc,

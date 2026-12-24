@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef RT_REFL
+#extension GL_EXT_ray_query : require   // --rt-reflections (rt_tlas, rt_refl_ray)
+#endif
 // Wet ground (--rain-hd-wet, renderer_rain_wet), chosen by the specialization constant MODE:
 // 0: trace at the reduced size (pc.dir.x internal pixels per texel): every upward-facing, flat pixel
 //    mirrors its view ray about world up and marches it through the depth in screen space; what it
@@ -59,6 +62,17 @@
 // replaces, and modes 1-3 keep them apart from the ground's. In a dry frame (sl.glass.y 1) only the
 // glass reflects. The ground's roughness also follows its own texture's gloss there. sl.sssr.w rays
 // per texel (1 or 2) are averaged.
+// Gutter streams (--rain-water) when sl.flow.x > 0 (with the puddles, in rain; 0: every mode exactly as
+// without them): mode 0 finds where the ground rises on one side only (gutter_rise: the cover map's
+// and the material map's kerbs and wall feet, as the puddles' low spots) and lays a ribbon of water
+// there whose surface ripples scroll along the kerb (gutter_flow), a moving puddle.
+// Ray-traced reflections (--rt-reflections, docs/RT_REFLECTIONS.md) in the -DRT_REFL build (GLSL 460,
+// Vulkan 1.2; only the trace pipeline on a device with ray queries uses it) when sl.rt.x > 0 (0: every
+// mode exactly as without them): in mode 0 every SSSR ray (ground and glass) whose screen-space hit is
+// not fully trusted goes on as a ray query against the top level of --rt-shadows (set 1, or 2 with the
+// rain cover; the characters mask 1, the world mask 2) for the rest of its weight (rt_refl_ray): a hit
+// the screen shows is read from the frame, one off screen or hidden is shaded from the wet pass's
+// lights (rt_hit_light).
 #define CHAR_MASK
 #include "ssao_common.glsl"
 layout(constant_id = 0) const int MODE = 0;
@@ -94,6 +108,9 @@ layout(set = 0, binding = 3, std140) uniform Streaks {
     vec4 prev[3];              // the previous frame's camera axes in the world (right, up, back) with its eye in w
     vec4 prevp;                // its 1 / px, 1 / py, 0, 0
     vec4 glass;                // stage 2: glass strength (0: none), 1 = a dry frame (only glass), 1 = the surface pass ran, 0
+    vec4 rt;                   // --rt-reflections: 1 = rays this frame (0: none), the rays' reach (world units), 0, 0
+    vec4 rt_amb;               // its hit shading's ambient light (rgb)
+    vec4 flow;                 // --rain-water: gutter streams' strength (0: none), the time (s), 0, 0
 } sl;
 bool streaks_on() { return pc.cam[0].w > 0.0; }
 // Occluded streaks: binding 5 the level's wall map (renderer_lamp_wall_map; a 1x1 empty image stands
@@ -326,6 +343,51 @@ float rain_low(vec3 P) {
     return clamp(sum / 0.5, 0.0, 1.0);
 }
 #endif
+// ---- Gutter streams (--rain-water) ----
+// The rise of the ground around W (view position P): the four directions FLOW_REACH away, each
+// weighted by how far the surface there lies above W (the cover map's, as rain_low, scaled to 0-1;
+// the material map's kerbs, as damp_kerb), summed as vectors (world x, y): long beside a kerb or a
+// wall's foot, short on open ground and in a pit (rises on both sides cancel).
+const float FLOW_REACH = 0.6, FLOW_SPEED = 0.9, FLOW_TILT = 0.025, FLOW_WATER = 0.85, FLOW_FAR = 25.0;
+vec2 gutter_rise(vec3 W, vec3 P) {
+    const vec2 off[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+    vec2 g = vec2(0.0);
+#ifdef RAIN_COVER
+    if (cover.k.x >= 0.5)
+        for (int i = 0; i < 4; i++) {
+            vec4 Q = vec4(P + view_dir(vec3(off[i] * FLOW_REACH, 0.0)), 1.0);
+            vec3 m = vec3(dot(cover.row[0], Q), dot(cover.row[1], Q), dot(cover.row[2], Q));
+            if (m.x <= 0.02 || m.y <= 0.02 || m.x >= 0.98 || m.y >= 0.98) continue;
+            float h = textureLod(cover_map, m.xy, 0.0).r;
+            if (h < 0.99998) g += off[i] * 4.0 * clamp((m.z - h) * cover.k.y, 0.0, 0.25);
+        }
+#endif
+    if (sl.mat.w > 0.0)
+        for (int i = 0; i < 4; i++) {
+            ivec2 t = ivec2(floor((W.xy + off[i] * FLOW_REACH - sl.mat.xy) * sl.mat.z));
+            if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(sl.matz.zw)))) continue;
+            uint h = texelFetch(mat_map, t, 0).r & 0xFFFu;
+            if (h == 0u) continue;
+            float dz = sl.matz.x + float(h - 1u) * sl.matz.y - W.z;
+            g += off[i] * smoothstep(DAMP_KERB_LOW, 0.1, dz) * (1.0 - smoothstep(DAMP_KERB_HIGH - 0.15, DAMP_KERB_HIGH, dz));
+        }
+    return g;
+}
+float flow_h(vec2 q) { return 0.6 * vnoise(q) + 0.4 * vnoise(q * 2.3 + vec2(5.2, 1.3)); }
+// The stream at W: *amount 0-1 (one-sided rise) and the slope (world x, y) of its surface, ripples
+// stretched along the kerb scrolling at FLOW_SPEED (one way along a straight kerb) by time t.
+vec2 gutter_flow(vec3 W, vec3 P, float t, out float amount) {
+    vec2 g = gutter_rise(W, P);
+    float L = length(g);
+    amount = smoothstep(0.35, 0.8, L);
+    if (amount <= 0.0) return vec2(0.0);
+    vec2 n = g / L, d = vec2(-n.y, n.x);
+    if (d.x + 0.01 * d.y < 0.0) d = -d;
+    const float KS = 2.2, KC = 7.0, E = 0.03;
+    vec2 q = vec2((dot(W.xy, d) - FLOW_SPEED * t) * KS, dot(W.xy, n) * KC);
+    float h0 = flow_h(q), hs = flow_h(q + vec2(E * KS, 0.0)), hc = flow_h(q + vec2(0.0, E * KC));
+    return (d * (hs - h0) + n * (hc - h0)) * (FLOW_TILT / E);
+}
 // The puddle at world point W (view position P) on wet ground: 0 dry asphalt, 1 standing water;
 // bias above 0 more of them (materials), below fewer.
 float puddle(vec3 W, vec3 P, float bias) {
@@ -586,9 +648,8 @@ float ndc_depth(vec3 v) { return pc.proj.x - pc.proj.y / max(-v.z, 1e-6); }
 // runs at the internal size, else at level 1; glass always at level 0 (a wall seen edge on changes its
 // depth a lot from pixel to pixel: at level 1 a ray leaving it meets its own nearer half as a hit).
 int sssr_level(float rough) { return rough < SSSR_MIRROR || pc.dir.x < 1.5 ? 0 : 1; }
-vec4 sssr_ray(vec3 P, vec3 V, vec3 N, float rough, vec2 u, int lvl) {
-    vec3 R = sssr_sample_reflection(V, N, rough, u);
-    if (dot(R, N) <= 0.01) R = reflect(V, N);   // a sample below the surface: the mirror direction
+// The screen-space part of sssr_ray: the march of the reflected direction R from P.
+vec4 sssr_screen(vec3 P, vec3 R, int lvl) {
     float face = 1.0 - smoothstep(0.0, 0.6, R.z);   // rays towards the camera leave what the screen shows
     float L = pc.params.z;
     if (R.z > 0.0) L = min(L, 0.95 * (-0.05 - P.z) / R.z);   // stay in front of the camera
@@ -603,6 +664,81 @@ vec4 sssr_ray(vec3 P, vec3 V, vec3 N, float rough, vec2 u, int lvl) {
     float t = length(h.xy - a.xy) / max(length(d.xy), 1e-6);
     float far = 1.0 - smoothstep(0.5, 1.0, t);   // towards the end of the ray
     return vec4(textureLod(tex, h.xy, 0.0).rgb, conf * far * face);
+}
+#ifdef RT_REFL
+// ---- Ray-traced reflections (--rt-reflections; src/rt_shadows.h mirrors the constants) ----
+#ifdef RAIN_COVER
+layout(set = 2, binding = 0) uniform accelerationStructureEXT rt_tlas;
+#else
+layout(set = 1, binding = 0) uniform accelerationStructureEXT rt_tlas;
+#endif
+// rt_shadows.h RT_REFL_FADE_FROM, RT_REFL_ROUGH_K, RT_REFL_SEEN, RT_REFL_SEEN_K. RT_REFL_LIFT (world
+// units): the ray starts this far off the surface along its normal (the reduced depth's own surface
+// is in the world's structure too), RT_REFL_TMIN past that.
+const float RT_REFL_FADE_FROM = 0.6, RT_REFL_ROUGH_K = 0.6, RT_REFL_SEEN = 0.25, RT_REFL_SEEN_K = 0.04;
+const float RT_REFL_LIFT = 0.05, RT_REFL_TMIN = 0.05;
+// The hit shading where the frame does not show the hit: no texture is in the structure, so the hit
+// is a grey of RT_ALBEDO_WORLD (buildings, street) or RT_ALBEDO_CHARS (people: dark clothes) lit by
+// the ambient light (sl.rt_amb: the level's fog colour) and the wet pass's lamps and signs (the
+// streaks' list, sl.k.x of them) within RT_LIGHT_REACH of their radius (falloff as the glass's).
+const float RT_ALBEDO_WORLD = 0.3, RT_ALBEDO_CHARS = 0.12, RT_LIGHT_REACH = 3.0;
+float rt_refl_fade(float t, float reach, float rough) {
+    return (1.0 - smoothstep(RT_REFL_FADE_FROM * reach, reach, t)) * exp(-RT_REFL_ROUGH_K * rough * t);
+}
+// A view direction in the world (the inverse of view_dir: the camera's axes are orthonormal).
+vec3 world_dir(vec3 r) { return r.x * pc.cam[1].xyz + r.y * pc.cam[2].xyz + r.z * pc.cam[3].xyz; }
+vec3 rt_hit_light(vec3 H, float albedo) {
+    vec3 sum = sl.rt_amb.rgb;
+    int n = min(int(sl.k.x), WET_LIGHTS);
+    for (int i = 0; i < n; i++) {
+        float x = length(sl.pos_r[i].xyz - H) / (RT_LIGHT_REACH * sl.pos_r[i].w);
+        if (x >= 1.0) continue;
+        float f = 1.0 - x * x;
+        sum += sl.col[i].rgb * (f * f);
+    }
+    return sum * albedo;
+}
+// The ray from view position P (normal N) along the view direction R of a surface of GGX roughness
+// rough: the closest hit among the characters and the world within sl.rt.y; its colour (read from the
+// frame where the screen shows that very surface, else rt_hit_light) in rgb, its weight
+// (rt_refl_fade) in a; 0 for a miss.
+vec4 rt_refl_ray(vec3 P, vec3 N, vec3 R, float rough) {
+    vec3 o = world_pos(P + N * RT_REFL_LIFT), d = normalize(world_dir(R));
+    float reach = sl.rt.y;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, rt_tlas, gl_RayFlagsOpaqueEXT, 0x03, o, RT_REFL_TMIN, d, reach);
+    while (rayQueryProceedEXT(q)) {
+    }
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec4(0.0);
+    float t = rayQueryGetIntersectionTEXT(q, true), w = rt_refl_fade(t, reach, rough);
+    if (w <= 0.0) return vec4(0.0);
+    vec3 H = P + N * RT_REFL_LIFT + R * t;   // the hit in view space
+    if (H.z < -0.05) {
+        vec2 sp = to_pix(H);
+        if (all(greaterThanEqual(sp, vec2(0.0))) && all(lessThan(sp, pc.size.xy))) {
+            float sz = depth_at(ivec2(sp)), d0 = -H.z;
+            if (sz < 1.0 && abs(view_depth(sz) - d0) <= RT_REFL_SEEN + RT_REFL_SEEN_K * d0)   // the screen shows it: its colour
+                return vec4(textureLod(tex, sp * pc.size.zw, 0.0).rgb, w);
+        }
+    }
+    bool person = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) == 0;   // rt_prepare: 0 the characters, 1 the world
+    return vec4(rt_hit_light(H, person ? RT_ALBEDO_CHARS : RT_ALBEDO_WORLD), w);
+}
+#endif
+// One ray: the screen-space march, and with --rt-reflections the ray query for what the screen
+// does not hold (rt_shadows.h rt_refl_blend: the screen's hit where trusted, the ray's for the rest).
+vec4 sssr_ray(vec3 P, vec3 V, vec3 N, float rough, vec2 u, int lvl) {
+    vec3 R = sssr_sample_reflection(V, N, rough, u);
+    if (dot(R, N) <= 0.01) R = reflect(V, N);   // a sample below the surface: the mirror direction
+    vec4 h = sssr_screen(P, R, lvl);
+#ifdef RT_REFL
+    if (sl.rt.x > 0.0 && h.a < 0.999) {
+        vec4 r = rt_refl_ray(P, N, R, rough);
+        float wr = (1.0 - h.a) * r.a, t = h.a + wr;
+        h = t > 0.0 ? vec4((h.rgb * h.a + r.rgb * wr) / t, t) : vec4(0.0);
+    }
+#endif
+    return h;
 }
 int sssr_rays() { return clamp(int(sl.sssr.w), 1, 2); }
 // The k-th of the texel's random pairs (salt: per use), moving on each frame (R2 sequence).
@@ -834,7 +970,8 @@ void trace() {
     }
     o.a = wet * look.y;
     // Puddles: their share, and the water's normal tilted by the ripples (near the camera only).
-    float pud = 0.0;
+    float pud = 0.0, flow = 0.0;
+    vec2 flow_slope = vec2(0.0);
     vec3 N = U;
     if (pc.dir.w > 0.0 && (damp_on() ? look.z : t_mpud) > 0.0) {
         vec3 W = world_pos(P);
@@ -846,10 +983,16 @@ void trace() {
             float k = smoothstep(PUD_FLAT_FROM, PUD_FLAT_TO, up0) * min(t_mpud, 1.0) * wet;
             pud = puddle_rain(W, P, 0.15 * (t_mpud - 1.0), ring) * k;
             ring *= k;
+            if (sl.flow.x > 0.0 && -P.z < FLOW_FAR) {   // --rain-water: the gutter streams, moving puddle water
+                flow_slope = gutter_flow(W, P, sl.flow.y, flow) * (1.0 - smoothstep(8.0, 16.0, -P.z));
+                flow *= min(sl.flow.x, 1.0) * FLOW_WATER * k * (1.0 - smoothstep(0.8 * FLOW_FAR, FLOW_FAR, -P.z));
+                pud = max(pud, flow);
+            }
         }
         if (pud > 0.0 || ring > 0.0) {
             if (!damp_on() && pud > 0.0) {   // no drops on a dry street: no ripples
                 vec2 sl = ripple_slope(W.xy, pc.params.w) * (0.3 * (1.0 - smoothstep(8.0, 16.0, -P.z)));
+                if (flow > 0.0) sl = mix(sl, flow_slope, clamp(flow / pud, 0.0, 1.0));   // the stream's ripples where it runs
                 N = normalize(mix(U, normalize(view_dir(vec3(-sl, 1.0))), pud));
             }
             o.a = wet * look.y + max(pud, PUD_RING_DARK * ring) * pc.dir.w;

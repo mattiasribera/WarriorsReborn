@@ -74,6 +74,9 @@ struct Thread {
 bool thread_start(Thread &t, void (*fn)(void *), void *arg);
 void thread_join(Thread &t);
 void thread_yield(); /* lets another thread run (a busy wait in a test) */
+void sleep_ms(unsigned ms); /* the calling thread waits */
+/* Shift held down right now (Windows: GetAsyncKeyState; elsewhere always false). */
+bool shift_key_held();
 
 std::string exe_dir();                  /* folder of the running launcher */
 /* The language of the user's desktop as a two-letter code ("es" for any Spanish), empty when
@@ -118,6 +121,28 @@ void child_wait(Child &c);
 /* Stops a running child at once (TerminateProcess / SIGKILL) and reaps it; nothing when it is not
  * running. */
 void child_kill(Child &c);
+
+/* #19: "a game started by a launcher is running", seen by every launcher process: Windows, a
+ * named mutex that exists while any handle to it is open; elsewhere, flock on a file in the user
+ * data folder, held while any descriptor of it is open (the kernel lets go when a process dies).
+ * The launcher acquires it just before child_spawn, so the game inherits it and keeps it held
+ * after the launcher closes ("Close the launcher on PLAY", "Start the game directly"); then
+ * game_lock_keep_private stops later programs (the log viewer, a file chooser) from inheriting it. */
+struct GameLock {
+#ifdef _WIN32
+    void *handle = nullptr;
+#else
+    int fd = -1;
+#endif
+};
+/* Windows "Local\\WarriorsRebornGame"; elsewhere the lock file in user_data_dir() (created), ""
+ * when there is no data folder (no lock: never taken). */
+std::string game_lock_name();
+bool game_lock_taken(const std::string &name);
+/* False when another holder has it (or name is empty): l stays empty. */
+bool game_lock_acquire(GameLock &l, const std::string &name);
+void game_lock_keep_private(GameLock &l);
+void game_lock_release(GameLock &l);   /* nothing when empty */
 
 /* Opens a file with the desktop's default application (the log viewer). */
 bool open_with_desktop(const std::string &path);

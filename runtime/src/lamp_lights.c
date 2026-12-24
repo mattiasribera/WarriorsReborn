@@ -24,6 +24,10 @@ int lamp_lights_arg(LampLightsConfig *c, const char *opt, const char *val) {
         c->walls = val[0] == '1';
         return 2;
     }
+    if (!strcmp(opt, "--lamp-flicker") || !strcmp(opt, "--no-lamp-flicker")) {
+        c->flicker = opt[2] == 'l';
+        return 1;
+    }
     return 0;
 }
 
@@ -222,4 +226,105 @@ float lamp_falloff(float d, float r) {
     if (x >= 1) return 0;
     const float x2 = x * x, a = 1 - x2;
     return a * a / (1 + LAMP_FALLOFF_K * x2);
+}
+
+/* ---- --lamp-flicker ---- */
+static uint32_t mix32(uint32_t h) {
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+/* A number in [0, 1) from the seed, a slot k and a channel. */
+static float roll(uint32_t seed, int64_t k, uint32_t ch) {
+    const uint32_t h = mix32(seed ^ mix32((uint32_t)k ^ mix32((uint32_t)(k >> 32) + 0x9E3779B9u * (ch + 1))));
+    return (h >> 8) / 16777216.0f;
+}
+
+uint32_t lamp_flicker_seed(const float pos[3]) {
+    uint32_t h = 0x2545F491u;
+    for (int a = 0; a < 3; a++) h = mix32(h ^ (uint32_t)(int32_t)floorf(pos[a] / LAMP_FLICKER_CELL) * 0x9E3779B1u);
+    return h;
+}
+
+int lamp_flicker_chosen(uint32_t seed) { return mix32(seed ^ 0xA5A5F00Du) % LAMP_FLICKER_ONE_IN == 0; }
+
+/* A dip over u in [0, 1]: a quick fall (the first 30%), a slower recovery; 0 outside. */
+static float dip(float u) {
+    if (!(u > 0 && u < 1)) return 0;
+    const float x = u < 0.3f ? u / 0.3f : 1 - (u - 0.3f) / 0.7f;
+    return x * x * (3 - 2 * x);
+}
+
+#define FLICKER_STUTTER_P 0.02f   /* per slot: about once every 75 s */
+#define FLICKER_DIP_P 0.17f       /* per slot: about once every 8-9 s */
+float lamp_flicker(uint32_t seed, double t) {
+    if (!lamp_flicker_chosen(seed)) return 1.0f;
+    /* the hum: smooth value noise at 5 knots a second */
+    const double x = t * 5.0, xf = floor(x);
+    const int64_t xk = (int64_t)xf;
+    const float u = (float)(x - xf), su = u * u * (3 - 2 * u);
+    const float a = roll(seed, xk, 0), b = roll(seed, xk + 1, 0);
+    float f = 1.0f - LAMP_FLICKER_HUM * (a + (b - a) * su);
+    /* the slot's event */
+    const double sf = floor(t / LAMP_FLICKER_SLOT_S);
+    const int64_t k = (int64_t)sf;
+    const float in = (float)(t - sf * LAMP_FLICKER_SLOT_S);   /* seconds into the slot */
+    const float r = roll(seed, k, 1);
+    float d = 0;
+    if (r < FLICKER_STUTTER_P) {   /* the dying lamp: LAMP_FLICKER_STUTTER_DIPS deep dips, a gap apart */
+        const float len = 0.15f, gap = LAMP_FLICKER_STUTTER_GAP_MS / 1000.0f;
+        for (int i = 0; i < LAMP_FLICKER_STUTTER_DIPS; i++) {
+            const float depth = 0.55f + 0.15f * roll(seed, k, 10 + i);
+            d = fmaxf(d, depth * dip((in - 0.1f - i * gap) / len));
+        }
+    } else if (r < FLICKER_STUTTER_P + FLICKER_DIP_P) {   /* a brief dip somewhere in the slot */
+        const float len = (0.1f + 0.15f * roll(seed, k, 2)) * (LAMP_FLICKER_DIP_MS / 250.0f);
+        const float at = roll(seed, k, 3) * ((float)LAMP_FLICKER_SLOT_S - len);
+        const float depth = 0.25f + 0.4f * roll(seed, k, 4);
+        d = depth * dip((in - at) / len);
+    }
+    f *= 1.0f - d;
+    return f < LAMP_FLICKER_MIN ? LAMP_FLICKER_MIN : f;
+}
+
+void lamp_flicker_reset(LampFlicker *f) { memset(f, 0, sizeof *f); }
+
+static uint32_t flicker_seed_of(LampFlicker *f, const LampLight *l) {
+    for (uint32_t i = 0; i < f->nids; i++)
+        if (f->ids[i].id == l->id) return f->ids[i].seed;
+    const uint32_t seed = lamp_flicker_seed(l->pos);
+    uint32_t at = f->nids < LAMP_TRACK_MAX ? f->nids++ : f->next;
+    if (f->nids == LAMP_TRACK_MAX && at == f->next) f->next = (f->next + 1) % LAMP_TRACK_MAX;
+    f->ids[at].id = l->id;
+    f->ids[at].seed = seed;
+    return seed;
+}
+
+void lamp_flicker_update(LampFlicker *f, const LampLight *l, uint32_t n) {
+    f->n = 0;
+    for (uint32_t i = 0; i < n && f->n < LAMP_MAX_LIGHTS; i++) {
+        const uint32_t seed = flicker_seed_of(f, &l[i]);
+        if (!lamp_flicker_chosen(seed)) continue;
+        LampFlickerSpot *s = &f->s[f->n++];
+        memcpy(s->pos, l[i].pos, sizeof s->pos);
+        s->reach = fmaxf(LAMP_MATCH_MIN, 0.5f * l[i].radius);
+        s->seed = seed;
+    }
+}
+
+float lamp_flicker_at(const LampFlicker *f, const float pos[3], double t) {
+    int best = -1;
+    float bd = 0;
+    for (uint32_t i = 0; i < f->n; i++) {
+        const float d = dist2(f->s[i].pos, pos);
+        if (d <= f->s[i].reach * f->s[i].reach && (best < 0 || d < bd)) best = (int)i, bd = d;
+    }
+    return best < 0 ? 1.0f : lamp_flicker(f->s[best].seed, t);
+}
+
+void lamp_flicker_apply(const LampFlicker *f, LampLight *l, uint32_t n, double t) {
+    for (uint32_t i = 0; f->n && i < n; i++) l[i].intensity *= lamp_flicker_at(f, l[i].pos, t);
 }

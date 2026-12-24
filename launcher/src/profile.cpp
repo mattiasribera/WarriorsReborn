@@ -66,12 +66,14 @@ static const BoolKey bool_keys[] = {
     {"filmic", &Profile::filmic},
     {"auto_exposure", &Profile::auto_exposure},
     {"cutscene_dof", &Profile::cutscene_dof},
+    {"motion_blur", &Profile::motion_blur},
     {"dynres", &Profile::dynres},
     {"vrs", &Profile::vrs},
     {"taa", &Profile::taa},
     {"frame_gen", &Profile::frame_gen},
     {"anim_interp", &Profile::anim_interp},
     {"sky_hd", &Profile::sky_hd},
+    {"skyline_3d", &Profile::skyline_3d},
     {"sharp_fonts", &Profile::sharp_fonts},
     {"sharp_faces", &Profile::sharp_faces},
     {"sharp_faces_over_pack", &Profile::sharp_faces_over_pack},
@@ -80,11 +82,14 @@ static const BoolKey bool_keys[] = {
     {"enemy_tactics", &Profile::enemy_tactics},
     {"rain_puddles", &Profile::rain_puddles},
     {"wet_light_streaks", &Profile::wet_light_streaks},
+    {"rain_water", &Profile::rain_water},
+    {"wet_footprints", &Profile::wet_footprints},
     {"materials", &Profile::materials},
     {"damp_streets", &Profile::damp_streets},
     {"neon_reflections", &Profile::neon_reflections},
     {"contact_shadows", &Profile::contact_shadows},
     {"lamp_lights", &Profile::lamp_lights},
+    {"lamp_flicker", &Profile::lamp_flicker},
     {"ssgi", &Profile::ssgi},
     {"neon_glow", &Profile::neon_glow},
     {"char_lighting", &Profile::char_lighting},
@@ -101,12 +106,24 @@ static const BoolKey bool_keys[] = {
     {"level_lights", &Profile::level_lights},
     {"level_lights_cheap", &Profile::level_lights_cheap},
     {"fire_light", &Profile::fire_light},
+    {"fight_fx", &Profile::fight_fx},
+    {"hit_impact", &Profile::hit_impact},
+    {"lens_flares", &Profile::lens_flares},
+    {"wet_chars", &Profile::wet_chars},
+    {"fight_sweat", &Profile::fight_sweat},
+    {"fire_smoke", &Profile::fire_smoke},
+    {"fresh_paint", &Profile::fresh_paint},
+    {"broken_glass", &Profile::broken_glass},
     {"lamp_shadows", &Profile::lamp_shadows}, {"rt_shadows", &Profile::rt_shadows},
+    {"rt_world_shadows", &Profile::rt_world_shadows},
+    {"rt_reflections", &Profile::rt_reflections},
     {"world_shadows", &Profile::world_shadows},
     {"world_shadows_low", &Profile::world_shadows_low},
+    {"shadow_pcss", &Profile::shadow_pcss},
     {"light_shafts", &Profile::light_shafts},
     {"light_shafts_cheap", &Profile::light_shafts_cheap},
     {"volfog", &Profile::volfog},
+    {"interior_smoke", &Profile::interior_smoke},
     {"soft_particles_opt_in", &Profile::soft_particles},
     {"fps_overlay", &Profile::fps_overlay},
     {"audio_hrtf", &Profile::audio_hrtf},
@@ -124,6 +141,7 @@ static const FloatKey float_keys[] = {
     {"neon_glow_strength", &Profile::neon_glow_strength},
     {"taa_sharpness", &Profile::taa_sharpness},
     {"saturation", &Profile::saturation},
+    {"camera_shake", &Profile::camera_shake},
 };
 
 static const char PROFILE_PREFIX[] = "profile ";
@@ -178,13 +196,26 @@ static bool set_key(Profile &p, const std::string &key, const std::string &value
     if (key == "char_hair") p.char_hair_saved = true;
     if (key == "world_lighting") p.world_lighting_saved = true;
     if (key == "fire_light") p.fire_light_saved = true;
+    if (key == "fight_fx") p.fight_fx_saved = true;
+    if (key == "hit_impact") p.hit_impact_saved = true;
+    if (key == "lens_flares") p.lens_flares_saved = true;
+    if (key == "wet_chars") p.wet_chars_saved = true;
+    if (key == "fight_sweat") p.fight_sweat_saved = true;
+    if (key == "fire_smoke") p.fire_smoke_saved = true;
+    if (key == "fresh_paint") p.fresh_paint_saved = true;
+    if (key == "broken_glass") p.broken_glass_saved = true;
+    if (key == "skyline_3d") p.skyline_3d_saved = true;
+    if (key == "lamp_flicker") p.lamp_flicker_saved = true;
     if (key == "level_lights") p.level_lights_saved = true;
     if (key == "lamp_shadows") p.lamp_shadows_saved = true;
     if (key == "world_shadows") p.world_shadows_saved = true;
     if (key == "world_shadows_low") p.world_shadows_low_saved = true;
     if (key == "light_shafts") p.light_shafts_saved = true;
     if (key == "volfog") p.volfog_saved = true;
+    if (key == "interior_smoke") p.interior_smoke_saved = true;
     if (key == "wet_light_streaks") p.wet_light_streaks_saved = true;
+    if (key == "rain_water") p.rain_water_saved = true;
+    if (key == "wet_footprints") p.wet_footprints_saved = true;
     if (key == "materials") p.materials_saved = true;
     if (key == "damp_streets") p.damp_streets_saved = true;
     if (key == "neon_reflections") p.neon_reflections_saved = true;
@@ -229,6 +260,7 @@ static void set_launcher_key(ProfileFile &out, const std::string &key, const std
     else if (key == "gpu_table") *bad = !parse_int(value, s.gpu.table);
     else if (key == "backup_saves") *bad = !parse_bool(value, s.backup_saves);
     else if (key == "perf_overlay_asked") *bad = !parse_bool(value, s.perf_overlay_asked);
+    else if (key == "start_directly") *bad = !parse_bool(value, s.start_directly);
     else if (key == "backup_count") {
         int n = 0;
         *bad = !parse_int(value, n) || n < 1 || n > 20;
@@ -357,6 +389,29 @@ bool parse_ini(const std::string &text, ProfileFile &out, std::vector<std::strin
         if (!p.world_lighting_saved && high) p.world_lighting = true;
         /* fire_light likewise. */
         if (!p.fire_light_saved && high) p.fire_light = true;
+        /* fight_fx likewise, with its presets (Integrated too). */
+        if (!p.fight_fx_saved && (high || saved == Preset::Integrated)) p.fight_fx = true;
+        /* hit_impact likewise, with the fight details' presets; lens_flares with the light shafts' (Quality and Ultra). */
+        if (!p.hit_impact_saved && (high || saved == Preset::Integrated)) p.hit_impact = true;
+        if (!p.lens_flares_saved && high) p.lens_flares = true;
+        /* wet_chars and fight_sweat likewise, with --skin's presets (Integrated too). */
+        if (!p.wet_chars_saved && (high || saved == Preset::Integrated)) p.wet_chars = true;
+        if (!p.fight_sweat_saved && (high || saved == Preset::Integrated)) p.fight_sweat = true;
+        /* fire_smoke likewise, Integrated too. */
+        if (!p.fire_smoke_saved && (high || saved == Preset::Integrated)) p.fire_smoke = true;
+        /* fresh_paint with fire_smoke's presets. */
+        if (!p.fresh_paint_saved && (high || saved == Preset::Integrated)) p.fresh_paint = true;
+        /* broken_glass likewise. */
+        if (!p.broken_glass_saved && (high || saved == Preset::Integrated)) p.broken_glass = true;
+        /* rain_water and wet_footprints likewise, with fire_smoke's presets. */
+        if (!p.rain_water_saved && (high || saved == Preset::Integrated)) p.rain_water = true;
+        if (!p.wet_footprints_saved && (high || saved == Preset::Integrated)) p.wet_footprints = true;
+        /* interior_smoke likewise, with volfog's presets (Integrated too, as fire_smoke). */
+        if (!p.interior_smoke_saved && (high || saved == Preset::Integrated)) p.interior_smoke = true;
+        /* skyline_3d likewise, with the enhanced sky's presets (Balanced and Integrated too). */
+        if (!p.skyline_3d_saved && (high || saved == Preset::Balanced || saved == Preset::Integrated)) p.skyline_3d = true;
+        /* lamp_flicker likewise, with the presets that turn it on (Integrated too). */
+        if (!p.lamp_flicker_saved && (high || saved == Preset::Integrated)) p.lamp_flicker = true;
         /* level_lights likewise. */
         if (!p.level_lights_saved && high) p.level_lights = true, p.level_lights_cheap = false;
         /* lamp_shadows likewise. */
@@ -423,6 +478,7 @@ std::string write_ini(const ProfileFile &file) {
     if (!st.backup_saves) s += "backup_saves = false\n";
     if (st.backup_count != 5) s += "backup_count = " + std::to_string(st.backup_count) + "\n";
     if (st.perf_overlay_asked) s += "perf_overlay_asked = true\n";
+    if (st.start_directly) s += "start_directly = true\n";
     if (const GpuDetection &g = st.gpu; !g.id.empty()) {
         s += "gpu_id = " + g.id + "\ngpu_name = " + g.name + "\ngpu_driver = " + g.driver + "\ngpu_tier = " + g.tier +
              "\ngpu_recommended = " + g.recommended + "\ngpu_vram_mb = " + std::to_string(g.vram_mb) +
@@ -593,6 +649,10 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
     /* lamps mirrored in the wet ground: only while it rains, inside the wet pass
      * */
     p.wet_light_streaks = gaming || igpu;
+    /* rain water and wet footprints: only while it rains, a few bounded quads and a few lookups per wet
+     * pixel in the wet pass; with fire_smoke's presets */
+    p.rain_water = gaming || igpu;
+    p.wet_footprints = gaming || igpu;
     /* the wet ground by surface material: only while it rains, a few lookups per wet pixel at half
      * size */
     p.materials = gaming || igpu;
@@ -611,6 +671,9 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
     p.ssgi_strength = -1;
     p.lamp_lights = gaming || igpu;
     p.lamp_lights_strength = -1;
+    /* a few lamps flicker now and then: a factor per lamp on the CPU,
+     * free on any GPU; with the lamp lighting of the same presets */
+    p.lamp_flicker = gaming || igpu;
     p.neon_glow = gaming || balanced || igpu; /* one texture sample on the masked signs' draws only: Balanced too */
     p.neon_glow_strength = -1;
     p.char_lighting = gaming || balanced || igpu; /* well under 0.3 ms at 1080p (characters only): Balanced too */
@@ -647,6 +710,24 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
      * at 1080p MSAA 4, with the relief: Quality only */
     p.parallax = gaming || igpu;
     p.fire_light = gaming || igpu;   /* up to 8 more lights in the lit draws */
+    /* fight details: at most 232 small particles in two draws after the opaque world, well under 0.1 ms
+     *: with the fire light's presets */
+    p.fight_fx = gaming || igpu;
+    /* hit impact: one scene-end pass only during the 0.2 s after a strong blow: with
+     * the fight details' presets */
+    p.hit_impact = gaming || igpu;
+    /* lens flares: a full-size copy and pass at the scene's end plus five small streak passes every frame, ~0.06 ms
+     * on an RTX 2060 at 720p: Quality and Ultra, as the light shafts */
+    p.lens_flares = gaming;
+    /* wet characters and fight sweat: a few more ALU ops on the lit character pixels and a 60-slot poll per frame
+     *: with --skin's presets, whose texels they shade */
+    p.wet_chars = gaming || igpu;
+    p.fight_sweat = gaming || igpu;
+    /* smoke over the fires: at most 8 fires x 10 puffs, each at most 0.22 of the screen height, a few
+     * microseconds of CPU and a fraction of a screen of blended overdraw */
+    p.fire_smoke = gaming || igpu;
+    p.fresh_paint = gaming || igpu;
+    p.broken_glass = gaming || igpu;   /* a few hundred tiny quads near the camera */
     p.level_lights = gaming || igpu;   /* the level's lights instead of the halos */
     p.level_lights_cheap = igpu;               /* at most 12 of them: the integrated graphics preset */
     /* A ray march per lit pixel towards each lamp: 3.0 ms of an RTX 2060's 8.8 at 1280x720 in the
@@ -661,6 +742,9 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
      * Quality only (the runtime skips the light shafts while it runs). */
     p.volfog = gaming || igpu;   /* the runtime skips the light shafts while it runs: the integrated preset leaves them off */
     p.volfog_quality = igpu ? "low" : "";
+    /* interior smoke: a second density layer in volfog's injection, a few noise lookups per froxel
+     * indoors; with volfog's presets */
+    p.interior_smoke = gaming || igpu;
     p.soft_particles = igpu;  /* opt-in (Display) in every other preset; cheap enough at 941x529 on the Iris Xe */
     p.sharp_fonts = true;     /* cheap (one upscale on a worker thread, ~64 MB of video memory): every preset */
     /* Draw distance and effect pools: Balanced takes the mildest step up, Performance goes back
@@ -669,6 +753,9 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
     if (balanced || igpu) p.draw_distance = p.fx_scale = 2;
     else if (preset == Preset::Laptop) p.draw_distance = p.fx_scale = 1;
     p.sky_hd = gaming || balanced || igpu;
+    /* the 3D skyline with it: one mesh of about 5000 triangles built once, one draw in the sky stage
+     * (0.13 ms at 1080p on an RTX 2060) */
+    p.skyline_3d = gaming || balanced || igpu;
     p.sharp_faces = gaming || balanced || igpu; /* cheap: 1.3 MB per 256 skin (5.3 MB per 512), filtered off the frame thread */
     p.sharp_faces_over_pack = false;    /* the user's choice over their pack: no preset turns it on (not in the match) */
     p.fps_overlay = false;              /* Show FPS: a display aid, no preset turns it on (not in the match) */
@@ -687,6 +774,10 @@ void apply_preset(Profile &p, Preset preset, const std::string &install_dir) {
 bool sharp_faces_over_pack_offered(const Profile &p) { return p.sharp_faces && !p.texture_pack.empty(); }
 
 bool ssgi_used(const Profile &p) { return p.ssgi && p.ssao && p.ssao_mode == "gtao"; }
+bool rt_reflections_offered(const Profile &p) {
+    return p.render64 && p.lamp_shadows && p.rt_shadows && p.reflections == "sssr" && (p.rain_hd || p.damp_streets);
+}
+bool rt_reflections_used(const Profile &p) { return p.rt_reflections && rt_reflections_offered(p); }
 
 void choose_fsr(Profile &p, const std::string &mode) {
     p.fsr = mode;
@@ -718,16 +809,16 @@ Preset detect_preset(const Profile &p) {
             p.bloom_strength < 0 && p.taa_sharpness < 0 && p.rain_hd == want.rain_hd && p.ssao == want.ssao && p.ssao_strength < 0 &&
             (!p.ssao || (p.ssao_mode == want.ssao_mode && (p.ssao_mode != "gtao" || p.gtao_quality == want.gtao_quality))) &&
             ssgi_used(p) == ssgi_used(want) && (!ssgi_used(p) || (p.ssgi_quality == want.ssgi_quality && p.ssgi_strength < 0)) &&
-            p.lamp_lights == want.lamp_lights && p.lamp_lights_strength < 0 && p.char_lighting == want.char_lighting &&
-            p.world_lighting == want.world_lighting && p.fire_light == want.fire_light && p.lamp_shadows == want.lamp_shadows &&
-            p.light_shafts == want.light_shafts && p.volfog == want.volfog && p.level_lights == want.level_lights &&
+            p.lamp_lights == want.lamp_lights && p.lamp_lights_strength < 0 && p.lamp_flicker == want.lamp_flicker && p.char_lighting == want.char_lighting &&
+            p.world_lighting == want.world_lighting && p.fire_light == want.fire_light && p.fight_fx == want.fight_fx && p.hit_impact == want.hit_impact && p.lens_flares == want.lens_flares && p.wet_chars == want.wet_chars && p.fight_sweat == want.fight_sweat && p.fire_smoke == want.fire_smoke && p.fresh_paint == want.fresh_paint && p.broken_glass == want.broken_glass && p.lamp_shadows == want.lamp_shadows &&
+            p.light_shafts == want.light_shafts && p.volfog == want.volfog && p.interior_smoke == want.interior_smoke && p.level_lights == want.level_lights &&
             (!p.level_lights || p.level_lights_cheap == want.level_lights_cheap) &&
             p.world_shadows == want.world_shadows && (!p.world_shadows || p.world_shadows_low == want.world_shadows_low) &&
             p.neon_glow == want.neon_glow && p.neon_glow_strength < 0 &&
             p.soft_particles == want.soft_particles &&
             p.sharp_fonts == want.sharp_fonts &&
-            p.filmic == want.filmic && p.auto_exposure == want.auto_exposure && p.cutscene_dof == want.cutscene_dof && p.sky_hd == want.sky_hd && p.sharp_faces == want.sharp_faces &&
-            p.rain_puddles == want.rain_puddles && p.wet_light_streaks == want.wet_light_streaks && p.materials == want.materials && p.damp_streets == want.damp_streets && p.neon_reflections == want.neon_reflections && p.reflections == want.reflections && p.normal_maps == want.normal_maps && p.dry_highlights == want.dry_highlights && p.hair == want.hair && p.skin == want.skin && p.eyes == want.eyes && p.cloth == want.cloth && p.char_pbr == want.char_pbr && p.char_hair == want.char_hair && p.parallax == want.parallax && p.contact_shadows == want.contact_shadows && p.fsr == want.fsr && p.taa_upscale == want.taa_upscale && p.upscaler == want.upscaler && p.dynres == want.dynres && p.vrs == want.vrs &&
+            p.filmic == want.filmic && p.auto_exposure == want.auto_exposure && p.cutscene_dof == want.cutscene_dof && p.sky_hd == want.sky_hd && p.skyline_3d == want.skyline_3d && p.sharp_faces == want.sharp_faces &&
+            p.rain_puddles == want.rain_puddles && p.wet_light_streaks == want.wet_light_streaks && p.rain_water == want.rain_water && p.wet_footprints == want.wet_footprints && p.materials == want.materials && p.damp_streets == want.damp_streets && p.neon_reflections == want.neon_reflections && p.reflections == want.reflections && p.normal_maps == want.normal_maps && p.dry_highlights == want.dry_highlights && p.hair == want.hair && p.skin == want.skin && p.eyes == want.eyes && p.cloth == want.cloth && p.char_pbr == want.char_pbr && p.char_hair == want.char_hair && p.parallax == want.parallax && p.contact_shadows == want.contact_shadows && p.fsr == want.fsr && p.taa_upscale == want.taa_upscale && p.upscaler == want.upscaler && p.dynres == want.dynres && p.vrs == want.vrs &&
             /* only Balanced and Integrated cover them: Performance and Quality match any draw distance and pools */
             ((preset != Preset::Balanced && preset != Preset::Integrated) ||
              (p.draw_distance == want.draw_distance && p.fx_scale == want.fx_scale)) &&
@@ -858,6 +949,7 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--dynres" && next && *next == "auto") q.dynres = true, value = true;   /* a typed target in ms stays typed */
         else if (a == "--no-dynres") q.dynres = false;
         else if (a == "--vrs" && next && (*next == "auto" || *next == "off")) q.vrs = *next == "auto", value = true;   /* quality / performance stay typed */
+        else if (a == "--camera-shake" && next && parse_float(*next, f) && f >= 0 && f <= 2) q.camera_shake = f, value = true;
         else if (a == "--saturation" && next && parse_float(*next, f) && f >= 0.5f && f <= 2) q.saturation = f, value = true;
         else if (a == "--hdr" && next && (*next == "off" || *next == "auto" || *next == "on")) q.hdr = *next, value = true;
         else if (a == "--hdr-peak" && next && int_arg(*next, 400, 10000, v)) q.hdr_peak = v, value = true;
@@ -870,6 +962,8 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--rain-hd" || a == "--no-rain-hd") q.rain_hd = a == "--rain-hd";
         else if (a == "--rain-hd-puddles" || a == "--no-rain-hd-puddles") q.rain_puddles = a == "--rain-hd-puddles";
         else if (a == "--wet-light-streaks" || a == "--no-wet-light-streaks") q.wet_light_streaks = a == "--wet-light-streaks";
+        else if (a == "--rain-water" || a == "--no-rain-water") q.rain_water = a == "--rain-water";
+        else if (a == "--wet-footprints" || a == "--no-wet-footprints") q.wet_footprints = a == "--wet-footprints";
         else if (a == "--materials" || a == "--no-materials") q.materials = a == "--materials";
         else if (a == "--damp-streets" || a == "--no-damp-streets") q.damp_streets = a == "--damp-streets";
         else if (a == "--neon-reflections" || a == "--no-neon-reflections") q.neon_reflections = a == "--neon-reflections";
@@ -882,6 +976,7 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--ssgi" && next && (*next == "low" || *next == "medium" || *next == "high")) q.ssgi = true, q.ssgi_quality = *next, value = true;
         else if (a == "--ssgi-strength" && next && parse_float(*next, f) && f >= 0.1f && f <= 3) q.ssgi_strength = f, value = true;
         else if (a == "--lamp-lights" || a == "--no-lamp-lights") q.lamp_lights = a == "--lamp-lights";
+        else if (a == "--lamp-flicker" || a == "--no-lamp-flicker") q.lamp_flicker = a == "--lamp-flicker";
         else if (a == "--lamp-lights-strength" && next && parse_float(*next, f) && f >= 0.1f && f <= 3) q.lamp_lights_strength = f, value = true;
         else if (a == "--neon-glow" || a == "--no-neon-glow") q.neon_glow = a == "--neon-glow";
         else if (a == "--neon-glow-strength" && next && parse_float(*next, f) && f >= 0.1f && f <= 3) q.neon_glow_strength = f, value = true;
@@ -897,15 +992,27 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--dry-highlights" || a == "--no-dry-highlights") q.dry_highlights = a == "--dry-highlights";
         else if (a == "--parallax" || a == "--no-parallax") q.parallax = a == "--parallax";
         else if (a == "--fire-light" || a == "--no-fire-light") q.fire_light = a == "--fire-light";
+        else if (a == "--fight-fx" || a == "--no-fight-fx") q.fight_fx = a == "--fight-fx";
+        else if (a == "--hit-impact" || a == "--no-hit-impact") q.hit_impact = a == "--hit-impact";
+        else if (a == "--lens-flares" || a == "--no-lens-flares") q.lens_flares = a == "--lens-flares";
+        else if (a == "--wet-chars" || a == "--no-wet-chars") q.wet_chars = a == "--wet-chars";
+        else if (a == "--fight-sweat" || a == "--no-fight-sweat") q.fight_sweat = a == "--fight-sweat";
+        else if (a == "--fire-smoke" || a == "--no-fire-smoke") q.fire_smoke = a == "--fire-smoke";
+        else if (a == "--fresh-paint" || a == "--no-fresh-paint") q.fresh_paint = a == "--fresh-paint";
+        else if (a == "--broken-glass" || a == "--no-broken-glass") q.broken_glass = a == "--broken-glass";
         else if (a == "--level-lights" || a == "--no-level-lights") q.level_lights = a == "--level-lights";
         else if (a == "--level-lights-max" && next && *next == LEVEL_LIGHTS_CHEAP_MAX) q.level_lights_cheap = true, value = true;
         else if (a == "--lamp-shadows" || a == "--no-lamp-shadows") q.lamp_shadows = a == "--lamp-shadows";
         else if (a == "--rt-shadows" || a == "--no-rt-shadows") q.rt_shadows = a == "--rt-shadows";
+        else if (a == "--rt-world-shadows" && next && (*next == "on" || *next == "off")) q.rt_world_shadows = *next == "on", value = true;
+        else if (a == "--rt-reflections" || a == "--no-rt-reflections") q.rt_reflections = a == "--rt-reflections";
         else if (a == "--world-shadows" || a == "--no-world-shadows") q.world_shadows = a == "--world-shadows";
         else if (a == "--world-shadows-size" && next && (*next == "1024" || *next == "2048")) q.world_shadows_low = *next == "1024", value = true;
+        else if (a == "--shadow-pcss" || a == "--no-shadow-pcss") q.shadow_pcss = a == "--shadow-pcss";
         else if (a == "--light-shafts" || a == "--no-light-shafts") q.light_shafts = a == "--light-shafts";
         else if (a == "--light-shafts-cheap" || a == "--no-light-shafts-cheap") q.light_shafts_cheap = a == "--light-shafts-cheap";
         else if (a == "--volfog" || a == "--no-volfog") q.volfog = a == "--volfog";
+        else if (a == "--interior-smoke" || a == "--no-interior-smoke") q.interior_smoke = a == "--interior-smoke";
         else if (a == "--volfog-quality" && next && (*next == "low" || *next == "medium" || *next == "high"))
             q.volfog_quality = *next == "high" ? "" : *next, value = true;
         else if (a == "--soft-particles" || a == "--no-soft-particles") q.soft_particles = a == "--soft-particles";
@@ -917,10 +1024,12 @@ int migrate_extra_args(Profile &p) {
         else if (a == "--filmic" || a == "--no-filmic") q.filmic = a == "--filmic";
         else if (a == "--auto-exposure" || a == "--no-auto-exposure") q.auto_exposure = a == "--auto-exposure";
         else if (a == "--cutscene-dof" || a == "--no-cutscene-dof") q.cutscene_dof = a == "--cutscene-dof";
+        else if (a == "--motion-blur" || a == "--no-motion-blur") q.motion_blur = a == "--motion-blur";
         else if (a == "--taa" || a == "--no-taa") q.taa = a == "--taa";
         else if (a == "--frame-gen" || a == "--no-frame-gen") q.frame_gen = a == "--frame-gen";
         else if (a == "--anim-interp" || a == "--no-anim-interp") q.anim_interp = a == "--anim-interp";
         else if (a == "--sky-hd" || a == "--no-sky-hd") q.sky_hd = a == "--sky-hd";
+        else if (a == "--skyline-3d" || a == "--no-skyline-3d") q.skyline_3d = a == "--skyline-3d";
         else if (a == "--sharp-fonts" || a == "--no-sharp-fonts") q.sharp_fonts = a == "--sharp-fonts";
         else if (a == "--sharp-faces" || a == "--no-sharp-faces") q.sharp_faces = a == "--sharp-faces";
         else if (a == "--sharp-faces-over-pack" || a == "--no-sharp-faces-over-pack") q.sharp_faces_over_pack = a == "--sharp-faces-over-pack";

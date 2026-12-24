@@ -15,6 +15,7 @@
  * pointers to released resources, and the first frames allocate little. */
 #define _GNU_SOURCE
 #include "hle_d3d.h"
+#include "skyline3d.h"
 #include "colpatch.h"
 #include "hle_input.h"
 #include "input_map.h"
@@ -34,6 +35,7 @@
 #include "filmic.h"
 #include "auto_exposure.h"
 #include "dof.h"
+#include "motion_blur.h"
 #include "gamma_ramp.h"
 #include "shadow_range.h"
 #include "mem.h"
@@ -69,6 +71,10 @@
 #include "anim_interp.h"
 #include "cinema_bars.h"
 #include "combat_debug.h"
+#include "hle_fightfx.h"
+#include "hle_aidbg.h"   /* --fresh-paint: the character pool and the object handles */
+#include "hle_charsheen.h"
+#include "hle_hitimpact.h"
 #include "vram_budget.h"
 #include "perf_log.h"
 #include "load_prof.h"
@@ -161,6 +167,7 @@ FilmicConfig hle_d3d_filmic = FILMIC_DEFAULTS;
 HdrConfig hle_d3d_hdr = HDR_DEFAULTS;
 AutoExposureConfig hle_d3d_auto_exposure = AUTO_EXPOSURE_DEFAULTS;
 DofConfig hle_d3d_dof = DOF_DEFAULTS;
+MotionBlurConfig hle_d3d_motion_blur = MOTION_BLUR_DEFAULTS;
 RainConfig hle_d3d_rain = RAIN_DEFAULTS;
 SkyConfig hle_d3d_sky = SKY_DEFAULTS;
 SharpFacesConfig hle_d3d_sharp_faces = SHARP_FACES_DEFAULTS;
@@ -186,6 +193,13 @@ EyesConfig hle_d3d_eyes = EYES_DEFAULTS;
 ClothConfig hle_d3d_cloth = CLOTH_DEFAULTS;
 WorldLightConfig hle_d3d_world_light = WORLD_LIGHT_DEFAULTS;
 FireLightConfig hle_d3d_fire = FIRE_LIGHT_DEFAULTS;
+FireSmokeConfig hle_d3d_smoke = FIRE_SMOKE_DEFAULTS;
+FreshPaintConfig hle_d3d_paint = FRESH_PAINT_DEFAULTS;
+RainWaterConfig hle_d3d_rain_water = RAIN_WATER_DEFAULTS;
+BrokenGlassConfig hle_d3d_bglass = BROKEN_GLASS_DEFAULTS;
+InteriorSmokeConfig hle_d3d_ismoke = INTERIOR_SMOKE_DEFAULTS;
+CharSheenConfig hle_d3d_sheen = CHAR_SHEEN_DEFAULTS;
+CamFxConfig hle_d3d_camfx = CAM_FX_DEFAULTS;
 LevelLightsConfig hle_d3d_level = LEVEL_LIGHTS_DEFAULTS;
 GpuSkinConfig hle_d3d_gpu_skin = GPU_SKIN_DEFAULTS;
 int hle_d3d_direct_geometry = 1;   /* --direct-geometry (default) / --no-direct-geometry: RendererConfig.direct_geometry */
@@ -194,6 +208,7 @@ ShadowRangeConfig hle_d3d_shadow_range = SHADOW_RANGE_DEFAULTS;
 LampShadowConfig hle_d3d_lamp_shadow = LAMP_SHADOW_DEFAULTS;
 RtShadowConfig hle_d3d_rt_shadows = RT_SHADOWS_DEFAULTS;
 WorldShadowConfig hle_d3d_world_shadow = WORLD_SHADOW_DEFAULTS;
+ShadowPcssConfig hle_d3d_shadow_pcss = SHADOW_PCSS_DEFAULTS;
 _Static_assert(BLOOM_DRAW_DEPTH_TEST == RENDERER_DEPTH_TEST, "bloom_scene_draw reads FrameOp.draw_flags");
 _Static_assert(SSAO_DRAW_DEPTH_TEST == RENDERER_DEPTH_TEST, "ssao_opaque_draw reads FrameOp.draw_flags");
 int hle_d3d_render_scale, hle_d3d_res_w, hle_d3d_res_h, hle_d3d_msaa, hle_d3d_aniso, hle_d3d_widescreen;
@@ -324,6 +339,9 @@ typedef struct {
     uint8_t character;                         /* drawn by a character's vertex program (VShader.character) */
     uint8_t hat;                               /* --hat-fix: a hat on a character's head (hat_record): no title shadow, lit as a character */
     float eye_shut;                            /* --eyes: 1 - eyes_lid_open of its bone palette (0: open, or not a character) */
+    float sheen[2];                            /* --wet-chars, --fight-sweat: its wetness and sweat (charsheen_frame at the swap) */
+    float sheen_clip[4];                       /* --fight-sweat: its bone palette's root through its own c69-c72 (sheen_has) */
+    uint8_t sheen_has;
     WorldLitOp wl;                             /* --world-lighting: its view normals in FrameList.wl and its box (world_light_record) */
     uint32_t skin;                             /* --gpu-skinning: its record (FrameList.skin index + 1; 0 = none) */
     uint8_t meshpack;                          /* --mesh-pack: the replacement mesh was drawn instead (--tri-check logs it) */
@@ -396,11 +414,17 @@ typedef struct {
     float sky_view[16], sky_proj[16], sun[4];
     uint8_t has_sky_cam, has_sun;
     uint32_t sky_cam_op;
+    /* --skyline-3d: the camera of the frame's first skyline candidate draw (sky_world; op line_cam_op). */
+    float line_view[16], line_proj[16];
+    uint8_t has_line_cam;
+    uint32_t line_cam_op;
     uint32_t sky_rain;
+    uint32_t char_rain;                        /* --wet-chars: the title's rain layers drawn in the frame (counted as sky_rain) */
     /* --lamp-lights: the halo quads of the frame as light sprites (world space; lamp_sprite_quad)
      * and the camera (view matrix) of the last halo draw. */
     LampSprite lamp_spr[LAMP_FRAME_SPRITES];
     uint32_t lamp_n;
+    uint32_t lamp_vtx[LAMP_FRAME_SPRITES][6];   /* --lamp-flicker: each sprite's quad, its 6 vertices in v */
     uint8_t has_lamp_view;
     float lamp_view[16];
     /* --fire-light: the flame quads of the frame as fire sprites (world space; fire_sprite_quad),
@@ -410,6 +434,10 @@ typedef struct {
     uint8_t has_fire_view, has_fire_ms;
     float fire_view[16];
     uint32_t fire_ms;
+    /* --fire-smoke: the 3D camera (the view and projection of the last depth-tested perspective
+     * fixed-function draw on the frame target), for the smoke of fires out of view too. */
+    uint8_t has_smoke_cam;
+    float smoke_view[16], smoke_proj[16];
     /* --level-lights: the level's lights read at the swap (level_lights_read; has_level: the read
      * succeeded) and the 3D camera (the view matrix of the last depth-tested perspective
      * fixed-function draw in a viewport of at least half the back buffer). */
@@ -467,6 +495,18 @@ typedef struct {
     RViewport cd_vp;
     uint8_t has_cd_wvp;
     uint16_t cd_slot, cd_n;
+    /* --fight-fx (hle_fightfx.h): the frame's particles (ffx_ring slot ffx_slot - 1; 0 = none), the
+     * first ffx_alpha of them alpha-blended; drawn through the camera above (cd_wvp, cd_vp). */
+    uint16_t ffx_slot, ffx_n, ffx_alpha;
+    /* --fresh-paint (fresh_paint.h): the wet tags' sheen and drips recorded with the frame's tag
+     * quads (paint_ring slot paint_slot - 1; 0 = none), drawn right after those quads. */
+    uint16_t paint_slot;
+    /* --wet-footprints (rain_water.h): each character slot's place at the swap (x, y and the ground
+     * under it: its body shapes' bottom), valid per bit of rw_feet_ok; drawn through cd_wvp. */
+    float rw_feet[HLE_CHAR_SLOTS][3];
+    uint64_t rw_feet_ok;
+    /* --lens-flares, --hit-impact (cam_fx.h): the frame's camera pass values (all 0: none). */
+    RCamFx camfx;
     /* Photo mode (hle_photo.h): the world-to-clip matrix (c69-c72) of the frame's first world-program
      * back-buffer draw, the camera the free camera starts from. */
     float photo_wvp[4][4];
@@ -1326,6 +1366,102 @@ static void combat_frame(FrameList *l) {
     l->cd_n = (uint16_t)combat_debug_snapshot(cd_ring[k], CD_MAX_VOLUMES);
     l->cd_slot = (uint16_t)(k + 1);
 }
+/* --fight-fx: the particles at the swap (guest thread) into a ring slot the frame's list names;
+ * allocated at the first use, so nothing exists without the option. */
+#define FFX_RING 8
+static FfxDraw (*ffx_ring)[FFX_MAX];
+static uint32_t ffx_ring_next;
+static void fightfx_frame(FrameList *l) {
+    l->ffx_slot = l->ffx_n = l->ffx_alpha = 0;
+    if (!hle_fightfx_on) return;
+    if (!ffx_ring && !(ffx_ring = calloc(FFX_RING, sizeof *ffx_ring))) return;
+    const uint32_t k = ffx_ring_next++ % FFX_RING;
+    int na;
+    const int n = hle_fightfx_frame(ffx_ring[k], FFX_MAX, &na);   /* the particles move on the title's clock either way */
+    static uint32_t frames;
+    if (hle_d3d_stats && !(++frames % 300)) {   /* --stats: the events so far, the guest-side cost */
+        uint32_t hits, bleeds, falls;
+        double ms;
+        float hgt[2];
+        hle_fightfx_stats(&hits, &bleeds, &falls, &ms, hgt);
+        printf("[fight-fx] %u blows, %u bleeding, %u falls; %d particles now; %.3f ms per frame (events, falls, motion); bodies %.2f-%.2f m tall\n",
+               hits, bleeds, falls, n, ms, hgt[0], hgt[1]);
+    }
+    if (!n || !l->has_cd_wvp) return;
+    l->ffx_n = (uint16_t)n;
+    l->ffx_alpha = (uint16_t)na;
+    l->ffx_slot = (uint16_t)(k + 1);
+}
+/* --fresh-paint: the wet tags at the swap (paint_frame, below). */
+static int paint_live;   /* a wet tag exists: the record looks for its quad */
+static void paint_frame(const FrameList *l);
+/* --wet-footprints: the characters' places at the swap (guest thread; rain_water.h rw_walk takes
+ * them on the render thread). */
+static void rw_feet_frame(FrameList *l) {
+    l->rw_feet_ok = 0;
+    if (!hle_d3d_rain_water.footprints) return;
+    for (int i = 0; i < HLE_CHAR_SLOTS; i++) {
+        float bottom, top, c[2];
+        if (!hle_fightfx_extent(i, &bottom, &top, c)) continue;
+        l->rw_feet[i][0] = c[0], l->rw_feet[i][1] = c[1], l->rw_feet[i][2] = bottom;
+        l->rw_feet_ok |= 1ull << i;
+    }
+}
+/* --lens-flares, --hit-impact: at the swap (guest thread), the streaks' strength and the hit pulse on
+ * the title's clock (hle_hitimpact.h) for the replay's renderer_camfx. */
+static void camfx_frame(FrameList *l) {
+    memset(&l->camfx, 0, sizeof l->camfx);
+    if (hle_d3d_camfx.lens_flares) l->camfx.streaks = hle_d3d_camfx.lens_strength;
+    static uint32_t frames, blows, logged;
+    if (hle_d3d_camfx.hit_impact) {
+        hle_hitimpact_frame(&l->camfx.ca, l->camfx.shake);
+        uint32_t n[3];
+        hle_hitimpact_stats(n);
+        if (n[0] + n[1] + n[2] != blows) {   /* the first few on the user's log, every one with --stats */
+            blows = n[0] + n[1] + n[2];
+            if (hle_d3d_stats || logged < 3)
+                logged++, printf("[hit-impact] strong blow at swap %u (colour split %.4f)\n", st.frames + 1, (double)l->camfx.ca);
+        }
+    }
+    if (hle_d3d_stats && hle_d3d_camfx.hit_impact && !(++frames % 300)) {
+        uint32_t n[3];
+        hle_hitimpact_stats(n);
+        printf("[hit-impact] strong blows: %u level 1, %u level 2, %u level 3; passes last frame %u\n", n[0], n[1], n[2], renderer_camfx_count());
+    }
+}
+/* --wet-chars, --fight-sweat: at the swap (guest thread), the wetness and the fighters move on the
+ * title's clock and every character draw of the frame takes its wetness and its owner's sweat (the
+ * replay hands them to renderer_set_char_sheen). */
+static void charsheen_frame(FrameList *l) {
+    if ((!hle_d3d_sheen.wet && !hle_d3d_sheen.sweat) || !hle_d3d_char_light.on) return;
+    hle_charsheen_frame(&hle_d3d_sheen, l->char_rain > 0);
+    const float wet = hle_charsheen_wet();
+    static uint32_t frames;
+    static int logged;
+    float near_sum = 0;
+    int near_n = 0, matched = 0;
+    for (uint32_t i = 0; i < l->nops; i++) {
+        FrameOp *op = &l->ops[i];
+        if (op->kind != OP_DRAW || !(op->character || op->hat)) continue;
+        op->sheen[0] = wet;
+        float pt[3], d;
+        if (!op->sheen_has || !l->has_cd_wvp || csh_unproject((const float(*)[4])l->cd_wvp, op->sheen_clip, pt)) continue;
+        op->sheen[1] = hle_charsheen_sweat_at(pt, hle_d3d_stats || logged < 3 ? &d : NULL);
+        if ((hle_d3d_stats || logged < 3) && d >= 0) near_sum += d, near_n++, matched += d <= CSH_MATCH_XY;
+    }
+    if (near_n && logged < 3) {   /* proves the draws' owners on the user's log */
+        logged++;
+        printf("[char-sheen] %d character draws, %d matched to a fighter (mean distance to the nearest %.2f m)\n", near_n, matched, near_sum / near_n);
+    }
+    if (hle_d3d_stats && !(++frames % 300)) {   /* --stats: the state and the guest-side cost */
+        int live, fighting;
+        float top;
+        double ms;
+        hle_charsheen_stats(&live, &fighting, &top, &ms);
+        printf("[char-sheen] wet %.2f (rain %s); %d fighters, %d fighting, top sweat %.2f; draws %d (%d matched, mean %.2f m); %.4f ms per frame\n",
+               wet, l->char_rain ? "yes" : "no", live, fighting, top, near_n, matched, near_n ? near_sum / near_n : 0.0f, ms);
+    }
+}
 static void gamma_frame(FrameList *l) {
     l->gamma = gamma_on;
     if (gamma_on) memcpy(l->gamma_lut, gamma_lut, sizeof gamma_lut);
@@ -1379,6 +1515,11 @@ static uint32_t swap(D3dFrame *f, const uint32_t *a) {
     colpatch_frame(readable);   /* mod collision patches (src/colpatch.h), before the doors read the world */
     door_frame(&st.rec);
     combat_frame(&st.rec);
+    fightfx_frame(&st.rec);
+    if (hle_d3d_paint.on) paint_frame(&st.rec);
+    rw_feet_frame(&st.rec);
+    charsheen_frame(&st.rec);
+    camfx_frame(&st.rec);
     double t_swap = now_ms(), waited = 0;   /* always: the [hitch] game time */
     pthread_mutex_lock(&d3d_lock);
     uint32_t n = ++st.frames;
@@ -2111,6 +2252,7 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
  * colours), and its camera. idx: the draw's n indices into out (vertex lo + i). */
 static void lamp_record(FrameList *rl, const RVertex *out, const uint32_t *idx, uint32_t n, const GeomElement *pos, const uint8_t *const base[4],
                         const uint32_t stride[4], uint32_t lo) {
+    const uint32_t first = (uint32_t)(out - rl->v);   /* out is the draw's first vertex in rl->v */
     for (uint32_t q = 0; q + 6 <= n && rl->lamp_n < LAMP_FRAME_SPRITES; q += 6) {
         float w[6][3];
         uint32_t c[6];
@@ -2123,7 +2265,10 @@ static void lamp_record(FrameList *rl, const RVertex *out, const uint32_t *idx, 
             memcpy(w[k], wp, sizeof w[k]);
             c[k] = out[v].color;
         }
-        if (!lamp_sprite_quad((const float (*)[3])w, c, 6, &rl->lamp_spr[rl->lamp_n])) rl->lamp_n++;
+        if (!lamp_sprite_quad((const float (*)[3])w, c, 6, &rl->lamp_spr[rl->lamp_n])) {
+            for (int k = 0; k < 6; k++) rl->lamp_vtx[rl->lamp_n][k] = first + idx[q + k];
+            rl->lamp_n++;
+        }
     }
     memcpy(rl->lamp_view, st.view, sizeof rl->lamp_view);
     rl->has_lamp_view = 1;
@@ -2156,6 +2301,245 @@ static int fire_draw(const FrameOp *op) {
     XTexInfo ti;
     if (!op->tex_key[0] || op->tex_surf[0] || xtex_info(op->tex_format[0], op->tex_size[0], &ti)) return 0;
     return fire_light_texture(texture_hash(op, 0, &ti, NULL));   /* record time: the bytes the key was taken from */
+}
+/* --fresh-paint (fresh_paint.h): the tags the players spray, followed at each Swap from the
+ * title's state; their quads found as they are recorded; the sheen and drips recorded with them
+ * into a ring slot of the frame's list and drawn right after them. Guest layout (fresh_paint.h):
+ * character + 0x180 player index (int8, -1 for AI), + 0xb0 its state record, whose + 0x13c is the
+ * CNSPlayerTag while spraying; character + 0x32c the wall tag object's handle, the object's centre
+ * at + 0x04. */
+#define PAINT_CHAR_PLAYER 0x180u
+#define PAINT_CHAR_STATE 0xb0u
+#define PAINT_STATE_TAG 0x13cu
+#define PAINT_CHAR_TAG_OBJ 0x32cu
+#define PAINT_OBJ_POS 0x04u
+#define PAINT_RING 8
+#define PAINT_FRAME_V (PAINT_MAX_TAGS * (PAINT_SHEEN_VERTS + 2 * PAINT_DRIPS * 4))
+#define PAINT_FRAME_I (PAINT_MAX_TAGS * (PAINT_SHEEN_INDICES + PAINT_DRIPS * 6))
+#define PAINT_TEX_KEY 0xc0b1a7deb0000021ull   /* the drip texture's renderer key */
+typedef struct {
+    uint32_t op;                   /* the tag quad's operation */
+    uint32_t sv, snv, si, sni;     /* the sheen: vertices and indices in the slot */
+    uint32_t dv, dnv, di, dni;     /* the drips: paint vertices dv.., highlight vertices dv + dnv.. */
+} PaintBatch;
+typedef struct {
+    uint32_t nb, nv, ni;
+    PaintBatch b[PAINT_MAX_TAGS];
+    RVertex v[PAINT_FRAME_V];
+    uint32_t idx[PAINT_FRAME_I];
+} PaintFrame;
+static PaintFrame *paint_ring;   /* allocated at the first use: nothing exists without a wet tag */
+static uint32_t paint_ring_next;
+static PaintTags paint_tags;
+static PaintLight paint_lights[PAINT_MAX_LIGHTS];
+static int paint_nl;
+static uint32_t paint_now_ms;
+static struct {
+    double ms;          /* --stats: host time of paint_frame and paint_record */
+    uint32_t frames, quads;
+} paint_st;
+
+static void paint_frame(const FrameList *l) {
+    const double t0 = now_ms();
+    uint32_t now;
+    if (!guest_clock_ms(&now)) return;
+    PaintSeen seen[2];
+    int n = 0;
+    for (uint32_t i = 0; i < AI_SLOTS && n < 2; i++) {
+        const uint32_t c = AI_CHARS + i * AI_CHAR_STRIDE;
+        if (!readable(c, AI_CHAR_STRIDE) || *(const int8_t *)G(c + PAINT_CHAR_PLAYER) < 0) continue;
+        const uint32_t sp = U32(c, PAINT_CHAR_STATE);
+        if (!sp || !readable(sp + PAINT_STATE_TAG, 4) || !U32(sp, PAINT_STATE_TAG)) continue;
+        const uint32_t h = U32(c, PAINT_CHAR_TAG_OBJ), e = AI_HANDLES + (h >> 16) * 8;
+        if (h == 0xffffffffu || !readable(e, 8) || (U32(e, 4) & 0xffff) != (h & 0xffff)) continue;
+        const uint32_t o = U32(e, 0);
+        if (!o || !readable(o + PAINT_OBJ_POS, 12)) continue;
+        memcpy(seen[n].pos, G(o + PAINT_OBJ_POS), sizeof seen[n].pos);
+        seen[n].handle = h;
+        for (int k = 0; k < PAINT_MAX_TAGS; k++)   /* a new tag: one line */
+            if (paint_tags.t[k].used && paint_tags.t[k].handle == h) goto known;
+        printf("[fresh-paint] tag sprayed at %.2f %.2f %.2f (frame %u)\n", seen[n].pos[0], seen[n].pos[1], seen[n].pos[2], hle_d3d_frame_count());
+    known:
+        n++;
+    }
+    paint_live = paint_tags_update(&paint_tags, seen, n, now, hle_d3d_paint.dry_s) > 0;
+    paint_now_ms = now;
+    /* The lamps for the sheen: this frame's halo sprites nearest to a wet tag (the next frame's
+     * tag quads are lit by them). */
+    paint_nl = 0;
+    for (uint32_t s = 0; paint_live && s < l->lamp_n; s++) {
+        const LampSprite *ls = &l->lamp_spr[s];
+        float best = 1e30f;
+        for (int k = 0; k < PAINT_MAX_TAGS; k++) {
+            if (!paint_tags.t[k].used) continue;
+            const float *p = paint_tags.t[k].pos, dx = ls->pos[0] - p[0], dy = ls->pos[1] - p[1], dz = ls->pos[2] - p[2];
+            best = fminf(best, dx * dx + dy * dy + dz * dz);
+        }
+        if (best > 25.0f * 25.0f) continue;
+        int slot = paint_nl < PAINT_MAX_LIGHTS ? paint_nl++ : -1;
+        if (slot < 0) continue;   /* the halos come near to far often enough; a full list keeps the first */
+        PaintLight *pl = &paint_lights[slot];
+        memcpy(pl->pos, ls->pos, sizeof pl->pos);
+        for (int c = 0; c < 3; c++) pl->rgb[c] = ls->rgb[c] * ls->weight;
+        const float r = LAMP_RADIUS_SCALE * ls->size;
+        pl->radius = r < LAMP_RADIUS_MIN ? LAMP_RADIUS_MIN : r > LAMP_RADIUS_MAX ? LAMP_RADIUS_MAX : r;
+    }
+    paint_st.ms += now_ms() - t0;
+    if (++paint_st.frames >= 600) {
+        int wet = 0;
+        for (int k = 0; k < PAINT_MAX_TAGS; k++) wet += paint_tags.t[k].used;
+        if (hle_d3d_stats && (wet || paint_st.quads))
+            printf("[fresh-paint] frame %u: %d wet tag%s, %u tag quads drawn wet in 600 frames, %u lamps; %.1f us/frame host\n", hle_d3d_frame_count(), wet,
+                   wet == 1 ? "" : "s", paint_st.quads, paint_nl, 1000 * paint_st.ms / paint_st.frames);
+        paint_st.ms = 0, paint_st.frames = paint_st.quads = 0;
+    }
+}
+/* The dominant colour and lowest paint of a tag texture (level 0 decoded from guest memory), cached
+ * by texture key; NULL when it cannot be read. */
+static const PaintTexInfo *paint_tex(const FrameOp *op) {
+    enum { CACHE = 8 };
+    static struct { uint64_t key; PaintTexInfo ti; } cache[CACHE];
+    static uint32_t next, *buf;
+    static size_t cap;
+    for (int i = 0; i < CACHE; i++)
+        if (cache[i].key && cache[i].key == op->tex_key[0]) return &cache[i].ti;
+    XTexInfo t;
+    if (!op->tex_key[0] || op->tex_surf[0] || xtex_info(op->tex_format[0], op->tex_size[0], &t) || !readable(op->tex_data[0], xtex_total_bytes(&t))) return NULL;
+    const size_t need = (size_t)t.w * t.h;
+    if (need > cap) {
+        uint32_t *nb = realloc(buf, need * 4);
+        if (!nb) return NULL;
+        buf = nb;
+        cap = need;
+    }
+    PaintTexInfo ti;
+    if (xtex_decode_level(&t, 0, G(op->tex_data[0]), buf) || paint_tex_analyze(buf, t.w, t.h, &ti)) return NULL;
+    const uint32_t k = next++ % CACHE;
+    cache[k].key = op->tex_key[0];
+    cache[k].ti = ti;
+    return &cache[k].ti;
+}
+/* RVertex from a PaintVert: clip position through vp, colour (faded by the draw's fog), uv. */
+static void paint_vertex(const PaintVert *p, uint32_t color, const float vp[16], const RVertex *like, RVertex *o) {
+    const float w[4] = {p->pos[0], p->pos[1], p->pos[2], 1};
+    memset(o, 0, sizeof *o);
+    geom_row_xform(w, vp, &o->x);
+    const float keep = 1 - like->fog;   /* fog hides the gloss and the drips as it hides the tag */
+    const uint32_t a = (uint32_t)((float)(color >> 24) * keep + 0.5f), r = (uint32_t)((float)(color >> 16 & 0xFF) * keep + 0.5f),
+                   g = (uint32_t)((float)(color >> 8 & 0xFF) * keep + 0.5f), b = (uint32_t)((float)(color & 0xFF) * keep + 0.5f);
+    o->color = (color & 0xFF000000u ? a : 0) << 24 | r << 16 | g << 8 | b;
+    o->tex[0][0] = p->uv[0], o->tex[0][1] = p->uv[1], o->tex[0][2] = like->tex[0][2], o->tex[0][3] = like->tex[0][3];
+}
+/* A recorded world particle draw of one quad: when it is a wet tag's quad, its sheen and drips go
+ * into the frame's ring slot (paint_draw draws them right after it). */
+static void paint_record(FrameList *rl, const FrameOp *op, const RVertex *out, const uint32_t *idx, const GeomElement *pos, const uint8_t *const base[4],
+                         const uint32_t stride[4], uint32_t lo) {
+    const double t0 = now_ms();
+    float w[4][3], uv[4][2], c[3] = {0, 0, 0}, zlo = 1e30f, zhi = -1e30f;
+    (void)idx;
+    for (int k = 0; k < 4; k++) {
+        float p[4], wp[4];
+        geom_fetch(pos->type, base[pos->stream] + (lo + (uint32_t)k) * stride[pos->stream] + pos->offset, p);
+        p[3] = 1;
+        geom_row_xform(p, st.world, wp);
+        memcpy(w[k], wp, sizeof w[k]);
+        uv[k][0] = out[k].tex[0][0], uv[k][1] = out[k].tex[0][1];
+        for (int a = 0; a < 3; a++) c[a] += wp[a] / 4;
+        zlo = fminf(zlo, wp[2]), zhi = fmaxf(zhi, wp[2]);
+    }
+    PaintTag *t = paint_tag_near(&paint_tags, c);
+    if (!t || (t->tex && t->tex != op->tex_key[0]) || t->pos[2] < zlo || t->pos[2] > zhi) return;
+    const float *v = st.view;
+    const float eye[3] = {-(v[12] * v[0] + v[13] * v[1] + v[14] * v[2]), -(v[12] * v[4] + v[13] * v[5] + v[14] * v[6]), -(v[12] * v[8] + v[13] * v[9] + v[14] * v[10])};
+    PaintQuad q;
+    if (paint_quad((const float (*)[3])w, (const float (*)[2])uv, eye, &q)) return;
+    /* the tag object's centre lies in its quad's plane (a smoke puff near it does not) */
+    const float off_plane = (t->pos[0] - q.o[0]) * q.n[0] + (t->pos[1] - q.o[1]) * q.n[1] + (t->pos[2] - q.o[2]) * q.n[2];
+    if (fabsf(off_plane) > 0.12f) return;
+    const PaintTexInfo *ti = paint_tex(op);
+    if (!ti) return;
+    if (!t->tex) {
+        t->tex = op->tex_key[0];
+        printf("[fresh-paint] tag %u: its quad (%.2f m tall), colour %02x%02x%02x\n", t->id, zhi - zlo, (unsigned)(ti->rgb[0] * 255), (unsigned)(ti->rgb[1] * 255),
+               (unsigned)(ti->rgb[2] * 255));
+    }
+    if (!paint_ring && !(paint_ring = calloc(PAINT_RING, sizeof *paint_ring))) return;
+    if (!rl->paint_slot) {
+        const uint32_t k = paint_ring_next++ % PAINT_RING;
+        paint_ring[k].nb = paint_ring[k].nv = paint_ring[k].ni = 0;
+        rl->paint_slot = (uint16_t)(k + 1);
+    }
+    PaintFrame *pf = &paint_ring[rl->paint_slot - 1];
+    if (pf->nb == PAINT_MAX_TAGS) return;
+    const float wet = paint_wetness(t, paint_now_ms, hle_d3d_paint.dry_s), age = (float)(int32_t)(paint_now_ms - t->start_ms) / 1000.0f;
+    float vp[16];
+    geom_mat_mul(st.view, st.proj, vp);
+    static PaintVert sv[PAINT_SHEEN_VERTS], dv[PAINT_DRIPS * 4];
+    static uint32_t si[PAINT_SHEEN_INDICES], di[PAINT_DRIPS * 6];
+    const int snv = paint_sheen(&q, eye, paint_lights, paint_nl, wet, sv, si);
+    const int nd = paint_drips(&q, ti, t->id, age, wet, dv, di);
+    PaintBatch *b = &pf->b[pf->nb++];
+    memset(b, 0, sizeof *b);
+    b->op = rl->nops - 1;
+    b->sv = pf->nv, b->snv = (uint32_t)snv, b->si = pf->ni, b->sni = snv ? PAINT_SHEEN_INDICES : 0;
+    for (int k = 0; k < snv; k++) paint_vertex(&sv[k], sv[k].gloss, vp, &out[0], &pf->v[pf->nv++]);
+    memcpy(pf->idx + pf->ni, si, b->sni * sizeof *si);
+    pf->ni += b->sni;
+    b->dv = pf->nv, b->dnv = (uint32_t)nd * 4, b->di = pf->ni, b->dni = (uint32_t)nd * 6;
+    for (int k = 0; k < nd * 4; k++) paint_vertex(&dv[k], dv[k].body, vp, &out[0], &pf->v[pf->nv++]);
+    for (int k = 0; k < nd * 4; k++) paint_vertex(&dv[k], dv[k].gloss & 0x00FFFFFFu, vp, &out[0], &pf->v[pf->nv++]);
+    memcpy(pf->idx + pf->ni, di, b->dni * sizeof *di);
+    pf->ni += b->dni;
+    paint_st.quads++;
+    paint_st.ms += now_ms() - t0;
+}
+/* The drip texture, made at the first use; 0 when it cannot be (no drips then). */
+static uint32_t paint_drip_tex(void) {
+    static int failed;
+    uint32_t h = renderer_texture_find(PAINT_TEX_KEY);
+    if (h || failed) return h;
+    static uint32_t px[PAINT_TEX_W * PAINT_TEX_H];
+    paint_drip_texture(px);
+    h = renderer_texture_create(PAINT_TEX_KEY, RENDERER_TEX_BGRA8, PAINT_TEX_W, PAINT_TEX_H, 1, px);
+    if (!h && (failed = 1)) printf("[fresh-paint] cannot create the drip texture: no drips\n");
+    return h;
+}
+/* After the replay drew operation i (a wet tag's quad, its texture bound at stage 0): its sheen,
+ * adding t0.alpha x the gloss colour (light only where the tag has paint), then its drips, the
+ * paint blended over the wall and the highlight added. Depth tested as the quad, no depth writes. */
+static void paint_draw(const FrameList *l, uint32_t i, const FrameOp *op, uint32_t fl) {
+    const PaintFrame *pf = &paint_ring[l->paint_slot - 1];
+    for (uint32_t k = 0; k < pf->nb; k++) {
+        const PaintBatch *b = &pf->b[k];
+        if (b->op != i) continue;
+        RPixelShader ps;
+        renderer_default_pixel_shader(&ps);
+        renderer_set_alpha_test(0, 0);
+        RState rs = op->rs;
+        rs.blend_enable = 1;
+        rs.blend_eq = 0x8006;   /* ADD */
+        rs.depth_write = 0;
+        if (b->snv) {
+            ps.rgb_in[0] = 0x18040000u;   /* A = t0.alpha, B = v0.rgb */
+            renderer_set_pixel_shader(&ps);
+            rs.blend_src = rs.blend_dst = 1;   /* ONE, ONE */
+            renderer_set_state(&rs);
+            renderer_draw(&op->vp, fl, pf->v + b->sv, b->snv, pf->idx + b->si, b->sni);
+        }
+        const uint32_t tex = b->dnv ? paint_drip_tex() : 0;
+        if (!tex) continue;
+        for (int s = 0; s < RENDERER_STAGES; s++) renderer_set_stage_texture((uint32_t)s, s ? 0 : tex);
+        renderer_default_pixel_shader(&ps);
+        ps.rgb_in[0] = 0x04200000u;   /* A = v0.rgb, B = 1: the paint's colour, the texture's shape in alpha */
+        renderer_set_pixel_shader(&ps);
+        rs.blend_src = 0x302, rs.blend_dst = 0x303;   /* SRC_ALPHA, ONE_MINUS_SRC_ALPHA */
+        renderer_set_state(&rs);
+        renderer_draw(&op->vp, fl, pf->v + b->dv, b->dnv, pf->idx + b->di, b->dni);
+        renderer_set_pixel_shader(NULL);   /* t0 x v0: the highlight line */
+        rs.blend_src = rs.blend_dst = 1;
+        renderer_set_state(&rs);
+        renderer_draw(&op->vp, fl, pf->v + b->dv + b->dnv, b->dnv, pf->idx + b->di, b->dni);
+    }
 }
 static void glass_bars(FrameList *rl, RVertex *v, uint32_t nv, uint32_t n) {
     static uint8_t member[GLASS_MAX_VERTS];
@@ -2712,7 +3096,7 @@ static void nr_key_add(uint64_t key) {
 }
 static int depth_fit_used(void) {
     return hle_d3d_rain.on || hle_d3d_damp.on || hle_d3d_ssao.on || hle_d3d_lamp.on || hle_d3d_char_light.on || hle_d3d_contact.on || hle_d3d_soft.on || hle_d3d_shafts.on ||
-           hle_d3d_volfog.on || taa_options.on;   /* --wet-light-streaks needs --rain-hd */
+           hle_d3d_volfog.on || taa_options.on || hle_d3d_motion_blur.on;   /* --wet-light-streaks needs --rain-hd */
 }
 /* --gpu-vertex-programs: the clip positions (RVertex x, y, z, w; nothing else is read of a GPU
  * draw's list vertices) of its first n vertices into out, from the program's oPos slice
@@ -3321,7 +3705,7 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
             inst_cam_frame = st.frames;
         }
     }
-    if ((taa_options.on || anim_interp_options.on || framegen_options.on) && !off && st.zenable && rl->taa_cam != 1) {   /* --taa, --anim-interp, --frame-gen: the frame's 3D camera (FrameList.taa_wvp) */
+    if ((taa_options.on || anim_interp_options.on || framegen_options.on || hle_d3d_motion_blur.on) && !off && st.zenable && rl->taa_cam != 1) {   /* --taa, --anim-interp, --frame-gen, --motion-blur: the frame's 3D camera (FrameList.taa_wvp) */
         uint32_t bw, bh, bp;
         res_dims(st.surf[0], &bw, &bh, &bp);
         const int big = st.vp.w * 2 >= bw && st.vp.h * 2 >= bh;
@@ -3344,7 +3728,7 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
             rl->taa_vp[3] = st.vp.h;
         }
     }
-    if (combat_debug_on && !off && prog && vs->world == WORLD_PROG_WORLD && !rl->has_cd_wvp) {   /* --combat-debug: the camera */
+    if ((combat_debug_on || hle_fightfx_on || hle_d3d_sheen.sweat || hle_d3d_rain_water.water || hle_d3d_rain_water.footprints || hle_d3d_bglass.on) && !off && prog && vs->world == WORLD_PROG_WORLD && !rl->has_cd_wvp) {   /* --combat-debug, --fight-fx, --fight-sweat, --rain-water, --broken-glass: the camera */
         memcpy(rl->cd_wvp, st.vsc[C_WVP], sizeof rl->cd_wvp);
         rl->cd_vp = st.vp;
         rl->has_cd_wvp = 1;
@@ -3362,6 +3746,16 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
         memcpy(rl->pbr_wvp, st.vsc[C_WVP], sizeof rl->pbr_wvp);
         memcpy(rl->pbr_sun, st.vsc[C_SUN_DIR], sizeof rl->pbr_sun);
         rl->has_pbr = 1;
+    }
+    if (hle_d3d_sheen.sweat && hle_d3d_char_light.on && vs && vs->character && vs->pal_base >= 0 && vs->pal_base + 3 <= (int)(sizeof st.vsc / sizeof st.vsc[0]) && !off) {
+        /* --fight-sweat: the bone palette's root (slot 0's translation: where the model's origin goes,
+         * near the character's position; the palette is in the model's space) through the draw's
+         * c69-c72 to its clip position; the frame's world camera takes it back into the world at the
+         * swap, where it identifies the fighter */
+        const float root[3] = {st.vsc[vs->pal_base][3], st.vsc[vs->pal_base + 1][3], st.vsc[vs->pal_base + 2][3]};
+        for (int r = 0; r < 4; r++)
+            rec.sheen_clip[r] = st.vsc[C_WVP + r][0] * root[0] + st.vsc[C_WVP + r][1] * root[1] + st.vsc[C_WVP + r][2] * root[2] + st.vsc[C_WVP + r][3];
+        rec.sheen_has = 1;
     }
     if (hle_d3d_eyes.on && hle_d3d_char_light.on && vs && vs->character && vs->pal_base >= 0 && !off)   /* a blink: the lid over the eye */
         rec.eye_shut = 1 - eyes_lid_open((const float (*)[4])st.vsc, vs->pal_base, (int)(sizeof st.vsc / sizeof st.vsc[0]));
@@ -3448,14 +3842,18 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
     op->nv = nv;
     op->first_index = rl->ni;
     op->ni = n;
-    if ((hle_d3d_lamp.on || hle_d3d_char_light.on || hle_d3d_world_light.on || hle_d3d_lamp_shadow.on || hle_d3d_shafts.on || hle_d3d_volfog.on || wet_streaks_used() || hle_d3d_damp.on) && op->halo && !off && !vs && !rhw) {   /* --lamp-lights, --char-lighting, --world-lighting, --lamp-shadows, --light-shafts, --volfog, --wet-light-streaks, --damp-streets: the halo quads as light sprites */
+    const int lamp_sprites = hle_d3d_lamp.on || hle_d3d_char_light.on || hle_d3d_world_light.on || hle_d3d_lamp_shadow.on || hle_d3d_shafts.on ||
+                             hle_d3d_volfog.on || wet_streaks_used() || hle_d3d_damp.on || paint_live ||   /* --fresh-paint: the lamps glint in wet paint */
+                             hle_d3d_bglass.on;                                       /* --broken-glass: and in the glass */
+    if ((lamp_sprites || hle_d3d_smoke.on) && op->halo && !off && !vs && !rhw) {   /* --lamp-lights, --char-lighting, --world-lighting, --lamp-shadows, --light-shafts, --volfog, --wet-light-streaks, --damp-streets: the halo quads as light sprites; --fire-smoke: the flame quads as fires */
         /* Only the 3D scene's camera: the radar draws its markers with the same render state in a
          * small viewport with its own top-down view. */
         uint32_t bw, bh, bp;
         res_dims(st.surf[0], &bw, &bh, &bp);
         if (st.vp.w * 2 >= bw && st.vp.h * 2 >= bh) {
-            if (hle_d3d_fire.on && fire_draw(op)) fire_record(rl, out, rl->idx + rl->ni, n, pos, base, stride, lo);   /* not a lamp too */
-            else lamp_record(rl, out, rl->idx + rl->ni, n, pos, base, stride, lo);
+            const int flame = (hle_d3d_fire.on || hle_d3d_smoke.on) && fire_draw(op);
+            if (flame) fire_record(rl, out, rl->idx + rl->ni, n, pos, base, stride, lo);
+            if (lamp_sprites && !(flame && hle_d3d_fire.on)) lamp_record(rl, out, rl->idx + rl->ni, n, pos, base, stride, lo);   /* a fire light is not a lamp too */
         }
     }
     if (wet_streaks_used() && fog.on && !off && !rhw && st.zenable) {   /* --wet-light-streaks: the miss fallback's fog colour */
@@ -3495,10 +3893,17 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
                              st.rs.blend_enable, st.rs.blend_src, st.rs.blend_dst, st.rs.blend_eq};
         op->world_particle = (uint8_t)soft_particle_draw(&sd);
     }
+    if (paint_live && op->world_particle && !off && !vs && !rhw && pos && nv == 4 && n == 6) paint_record(rl, op, out, rl->idx + rl->ni, pos, base, stride, lo);   /* --fresh-paint */
     if (hle_d3d_soft.on && op->world_particle && st.proj[15] == 0 && fabsf(st.proj[11]) == 1 && st.proj[0] > 0 && st.proj[5] > 0) {   /* --soft-particles */
         const float *u = &st.view[8];   /* world up (+z) in view space */
         op->particle = 1;
         op->soft_view = (SoftView){st.proj[0], st.proj[5], st.proj[11], {u[0], u[1], u[2]}, 1};
+    }
+    if (hle_d3d_sheen.wet && hle_d3d_char_light.on && !off && !vs) {   /* --wet-chars: the title's rain layers (as --sky-hd counts them) */
+        const RainDraw rd = {st.vshader & 1 ? 0 : st.vshader, prim, nv, n, st.zenable != 0, st.rs.blend_enable, st.rs.blend_src, st.rs.blend_dst, out,
+                             st.vp.h > 0 ? st.vp.w / st.vp.h : 0};
+        RainLayer layer;
+        if (rain_layer(&rd, &layer)) rl->char_rain++;
     }
     if ((hle_d3d_shafts.on || hle_d3d_volfog.on) && !hle_d3d_sky.on && !off && !vs) {   /* --light-shafts, --volfog: the title's rain layers thicken the air (as --sky-hd counts them) */
         const RainDraw rd = {st.vshader & 1 ? 0 : st.vshader, prim, nv, n, st.zenable != 0, st.rs.blend_enable, st.rs.blend_src, st.rs.blend_dst, out,
@@ -3506,13 +3911,19 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
         RainLayer layer;
         if (rain_layer(&rd, &layer)) rl->sky_rain++;
     }
-    if ((hle_d3d_rain.on || hle_d3d_sky.on || hle_d3d_damp.on || hle_d3d_volfog.on) && !rl->has_frame_ms) rl->has_frame_ms = (uint8_t)guest_clock_ms(&rl->frame_ms);
+    if ((hle_d3d_rain.on || hle_d3d_sky.on || hle_d3d_damp.on || hle_d3d_volfog.on || hle_d3d_lamp.flicker || hle_d3d_bglass.on) && !rl->has_frame_ms) rl->has_frame_ms = (uint8_t)guest_clock_ms(&rl->frame_ms);
     if (hle_d3d_sky.on && !off) {   /* --sky-hd: the dome's camera, the shadow direction, the rain layers */
         if (sky_rec && !rl->has_sky_cam && sky_is_dome(&op->sky)) {
             rl->sky_cam_op = rl->nops - 1;
             memcpy(rl->sky_view, st.view, sizeof rl->sky_view);
             memcpy(rl->sky_proj, st.proj, sizeof rl->sky_proj);
             rl->has_sky_cam = 1;
+        }
+        if (op->sky_world && !rl->has_line_cam) {
+            rl->line_cam_op = rl->nops - 1;
+            memcpy(rl->line_view, st.view, sizeof rl->line_view);
+            memcpy(rl->line_proj, st.proj, sizeof rl->line_proj);
+            rl->has_line_cam = 1;
         }
         if (prog) {
             memcpy(rl->sun, st.vsc[C_SUN_DIR], sizeof rl->sun);
@@ -3535,6 +3946,11 @@ static int record_draw_body(uint32_t prim, uint32_t count, uint32_t idx_addr, ui
             memcpy(rl->cam_proj, st.proj, sizeof rl->cam_proj);
             rl->has_cam = 1;
         }
+    }
+    if ((hle_d3d_smoke.on || hle_d3d_bglass.on) && !off && !(st.vshader & 1) && st.zenable && st.proj[15] == 0 && fabsf(st.proj[11]) == 1) {   /* --fire-smoke, --broken-glass: the camera */
+        memcpy(rl->smoke_view, st.view, sizeof rl->smoke_view);
+        memcpy(rl->smoke_proj, st.proj, sizeof rl->smoke_proj);
+        rl->has_smoke_cam = 1;
     }
     if (!rl->draws++) rl->first_draw = rl->nops - 1;
     rl->movie_draws += op->movie;
@@ -4004,6 +4420,10 @@ static char mat_disc[1024];
 typedef struct {
     MatMap map;        /* texels NULL: the level has none or it was not wanted (the old one is dropped) */
     MatWallMap walls;  /* likewise */
+    RwEdge *drips;     /* --rain-water: the map's drip edges (rain_water.h rw_drip_edges), ndrips of them; NULL: none */
+    uint32_t ndrips;
+    BgSite *glass;     /* --broken-glass: the map's scattered glass (broken_glass.h bg_sites), nglass of them; NULL: none */
+    uint32_t nglass;
     uint32_t gen;      /* door_gen of this load */
     char level[PERF_LEVEL_CHARS];
     double ms;
@@ -4011,8 +4431,12 @@ typedef struct {
 static MatPending *mat_pending;   /* exchanged atomically */
 void hle_d3d_materials_disc(const char *disc_dir) { snprintf(mat_disc, sizeof mat_disc, "%s", disc_dir ? disc_dir : ""); }
 static int mat_wanted(void) { return (hle_d3d_materials.on && hle_d3d_rain.on && hle_d3d_rain.wet) || hle_d3d_damp.on; }   /* --damp-streets needs the map too */
-/* --volfog: the ground mist lies on the map's surfaces (read on the CPU only; the renderer's copy stays mat_wanted's). */
-static int mat_build_wanted(void) { return mat_wanted() || hle_d3d_volfog.on; }
+/* --volfog: the ground mist lies on the map's surfaces (read on the CPU only; the renderer's copy stays mat_wanted's);
+ * --rain-water: the drip edges, --wet-footprints: what covers the ground (likewise on the CPU only). */
+static int rw_map_wanted(void) { return hle_d3d_rain.on && (hle_d3d_rain_water.water || hle_d3d_rain_water.footprints); }
+/* --broken-glass: where the glass lies (on the CPU only). */
+static int bglass_map_wanted(void) { return hle_d3d_bglass.on; }
+static int mat_build_wanted(void) { return mat_wanted() || hle_d3d_volfog.on || rw_map_wanted() || bglass_map_wanted(); }
 /* --light-walls: the port's lights are on and the walls stop them; also the
  * lamps' streaks on wet and damp ground (no streak of a light behind a wall). */
 static int light_walls_wanted(void) {
@@ -4036,6 +4460,10 @@ static void mat_level(const char *name) {
     snprintf(p->level, sizeof p->level, "%s", name ? name : "");
     const double t0 = now_ms();
     mat_level_maps(mat_disc, p->level, want_mat ? &p->map : NULL, want_walls ? &p->walls : NULL);   /* a map not built stays zeroed */
+    if (p->map.texels && hle_d3d_rain.on && hle_d3d_rain_water.water && (p->drips = malloc(RW_EDGE_MAX * sizeof *p->drips)))
+        p->ndrips = rw_drip_edges(&p->map, p->drips, RW_EDGE_MAX);   /* --rain-water: about 2 ms for a 1000 x 1000 map */
+    if (p->map.texels && bglass_map_wanted() && (p->glass = malloc(BG_SITES_MAX * sizeof *p->glass)))
+        p->nglass = bg_sites(&p->map, p->glass, BG_SITES_MAX);   /* --broken-glass */
     p->ms = now_ms() - t0;
     p->gen = ++door_gen;   /* the guest thread's door reads (door_frame) follow this map */
     if (hle_d3d_audio_level) hle_d3d_audio_level(mat_disc, p->level, p->gen);
@@ -4047,6 +4475,8 @@ static void mat_level(const char *name) {
     if (old) {
         mat_map_free(&old->map);
         mat_wall_map_free(&old->walls);
+        free(old->drips);
+        free(old->glass);
         free(old);
     }
 }
@@ -4062,6 +4492,8 @@ static void mat_poll(void) {
     if (mat_cur) {
         mat_map_free(&mat_cur->map);
         mat_wall_map_free(&mat_cur->walls);
+        free(mat_cur->drips);
+        free(mat_cur->glass);
         free(mat_cur);
     }
     mat_cur = p;
@@ -4729,15 +5161,16 @@ static void renderer_open(uint32_t w, uint32_t h) {
                         .shadow_scale = hle_d3d_shadow_scale, .shadow_soft = hle_d3d_shadow_soft, .sharpen = hle_d3d_sharpen,
                         .glass = hle_d3d_glass.on || (hle_d3d_glass.hd && hle_d3d_glass.hd_frost > 0), .bloom = hle_d3d_bloom.on,
                         .bloom_strength = hle_d3d_bloom.strength, .bloom_threshold = hle_d3d_bloom.threshold,
-                        .shadow_range = hle_d3d_shadow_range.on ? hle_d3d_shadow_range.dist : 0, .rain = hle_d3d_rain.on,
+                        .shadow_range = hle_d3d_shadow_range.on ? hle_d3d_shadow_range.dist : 0,
+                        .shadow_pcss = hle_d3d_shadow_pcss.on && (hle_d3d_world_shadow.on || hle_d3d_lamp_shadow.on) ? hle_d3d_shadow_pcss.size : 0, .rain = hle_d3d_rain.on,
                         .rain_wet = hle_d3d_rain.on && hle_d3d_rain.wet, .rain_cover = hle_d3d_rain.on && hle_d3d_rain.cover, .damp = hle_d3d_damp.on, .sssr = sssr_renderer_steps(&hle_d3d_sssr),
                         .sssr_rays = sssr_rays(hle_d3d_sssr.quality), .sssr_glass = sssr_renderer_glass(&hle_d3d_sssr) && hle_d3d_normal_maps.on && hle_d3d_normal_maps.dry, .sssr_full = hle_d3d_sssr.full,
                         .ssao = hle_d3d_ssao.on, .ssao_strength = hle_d3d_ssao.strength, .ssao_radius = hle_d3d_ssao.radius,
                         .ssao_mode = hle_d3d_ssao.mode, .gtao_quality = hle_d3d_ssao.quality,
                         .ssgi = hle_d3d_ssao.on && hle_d3d_ssao.mode == SSAO_MODE_GTAO ? hle_d3d_ssao.ssgi : 0, .ssgi_strength = hle_d3d_ssao.ssgi_strength,
-                        .soft = hle_d3d_soft.on, .filmic = hle_d3d_filmic.on && filmic_lut ? &filmic : NULL,
+                        .soft = hle_d3d_soft.on || hle_d3d_smoke.on, .filmic = hle_d3d_filmic.on && filmic_lut ? &filmic : NULL,
                         .auto_exposure = hle_d3d_auto_exposure.on ? &auto_exposure : NULL, .dof = hle_d3d_dof.on ? &dof : NULL,
-                        .sky = hle_d3d_sky.on, .lamp = hle_d3d_lamp.on, .lamp_shadow = hle_d3d_lamp_shadow.on, .rt_shadows = hle_d3d_rt_shadows.on, .light_walls = light_walls_wanted(),
+                        .sky = hle_d3d_sky.on, .skyline3d = hle_d3d_sky.on && hle_d3d_sky.city, .lamp = hle_d3d_lamp.on, .lamp_shadow = hle_d3d_lamp_shadow.on, .rt_shadows = hle_d3d_rt_shadows.on, .rt_world_shadows = hle_d3d_rt_shadows.on && hle_d3d_rt_shadows.world, .rt_reflections = hle_d3d_rt_shadows.refl, .camfx = (hle_d3d_camfx.lens_flares ? RENDERER_CAMFX_PASS | RENDERER_CAMFX_FLARES : 0) | (hle_d3d_camfx.hit_impact ? RENDERER_CAMFX_PASS : 0), .light_walls = light_walls_wanted(),
                         .world_shadow = hle_d3d_world_shadow.on ? hle_d3d_world_shadow.size : 0, .contact = hle_d3d_contact.on,
                         .shafts = hle_d3d_shafts.on && !hle_d3d_volfog.on, .shafts_cheap = hle_d3d_shafts.cheap,
                         .volfog = hle_d3d_volfog.on, .volfog_quality = hle_d3d_volfog.quality,
@@ -4746,7 +5179,7 @@ static void renderer_open(uint32_t w, uint32_t h) {
                         .skin = hle_d3d_skin.on && hle_d3d_char_light.on ? hle_d3d_skin.strength : 0,
                         .eyes = hle_d3d_eyes.on && hle_d3d_char_light.on ? hle_d3d_eyes.strength : 0,
                         .cloth = hle_d3d_cloth.on && hle_d3d_char_light.on ? hle_d3d_cloth.strength : 0,
-                        .gpu_skin = hle_d3d_gpu_skin.on, .world_light = hle_d3d_world_light.on,
+                        .gpu_skin = hle_d3d_gpu_skin.on, .no_vsh_native = !hle_d3d_gpu_skin.native, .world_light = hle_d3d_world_light.on,
                         .direct_geometry = hle_d3d_direct_geometry, .fps_overlay = hle_d3d_fps_overlay,
                         .fps_overlay_corner = hle_d3d_fps_overlay_corner,
                         .fps_overlay_gpu = hle_d3d_fps_overlay && (hle_d3d_fps_overlay_items & FPS_ITEM_GPU),
@@ -4799,6 +5232,7 @@ static void renderer_open(uint32_t w, uint32_t h) {
     /* --taa-sharpness left out: more sharpening the lower the render size (taa_auto_sharpness) */
     c.taa_sharpness = taa_options.sharpness_set || c.taa_up_w <= 0 ? taa_options.sharpness : taa_auto_sharpness((float)c.out_w / c.taa_up_w);
     c.frame_gen = framegen_options.on ? (framegen_options.of ? 2 : 1) : 0;   /* --frame-gen (2: --frame-gen-of) */
+    c.motion_blur = hle_d3d_motion_blur.on;   /* --motion-blur */
     c.instance_ext = video_vulkan_extensions(&c.instance_ext_count);
     if (c.instance_ext) {
         c.create_surface = video_vulkan_surface;
@@ -4900,6 +5334,12 @@ static void renderer_open(uint32_t w, uint32_t h) {
                    100 * dof.coc, renderer_filmic_on() && (hle_d3d_filmic.on || hle_d3d_auto_exposure.on) ? "in the filmic pass" : "own pass");
         else printf("[renderer] cutscene depth of field unavailable (the depth cannot be read): off\n");
     }
+    if (hle_d3d_motion_blur.on) {
+        if (renderer_motion_blur_on())
+            printf("[renderer] motion blur on (strength %.2f: up to %.0f%% of the height; %s)\n", hle_d3d_motion_blur.strength,
+                   100 * MOTION_BLUR_MAX_FRAC, renderer_taa_on() ? "camera and characters" : "camera only: --taa adds the characters' own motion");
+        else printf("[renderer] motion blur unavailable (the depth cannot be read): off\n");
+    }
     if (hle_d3d_contact.on) {
         if (renderer_contact_on()) printf("[renderer] contact shadows on (strength %.2f)\n", hle_d3d_contact.strength);
         else printf("[renderer] contact shadows unavailable (the depth or the character mask cannot be read): off\n");
@@ -4930,6 +5370,9 @@ static void renderer_open(uint32_t w, uint32_t h) {
     if (hle_d3d_world_shadow.on)
         printf("[renderer] world shadows %s (strength %.2f, %d x %d map over %.0f m)\n", renderer_world_shadow_on() ? "on" : "unavailable on this device",
                hle_d3d_world_shadow.strength, hle_d3d_world_shadow.size, hle_d3d_world_shadow.size, hle_d3d_world_shadow.range);
+    if (hle_d3d_shadow_pcss.on)
+        printf("[renderer] contact-hardening shadows %s (size %.2f)\n",
+               hle_d3d_world_shadow.on || hle_d3d_lamp_shadow.on ? "on" : "have no effect without --world-shadows or --lamp-shadows", hle_d3d_shadow_pcss.size);
     if (hle_d3d_volfog.on) {
         if (renderer_volfog_on()) {
             const VolfogGrid g = volfog_grid(hle_d3d_volfog.quality);
@@ -4941,6 +5384,12 @@ static void renderer_open(uint32_t w, uint32_t h) {
         if (renderer_light_shafts_on())
             printf("[renderer] light shafts on (strength %.2f%s)\n", hle_d3d_shafts.strength, hle_d3d_shafts.cheap ? ", cheap quarter-size path" : "");
         else printf("[renderer] light shafts unavailable on this device; frames are drawn without them\n");
+    }
+    if (hle_d3d_ismoke.on) {
+        if (!hle_d3d_volfog.on) printf("[renderer] interior smoke needs --volfog; it does nothing alone\n");
+        else if (renderer_volfog_on())
+            printf("[renderer] interior smoke on: a hanging haze indoors (%.3f per unit under the ceiling at full strength)\n",
+                   ismoke_density(hle_d3d_volfog.strength, 1));
     }
     if (hle_d3d_wet_streaks.on) {
         if (!wet_streaks_used()) printf("[renderer] wet light streaks need --rain-hd and its wet ground; they do nothing alone\n");
@@ -4997,6 +5446,14 @@ static void renderer_open(uint32_t w, uint32_t h) {
                    hle_d3d_skin.strength);
         else printf("[renderer] skin unavailable on this device (no character lighting); characters are drawn without it\n");
     }
+    if (hle_d3d_sheen.wet || hle_d3d_sheen.sweat) {
+        if (!hle_d3d_char_light.on) printf("[char-sheen] --wet-chars and --fight-sweat need --char-lighting: off\n");
+        else if (renderer_char_lights_on())
+            printf("[renderer] wet characters %s, fight sweat %s%s\n", hle_d3d_sheen.wet ? "on (soak in the title's rain, dry under cover)" : "off",
+                   hle_d3d_sheen.sweat ? "on (skin sheen growing with each fighter's fight)" : "off",
+                   hle_d3d_sheen.sweat && !hle_d3d_skin.on ? "; the sweat needs --skin's mask: no skin texels without it" : "");
+        else printf("[renderer] wet characters and fight sweat unavailable on this device (no character lighting)\n");
+    }
     if (hle_d3d_world_light.on) {
         if (renderer_char_lights_on()) printf("[renderer] world lighting on (lamp lights on the world per pixel, strength %.2f)\n", hle_d3d_world_light.strength);
         else printf("[renderer] world lighting unavailable on this device; the world is drawn without it\n");
@@ -5010,9 +5467,22 @@ static void renderer_open(uint32_t w, uint32_t h) {
         if (renderer_soft_on()) printf("[renderer] soft particles on (distance %.2f)\n", hle_d3d_soft.distance);
         else printf("[renderer] soft particles unavailable on this device; particles are drawn as is\n");
     }
+    if (hle_d3d_paint.on) printf("[renderer] fresh paint on (tags sprayed this session dry over %.0f s of game time)\n", hle_d3d_paint.dry_s);
+    if (hle_d3d_smoke.on)
+        printf("[renderer] fire smoke on (density %.2f, %s)\n", hle_d3d_smoke.density,
+               renderer_soft_on() ? "soft against the scene" : "hard edges: the device cannot read the depth");
+    if (hle_d3d_camfx.lens_flares || hle_d3d_camfx.hit_impact) {
+        if (renderer_camfx_on())
+            printf("[renderer] camera effects on: lens flares %s, hit impact %s\n", hle_d3d_camfx.lens_flares ? "on" : "off", hle_d3d_camfx.hit_impact ? "on" : "off");
+        else
+            printf("[renderer] camera effects (lens flares, hit impact) unavailable on this device\n");
+    }
+    if (hle_d3d_sky.city && !hle_d3d_sky.on) printf("[skyline-3d] needs --sky-hd: off\n");
     if (hle_d3d_sky.on) {
         if (renderer_sky_on()) printf("[renderer] enhanced sky on\n");
         else printf("[renderer] enhanced sky unavailable on this device; the title's sky is drawn as is\n");
+        if (hle_d3d_sky.city)
+            printf(renderer_skyline3d_on() ? "[renderer] 3D skyline on\n" : "[renderer] 3D skyline unavailable on this device; the title's flat skyline is drawn\n");
     }
     if (hle_d3d_rain.on) {
         if (renderer_rain_on()) printf("[renderer] better rain on (density %.2f)\n", hle_d3d_rain.density);
@@ -6410,6 +6880,19 @@ static void mat_bind(const FrameOp *op, int lit) {
         printf("[eyes/cloth] eye and cloth shading in the lit character draws (eyes %.2f, cloth %.2f%s)\n", hle_d3d_eyes.on ? hle_d3d_eyes.strength : 0,
                hle_d3d_cloth.on ? hle_d3d_cloth.strength : 0, hle_d3d_skin.on ? ", with the skin" : "");
 }
+/* --wet-chars, --fight-sweat: the draw's wetness and sweat (charsheen_frame) when it is lit as a
+ * character, else 0; the renderer keeps them, so only a change is sent. */
+static int sheen_known;   /* 0 at each replayed frame's start: the first draw sends its values */
+static int sheen_sent;    /* non-zero values were sent: zeros follow once both options are turned off (the in-game menu) */
+static void sheen_bind(const FrameOp *op, int lit) {
+    static float last[2];
+    const float w = lit ? op->sheen[0] : 0, s = lit ? op->sheen[1] : 0;
+    if (sheen_known && w == last[0] && s == last[1]) return;
+    last[0] = w, last[1] = s;
+    sheen_known = 1;
+    sheen_sent = w > 0 || s > 0;
+    renderer_set_char_sheen(w, s);
+}
 /* Binds the relief maps of a replayed draw that the renderer lights per pixel (lit: a lit character
  * or world-lit draw on the frame target; world: the latter, whose normal map's height --parallax
  * marches), or none. */
@@ -7011,6 +7494,41 @@ static uint32_t frame_vf_halo_n;
 /* --wet-light-streaks: frame_lamp's lights in the world with their colour (as p->l), the lamps
  * first (frame_lamp_n of them), then the fires. */
 static LampLight frame_wet_light[RENDERER_LAMP_MAX];
+/* --lamp-flicker: the flickering lamps of the last frame_lamp (lamp_lights.h lamp_flicker_update)
+ * and the flicker's time: the guest clock (frame-rate independent, still while the game is
+ * paused), else the host's. */
+static LampFlicker lamp_flick;
+static double lamp_flicker_time(const FrameList *l) {
+    static uint32_t last_ms;
+    static int have_ms;
+    if (l->has_frame_ms) last_ms = l->frame_ms, have_ms = 1;
+    return have_ms ? last_ms / 1000.0 : now_ms() / 1000.0;
+}
+/* --lamp-flicker: the halo quads of the frame's lamps (lamp_record) take their lamp's flicker in
+ * their vertex alpha (the halos blend by it), from the last frame's flickering lamps. On the host
+ * thread before the frame is drawn (and hashed for the render64 helper's cache): the sprites were
+ * taken from the undimmed colours, so the lights do not follow the dimmed halos. */
+static void lamp_flicker_halos(FrameList *l) {
+    if (!hle_d3d_lamp.flicker) {
+        lamp_flick.n = 0;   /* turned off live: no spot is left for the next time */
+        return;
+    }
+    if (!lamp_flick.n || !l->lamp_n) return;
+    const double t = lamp_flicker_time(l);
+    for (uint32_t i = 0; i < l->lamp_n; i++) {
+        const float f = lamp_flicker_at(&lamp_flick, l->lamp_spr[i].pos, t);
+        if (f >= 1.0f) continue;
+        const uint32_t *q = l->lamp_vtx[i];
+        for (int k = 0; k < 6; k++) {
+            int seen = 0;   /* the two triangles share vertices: each one once */
+            for (int j = 0; j < k; j++) seen |= q[j] == q[k];
+            if (seen || q[k] >= l->nv) continue;
+            uint32_t *c = &l->v[q[k]].color;
+            const uint32_t a = (uint32_t)((*c >> 24) * f + 0.5f);
+            *c = (*c & 0xFFFFFFu) | (a > 255 ? 255u : a) << 24;
+        }
+    }
+}
 static uint32_t frame_lamp(const FrameList *l, DepthFit *df, RLampLights *p) {
     static LampTracker track, fire_track;
     static int reset;
@@ -7049,6 +7567,25 @@ static uint32_t frame_lamp(const FrameList *l, DepthFit *df, RLampLights *p) {
     LampCam cam = {view, sp.px, sp.py};
     uint32_t nl = lamp_track_update(&track, spr, n, eye, lights, RENDERER_LAMP_MAX < LAMP_MAX_LIGHTS ? RENDERER_LAMP_MAX : LAMP_MAX_LIGHTS,
                                     lamp_in_view, &cam);
+    /* --lamp-flicker: the picked lamps dim now and then; the level lights (below) of the same lamps
+     * follow them, and everything built from these lists after this (shadows, shafts, fog, streaks). */
+    const double flicker_t = hle_d3d_lamp.flicker ? lamp_flicker_time(l) : 0;
+    if (hle_d3d_lamp.flicker) {
+        const double t0 = now_ms();
+        lamp_flicker_update(&lamp_flick, lights, nl);
+        lamp_flicker_apply(&lamp_flick, lights, nl, flicker_t);
+        static double ms_sum;   /* --stats: host time of the spots and the halo lights' factors */
+        static uint32_t calls, logged;
+        ms_sum += now_ms() - t0;
+        calls++;
+        if (lamp_flick.n && !logged++) printf("[lamp-flicker] %u of %u lamp lights flicker\n", lamp_flick.n, nl);
+        if (hle_d3d_stats && !(hle_d3d_frame_count() % 600)) {
+            float lo = 1;
+            for (uint32_t i = 0; i < lamp_flick.n; i++) lo = fminf(lo, lamp_flicker(lamp_flick.s[i].seed, flicker_t));
+            printf("[lamp-flicker] frame %u: %u of %u lamp lights flicker (dimmest x%.2f now); %.2f us/frame host\n", hle_d3d_frame_count(),
+                   lamp_flick.n, nl, lo, calls ? 1000 * ms_sum / calls : 0.0);
+        }
+    }
     if (!l->has_lamp_view) nl = 0;
     /* --level-lights: the lamps of the frame (else the halo lights above); the halo lights stay
      * the shafts'. A frame without a usable read fades the level lights out under the halos'. */
@@ -7063,6 +7600,7 @@ static uint32_t frame_lamp(const FrameList *l, DepthFit *df, RLampLights *p) {
         LampCam lcam = {lview, sp.px, sp.py};
         nlev = level_lights_select(&level_track, level ? &l->level : NULL, leye, level_in_view, &lcam, llights,
                                    hle_d3d_level.cap < RENDERER_LAMP_MAX ? hle_d3d_level.cap : RENDERER_LAMP_MAX);
+        if (hle_d3d_lamp.flicker) lamp_flicker_apply(&lamp_flick, llights, nlev, flicker_t);
         if (level && !level_used++)
             printf("[level-lights] %u of the level's %u point lights in use (cap %u); the halos are the fallback\n", nlev, l->level.n,
                    hle_d3d_level.cap);
@@ -7253,6 +7791,8 @@ static int vf_ground(const float tw[3][4], float *gz) {
     *gz = n & 1 ? h[n / 2] : 0.5f * (h[n / 2 - 1] + h[n / 2]);
     return 1;
 }
+/* --interior-smoke: the frame number of the last frame that drew a world shadow map (0: none yet). */
+static uint32_t ws_map_frame;
 static int frame_volfog(const FrameList *l, const RLampLights *p, const LampLight *signs, uint32_t nsigns, float damp_level, RVolfog *out) {
     static float rain, indoor, prev_view[16], prev_px, prev_py, ground_z;
     static uint32_t last_frame, jit_frame;
@@ -7260,7 +7800,8 @@ static int frame_volfog(const FrameList *l, const RLampLights *p, const LampLigh
     const uint32_t frame = hle_d3d_frame_count();
     rain = light_shafts_rain_step(rain, l->sky_rain > 0);
     SkyStage sky;
-    indoor += ((frame_sky_stage(l, &sky) ? 0.0f : 1.0f) - indoor) / 30.0f;
+    const int indoor_dome = frame_sky_stage(l, &sky);
+    indoor += ((indoor_dome ? 0.0f : 1.0f) - indoor) / 30.0f;
     const VolfogGrid g = volfog_grid(hle_d3d_volfog.quality);
     const int fog_on = l->has_vf_fog && l->vf_fog_on;
     const float far_z = volfog_far(fog_on, l->vf_fog_mode, l->vf_fog_start, l->vf_fog_end, l->vf_fog_density);
@@ -7345,17 +7886,55 @@ static int frame_volfog(const FrameList *l, const RLampLights *p, const LampLigh
     out->walls = volfog_walls_wanted() && to_world;
     out->mist = volfog_mist_density(1.0f, rain > damp_level ? rain : damp_level);
     out->rain = rain;
-    static int logged, rain_logged, ground_logged;
+    /* --interior-smoke: indoors (no rain layers; no dome, or a roof over most of a ring round the
+     * camera's ground), eased over the title's clock. */
+    static float smoke, smoke_cover;
+    static double smoke_t;
+    static int have_smoke_t;
+    out->smoke = 0;
+    if (hle_d3d_ismoke.on) {
+        const MatPending *cur = mat_cur;
+        const int dome = indoor_dome;
+        smoke_cover = to_world && cur && cur->map.texels ? ismoke_cover_share(&cur->map, out->to_world[0][3], out->to_world[1][3], ground_z) : 0;
+        /* Roofs the collision lacks (a hall's ceiling is render geometry only): with --world-shadows the
+         * renderer's indoor gate (the share of the points ahead of the camera under a roof's shadow in the
+         * sun's depth map), read every ISMOKE_GATE_FRAMES frames while its maps are drawn (a query: a
+         * round trip with the render helper). */
+        static float gate_share;
+        static uint32_t gate_frame;
+        const int ws_live = ws_map_frame && frame - ws_map_frame <= 2;
+        if (!ws_live) gate_share = 0;
+        else if (frame - gate_frame >= ISMOKE_GATE_FRAMES || frame < gate_frame) {
+            float share = 0;
+            renderer_world_shadow_gate(&share);
+            gate_share = share;
+            gate_frame = frame;
+        }
+        if (gate_share > smoke_cover) smoke_cover = gate_share;
+        const double t = (l->has_frame_ms ? (double)l->frame_ms : now_ms()) / 1000.0;
+        const float dt = have_smoke_t ? (float)(t - smoke_t) : 0;
+        smoke_t = t;
+        have_smoke_t = 1;
+        smoke = ismoke_step(smoke, ismoke_target(dome, l->sky_rain > 0, smoke_cover), dt);
+        out->smoke = ismoke_density(hle_d3d_volfog.strength, smoke);
+    }
+    static int logged, rain_logged, ground_logged, smoke_logged;
     if (out->n && !logged++)
         printf("[volfog] %u light%s in the air (%u candidates, %u neon, %u halo lamps without a level light) after the opaque world; density %.3f, far %.0f%s\n",
                out->n, out->n == 1 ? "" : "s", n, nsigns, nhalo, out->density, far_z, fog_on ? " (the title's fog)" : "");
     if (out->n && !ground_logged++)
         printf("[volfog] ground mist %.2f on the %s, %.1f below the camera\n", out->mist, gmap ? "level's surface" : "camera's height (no surface)", -out->ground);
     if (rain >= 1 && !rain_logged++) printf("[volfog] the title's rain thickens the air: density %.3f\n", out->density);
+    if (out->smoke >= 0.5f * ismoke_density(hle_d3d_volfog.strength, 1) && !smoke_logged++)
+        printf("[interior-smoke] indoors (dome %s, roof cover %.2f): smoke %.3f per unit, %u lights in the air\n", indoor_dome ? "yes" : "no", smoke_cover,
+               out->smoke, out->n);
+    if (hle_d3d_ismoke.on && hle_d3d_stats && !(frame % 600))
+        printf("[interior-smoke] frame %u: level %.2f (dome %s, rain %s, roof cover %.2f), smoke %.3f\n", frame, smoke, indoor_dome ? "yes" : "no",
+               l->sky_rain > 0 ? "yes" : "no", smoke_cover, out->smoke);
     if (hle_d3d_stats && !(frame % 600))
         printf("[volfog] frame %u: %u lights (%u halo lamps), density %.3f (rain %.2f, damp %.2f, indoor %.2f), far %.0f, history %u, ground %.1f below (%s), mist %.2f\n",
                frame, out->n, nhalo, out->density, rain, damp_level, indoor, far_z, out->history, -out->ground, gmap ? "map" : "fallback", out->mist);
-    return out->n > 0;
+    return out->n > 0 || out->smoke > 0;
 }
 /* --gpu-skinning on the host: a GPU-skinned draw's program on the CPU from its recorded inputs,
  * exactly as at recording (vp_batch), into out (op->nv vertices). */
@@ -8011,19 +8590,23 @@ static void skin_check(const FrameList *l) {
 }
 /* --tri-check (XB_TRI_CHECK=1): every replayed draw's clip positions through tri_check_draw. Host
  * draws are checked before they are drawn; GPU draws (gpu-skin: characters, gpu-world: world and
- * object programs) over the device's own vertices, once their frame's fence has been waited
- * (renderer_set_vertex_check: a frame or two later on the swapchain path), from a ring of the draws'
- * details (tc_meta, tagged with renderer_set_draw_tag). A hit logs the path (cpu-vp: the
- * vertex-program interpreter, fixed: fixed function), whether it is a character, whether the mesh
- * pack replaced it, whether it went to an offscreen target, its program and mesh hashes, the worst
- * vertex and the robust box. At most TRI_CHECK_LOG lines, then a summary every 600 checked frames. */
+ * object programs; native: a translated pipeline computed the vertices, interp: the interpreter) over
+ * the device's own vertices once their frame's fence has been waited, wherever the renderer runs: in
+ * this process (renderer_set_vertex_check: a frame or two later on the swapchain path) or in the
+ * render64 helper (--render-process helper: the helper checks, its hits come back in its acks and reach
+ * tri_check_hits at a later frame end, tri_check.h tri_check_remote). Their details come from a ring of
+ * the sampled frames' draws (tc_meta, tagged with renderer_set_draw_tag). A hit logs the frame, the
+ * level, the path (cpu-vp: the vertex-program interpreter on the host, fixed: fixed function), whether
+ * it is a character, whether the mesh pack replaced it, whether it went to an offscreen target, its
+ * program, mesh and stage-0 texture, its stream-0 stride (GPU draws), the worst vertex and the robust
+ * box. At most TRI_CHECK_LOG lines, then a summary every 600 checked frames. */
 int hle_d3d_tri_check;
 #define TRI_CHECK_LOG 300
-#define TRI_CHECK_RING 4     /* frames of tc_meta: more than the frames in flight */
+#define TRI_CHECK_RING 4     /* sampled frames of tc_meta (32 frames): more than the frames the device's checks arrive late */
 #define TRI_CHECK_DRAWS 4096 /* GPU draws per frame with details */
 typedef struct {
-    uint32_t frame, op, nv, ni;
-    uint64_t prog, mesh;
+    uint32_t frame, op, nv, ni, stride;
+    uint64_t prog, mesh, tex;
     int vsh;
     uint8_t character, meshpack, off;
     float vpw, vph;
@@ -8034,41 +8617,57 @@ static uint32_t tc_meta_n;
  * (uncached, write-combined on NVIDIA) memory every frame cost the swapchain path tens of ms per
  * frame with the HD mesh pack. A spike that stays on screen long enough to be seen spans many frames. */
 #define TRI_CHECK_EVERY 8
-static struct { uint32_t frames, draws, device_draws, hit_draws, logged, sampled; uint64_t tris; int sample; } tc;
-static void tri_check_log(const TriCheckMeta *m, const char *path, const RVertex *v, const TriCheckResult *r) {
-    tc.hit_draws++;
-    tc.tris += r->tris;
+static struct { uint32_t frames, draws, device_draws, hit_draws, logged, sampled; uint64_t tris; int sample, installed; } tc;
+static void tri_check_log(const TriCheckMeta *m, const char *path, const float worst[4], const TriCheckResult *r) {
     if (tc.logged >= TRI_CHECK_LOG) return;
     tc.logged++;
-    const RVertex *w = &v[r->worst];
-    printf("[tri-check] frame %u op %u: %s%s%s%s program %d %016llx mesh %016llx (%u vertices, %u triangles, viewport %.0fx%.0f): "
-           "%u non-finite, %u exploded vertices, %u spike triangles; worst vertex %u (%.3g x extent) at %g %g %g %g; box x %g..%g y %g..%g w %g..%g\n",
-           m->frame, m->op, path, m->character ? " character" : "", m->meshpack ? " mesh-pack" : "", m->off ? " offscreen" : "", m->vsh,
-           (unsigned long long)m->prog, (unsigned long long)m->mesh, m->nv, m->ni / 3, m->vpw, m->vph, r->nonfinite, r->outliers, r->tris, r->worst,
-           r->ratio, w->x, w->y, w->z, w->w, r->lo[0], r->hi[0], r->lo[1], r->hi[1], r->lo[2], r->hi[2]);
+    printf("[tri-check] frame %u op %u level %s: %s%s%s%s program %d %016llx mesh %016llx texture %016llx stride %u (%u vertices, %u triangles, "
+           "viewport %.0fx%.0f): %u non-finite, %u exploded vertices, %u spike triangles; worst vertex %u (%.3g x extent) at %g %g %g %g; "
+           "box x %g..%g y %g..%g w %g..%g\n",
+           m->frame, m->op, perf_level[0] ? perf_level : "?", path, m->character ? " character" : "", m->meshpack ? " mesh-pack" : "",
+           m->off ? " offscreen" : "", m->vsh, (unsigned long long)m->prog, (unsigned long long)m->mesh, (unsigned long long)m->tex, m->stride,
+           m->nv, m->ni / 3, m->vpw, m->vph, r->nonfinite, r->outliers, r->tris, r->worst, r->ratio, worst[0], worst[1], worst[2], worst[3],
+           r->lo[0], r->hi[0], r->lo[1], r->hi[1], r->lo[2], r->hi[2]);
 }
 static TriCheckMeta tri_check_meta(const FrameList *l, const FrameOp *op, uint32_t i) {
     const VShader *vs = op->vsh ? &vshaders[op->vsh - 1] : NULL;
-    return (TriCheckMeta){tc.frames, i, op->nv, op->ni, vs ? vs->hash : 0,
-                          gsk_hash_bytes((uint64_t)op->nv << 32 | op->ni, l->idx + op->first_index, (size_t)op->ni * 4), op->vsh - 1,
-                          op->character, op->meshpack, op->target_c || op->target_z, op->vp.w, op->vp.h};
+    return (TriCheckMeta){tc.frames, i, op->nv, op->ni, op->skin ? l->skin[op->skin - 1].stride[0] : 0, vs ? vs->hash : 0,
+                          gsk_hash_bytes((uint64_t)op->nv << 32 | op->ni, l->idx + op->first_index, (size_t)op->ni * 4), op->tex_key[0],
+                          op->vsh - 1, op->character, op->meshpack, op->target_c || op->target_z, op->vp.w, op->vp.h};
+}
+/* The device's checks (this process's renderer, or the helper's through tri_check_remote): every checked draw
+ * counted, the kept hits logged with their draw's details. */
+static void tri_check_hits(const TriCheckBatch *b) {
+    tc.draws += b->checked;
+    tc.device_draws += b->checked;
+    tc.hit_draws += b->hits;
+    tc.tris += b->tris;
+    for (uint32_t i = 0; i < b->n; i++) {
+        const TriCheckHit *h = &b->hit[i];
+        if ((h->tag & 0xFFFF) >= TRI_CHECK_DRAWS) continue; /* tags are the game's own draw indices; skip a corrupt one */
+        const TriCheckMeta *m = &tc_meta[h->tag >> 16 & (TRI_CHECK_RING - 1)][h->tag & 0xFFFF];
+        tri_check_log(m, m->character ? (h->native ? "gpu-skin native" : "gpu-skin interp") : (h->native ? "gpu-world native" : "gpu-world interp"),
+                      h->worst, &h->r);
+    }
 }
 /* renderer_set_vertex_check: the device's vertices of a completed frame's GPU draws. */
 static void tri_check_device(const RVertex *verts, const uint32_t *indices, const RVertexCheckDraw *d, uint32_t n) {
+    static TriCheckBatch b;
     for (uint32_t k = 0; k < n; k++) {
-        TriCheckResult r;
-        tc.draws++;
-        tc.device_draws++;
-        if (!tri_check_draw(&verts[d[k].first].x, sizeof(RVertex) / sizeof(float), d[k].nv, indices + d[k].first_index, d[k].ni, &r)) continue;
-        const TriCheckMeta *m = &tc_meta[d[k].tag >> 16 & (TRI_CHECK_RING - 1)][d[k].tag & 0xFFFF];
-        tri_check_log(m, m->character ? "gpu-skin" : "gpu-world", &verts[d[k].first], &r);
+        tri_check_batch_add(&b, &verts[d[k].first].x, sizeof(RVertex) / sizeof(float), d[k].nv, indices + d[k].first_index, d[k].ni, d[k].tag,
+                            d[k].native);
+        if (b.n == TRI_CHECK_BATCH_HITS || k + 1 == n) {   /* every hit logged (up to TRI_CHECK_LOG), not only a batch's */
+            tri_check_hits(&b);
+            b.checked = b.hits = b.n = 0;
+            b.tris = 0;
+        }
     }
 }
 /* Before op i is drawn: a host draw's list vertices, or the details of a GPU draw (its tag). */
 static void tri_check_op(const FrameList *l, const FrameOp *op, uint32_t i, int skin_gpu) {
     if (!tc.sample || op->kind != OP_DRAW || !op->nv) return;
     if (op->skin && skin_gpu) {
-        const uint32_t slot = tc.frames & (TRI_CHECK_RING - 1), at = tc_meta_n < TRI_CHECK_DRAWS ? tc_meta_n++ : TRI_CHECK_DRAWS - 1;
+        const uint32_t slot = tc.frames / TRI_CHECK_EVERY & (TRI_CHECK_RING - 1), at = tc_meta_n < TRI_CHECK_DRAWS ? tc_meta_n++ : TRI_CHECK_DRAWS - 1;
         tc_meta[slot][at] = tri_check_meta(l, op, i);
         renderer_set_draw_tag(slot << 16 | at);
         return;
@@ -8076,16 +8675,28 @@ static void tri_check_op(const FrameList *l, const FrameOp *op, uint32_t i, int 
     TriCheckResult r;
     tc.draws++;
     if (!tri_check_draw(&l->v[op->first_vertex].x, sizeof(RVertex) / sizeof(float), op->nv, l->idx + op->first_index, op->ni, &r)) return;
+    tc.hit_draws++;
+    tc.tris += r.tris;
     const TriCheckMeta m = tri_check_meta(l, op, i);
-    tri_check_log(&m, op->skin ? (op->character ? "gpu-skin(host)" : "gpu-world(host)") : op->vsh ? "cpu-vp" : "fixed", l->v + op->first_vertex, &r);
+    tri_check_log(&m, op->skin ? (op->character ? "gpu-skin(host)" : "gpu-world(host)") : op->vsh ? "cpu-vp" : "fixed", &l->v[op->first_vertex + r.worst].x,
+                  &r);
 }
 static void tri_check_frame_begin(void) {
-    static int installed;
-    if (!installed++) renderer_set_vertex_check(tri_check_device);
+    if (!tc.installed) {   /* in the helper too: the check turns on there (render_rec.c), its hits come back */
+        renderer_set_vertex_check(tri_check_device);
+        tri_check_remote = tri_check_hits;
+        tc.installed = 1;
+    }
     tc.sample = tc.frames % TRI_CHECK_EVERY == 0;
     tc.sampled += tc.sample;
     renderer_set_vertex_check_frame(tc.sample);
     tc_meta_n = 0;
+}
+/* --tri-check turned off live (gamectl opt tri-check 0): the renderer (or the helper) stops collecting. */
+static void tri_check_off(void) {
+    renderer_set_vertex_check(NULL);
+    tri_check_remote = NULL;
+    tc.installed = 0;
 }
 static void tri_check_frame_end(void) {
     if (++tc.frames % 600 == 0)
@@ -8259,6 +8870,134 @@ static uint32_t frame_soft(const FrameList *l, DepthFit *df, RSoft *p) {
                l->nops, p->distance, ab[0], ab[1], nf);
     return at;
 }
+/* --fire-smoke: the frame's smoke (fire_smoke.h), built by frame_smoke and drawn by smoke_draw. */
+static struct {
+    RVertex v[4 * SMOKE_MAX_PUFFS];
+    uint32_t idx[6 * SMOKE_MAX_PUFFS];
+    uint32_t nq;
+    RViewport vp;
+    double tex_ms;   /* --stats: the puff texture's lookups (the renderer's cache) so far */
+} smk;
+#define SMOKE_KEY 0x736d6f6b65707566ull   /* the puff texture's renderer key ("smokepuf") */
+/* The puff texture, made and uploaded with mips once; 0 when it cannot be (no smoke then). */
+static uint32_t smoke_tex(void) {
+    static int failed;
+    uint32_t h = renderer_texture_find(SMOKE_KEY);
+    if (h || failed) return h;
+    static uint32_t px[SMOKE_TEX_SIZE * SMOKE_TEX_SIZE];
+    smoke_texture(px, SMOKE_TEX_SIZE);
+    uint32_t levels;
+    uint32_t *chain = texpack_mips(px, SMOKE_TEX_SIZE, SMOKE_TEX_SIZE, &levels);
+    if (chain) h = renderer_texture_create(SMOKE_KEY, RENDERER_TEX_BGRA8, SMOKE_TEX_SIZE, SMOKE_TEX_SIZE, levels, chain);
+    free(chain);
+    if (!h && (failed = 1)) printf("[fire-smoke] cannot create the puff texture: no smoke\n");
+    return h;
+}
+/* --fire-smoke: the operation after which the smoke is drawn (the end of the opaque world), or
+ * l->nops without a camera or smoke. The fires are the frame's flame quads (fire_record) merged per
+ * fire and followed by a tracker of their own (held a while out of view, as the lamps), plus the
+ * bursts where flames flare up; the puffs go into smk as quads for the frame's camera. */
+static uint32_t frame_smoke(const FrameList *l, DepthFit *df) {
+    static LampTracker track;
+    static SmokeBursts bursts;
+    static int reset;
+    static double ms_sum;   /* --stats: host time of the smoke (cluster, track, puffs, quads) */
+    static uint32_t calls, last_n;
+    if (!reset++) lamp_tracker_reset(&track);
+    smk.nq = 0;
+    if (!l->has_smoke_cam && !track.n) return l->nops;
+    static float view[16], proj[16];
+    static int have_cam;
+    if (l->has_smoke_cam) memcpy(view, l->smoke_view, sizeof view), memcpy(proj, l->smoke_proj, sizeof proj), have_cam = 1;
+    if (!have_cam) return l->nops;
+    RSsao sp;
+    float ab[2];
+    uint32_t nf = 0;
+    const uint32_t at = frame_world_proj(l, df, &sp, ab, &nf);   /* the depth fit, shared with the passes after it */
+    if (at == l->nops) return at;
+    const double t0 = now_ms();
+    /* The time: the guest clock (frame-rate independent, still while the game is paused), else the host's. */
+    static uint32_t last_ms;
+    static int have_ms;
+    if (l->has_fire_ms) last_ms = l->fire_ms, have_ms = 1;
+    const double t = have_ms ? last_ms / 1000.0 : now_ms() / 1000.0;
+    LampSprite spr[FIRE_FRAME_SPRITES];
+    uint32_t fn = l->fire_n;
+    memcpy(spr, l->fire_spr, fn * sizeof spr[0]);
+    fn = fire_cluster(spr, fn);
+    smoke_burst_detect(&bursts, spr, fn, t);
+    /* A right-handed view (the camera looks down -z) for the quads: flip a left-handed one's z. */
+    float vw[16];
+    memcpy(vw, view, sizeof vw);
+    if (proj[11] > 0)
+        for (int r = 0; r < 4; r++) vw[4 * r + 2] = -vw[4 * r + 2];
+    const float eye[3] = {-(view[12] * view[0] + view[13] * view[1] + view[14] * view[2]), -(view[12] * view[4] + view[13] * view[5] + view[14] * view[6]),
+                          -(view[12] * view[8] + view[13] * view[9] + view[14] * view[10])};
+    LampLight fires[SMOKE_MAX_FIRES];
+    LampCam cam = {vw, proj[0], proj[5]};
+    const uint32_t nfire = lamp_track_update(&track, spr, fn, eye, fires, SMOKE_MAX_FIRES, lamp_in_view, &cam);
+    static SmokePuff puffs[SMOKE_MAX_PUFFS];
+    uint32_t np = smoke_fire_puffs(fires, nfire, t, eye, puffs, SMOKE_MAX_PUFFS);
+    np += smoke_burst_puffs(&bursts, t, puffs + np, SMOKE_MAX_PUFFS - np);
+    const SmokeCam sc = {vw, fabsf(proj[0]), fabsf(proj[5]), ab[0], ab[1]};
+    smk.nq = np ? smoke_build(puffs, np, &sc, hle_d3d_smoke.density, smk.v, smk.idx) : 0;
+    /* The viewport of the opaque world's last draw on the frame target. */
+    int vp_found = 0;
+    for (uint32_t i = at + 1; i-- > 0 && !vp_found;) {
+        const FrameOp *op = &l->ops[i];
+        if (op->kind == OP_DRAW && !op->target_c && !op->target_z && (op->draw_flags & RENDERER_DEPTH_TEST)) smk.vp = op->vp, vp_found = 1;
+    }
+    ms_sum += now_ms() - t0;
+    calls++;
+    if (!vp_found) smk.nq = 0;
+    static double cover_sum;   /* --stats: the smoke's screen coverage (screens of overdraw, before the depth test) */
+    if (hle_d3d_stats)
+        for (uint32_t q = 0; q < smk.nq; q++) {
+            float lo[2] = {1, 1}, hi[2] = {-1, -1};
+            for (int e = 0; e < 4; e++) {
+                const RVertex *x = &smk.v[q * 4 + e];
+                const float n[2] = {x->x / x->w, x->y / x->w};
+                for (int a = 0; a < 2; a++) lo[a] = fminf(lo[a], n[a]), hi[a] = fmaxf(hi[a], n[a]);
+            }
+            for (int a = 0; a < 2; a++) lo[a] = fmaxf(lo[a], -1), hi[a] = fminf(hi[a], 1);
+            if (hi[0] > lo[0] && hi[1] > lo[1]) cover_sum += (hi[0] - lo[0]) * (hi[1] - lo[1]) / 4;
+        }
+    static int logged;
+    if (smk.nq && !logged++)
+        printf("[fire-smoke] %u smoke puff%s over %u fire%s from %u flame quads (op %u of %u)\n", smk.nq, smk.nq == 1 ? "" : "s", nfire, nfire == 1 ? "" : "s",
+               l->fire_n, at, l->nops);
+    if (hle_d3d_stats && !(hle_d3d_frame_count() % 600) && (smk.nq || last_n))
+        printf("[fire-smoke] frame %u: %u puffs over %u fires (%u tracked), %u flame quads; %.1f us/frame host (+%.1f texture lookup), %.3f screens of overdraw/frame\n",
+               hle_d3d_frame_count(), smk.nq, nfire, track.n, l->fire_n, calls ? 1000 * ms_sum / calls : 0.0, calls ? 1000 * smk.tex_ms / calls : 0.0,
+               calls ? cover_sum / calls : 0.0);
+    last_n = smk.nq;
+    return smk.nq ? at : l->nops;
+}
+/* --fire-smoke: the quads of frame_smoke, on the frame target with the puff texture, alpha blended,
+ * depth tested without writes, soft against the scene when the soft pass ran (soft). The per-draw
+ * state the replayed draws bind (relief, hair, skin, emission, pixel shader, alpha test) is cleared
+ * first, as a draw without any of it. */
+static void smoke_draw(int soft) {
+    static const FrameOp none;
+    renderer_set_target(0, 0);
+    relief_bind(&none, 0, 0, 0);
+    if (hle_d3d_hair.on) hair_bind(&none, 0);
+    if (hle_d3d_char_hair.on || ch_state_set) char_hair_state(0, 0, 0, 0);
+    if (hle_d3d_eyes.on || hle_d3d_cloth.on) mat_bind(&none, 0);
+    else if (hle_d3d_skin.on) skin_bind(&none, 0);
+    const double t0 = now_ms();
+    const uint32_t tex = smoke_tex();   /* here, after the frame's draws before it looked theirs up */
+    smk.tex_ms += now_ms() - t0;
+    if (!tex) return;
+    neon_bind(&none, 0);
+    renderer_set_stage_texture(0, tex);
+    for (int s = 1; s < RENDERER_STAGES; s++) renderer_set_stage_texture((uint32_t)s, 0);
+    renderer_set_pixel_shader(NULL);   /* stage-0 texture x vertex colour */
+    renderer_set_alpha_test(0, 0);
+    const RState rs = {1, 0x302, 0x303, 0x8006, 0, 0x01010101u, 0, 0x203, 0};   /* SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ADD; LEQUAL, no writes */
+    renderer_set_state(&rs);
+    renderer_draw(&smk.vp, RENDERER_DEPTH_TEST | RENDERER_PARTICLE | (soft ? RENDERER_SOFT : 0), smk.v, smk.nq * 4, smk.idx, smk.nq * 6);
+}
 /* --world-lighting: a world or object draw with its recorded view normals through
  * renderer_draw_world_lit, lit by the lights that reach its box (none: drawn plain). */
 static void world_lit_draw(const FrameList *l, const FrameOp *op, uint32_t fl, const RLampLights *p) {
@@ -8359,12 +9098,37 @@ static int frame_sky_stage(const FrameList *l, SkyStage *stage) {
     }
     return sky_classify(ops, l->nops, stage);
 }
+/* --skyline-3d: the 3D skyline's placement for the frame's skyline backdrop draw (sky_city_anchor),
+ * kept while the backdrop's vertex count and end points stay the same (a level's backdrop does not
+ * change: computed once per level, one log line). 1 with a placement. */
+static int frame_city_anchor(const FrameList *l, const FrameOp *op, SkyCityAnchor *out) {
+    static SkyCityAnchor anchor;
+    static uint32_t key[7];
+    static int have;
+    const RVertex *v = l->v + op->first_vertex;
+    uint32_t k[7] = {op->nv};
+    if (op->nv < 3) return 0;
+    memcpy(&k[1], v[0].tex[2], 12);
+    memcpy(&k[4], v[op->nv - 1].tex[2], 12);
+    if (memcmp(k, key, sizeof k)) {
+        memcpy(key, k, sizeof k);
+        have = sky_city_anchor(v, op->nv, &anchor);
+        if (have)
+            printf("[skyline-3d] backdrop of %u vertices: centre (%.0f, %.0f), ground %.0f, radius %.0f, height %.0f; city scaled %.2f across\n", op->nv,
+                   anchor.centre[0], anchor.centre[1], anchor.centre[2], anchor.radius, anchor.height, anchor.radius / SKY3D_REF_RADIUS);
+        else
+            printf("[skyline-3d] backdrop of %u vertices too small for the city: the flat skyline stays\n", op->nv);
+    }
+    if (have) *out = anchor;
+    return have;
+}
 /* --sky-hd: the frame's sky stage (sky_classify over its back-buffer operations) and, with a dome,
  * the procedural sky that replaces dome and cap (sky_build: the dome's palette, camera and lit
  * colour, the cap, the title's rain layers eased in and out over about a second, c_vSunDir, the
  * title's clock) and the skyline's windows and haze (line, when the skyline draw kept its world
- * positions). Returns 1 with a sky to draw. */
-static int frame_sky(const FrameList *l, SkyStage *stage, RSky *sky, RSkyline *line, int *has_line) {
+ * positions) or, with --skyline-3d, the 3D skyline in place of that draw (city, from the skyline draw's
+ * camera and frame_city_anchor). Returns 1 with a sky to draw. */
+static int frame_sky(const FrameList *l, SkyStage *stage, RSky *sky, RSkyline *line, int *has_line, RSkyline3d *city, int *has_city) {
     static uint32_t fallback_frames;
     static float rain;
     rain += ((l->sky_rain ? 1.0f : 0.0f) - rain) * 0.05f;
@@ -8380,6 +9144,12 @@ static int frame_sky(const FrameList *l, SkyStage *stage, RSky *sky, RSkyline *l
     if (!sky_build(pal, l->sky_view, l->sky_proj, shade, clouds, rain, l->has_sun ? l->sun : NULL, seconds, sky)) return 0;
     *has_line = stage->skyline >= 0 && l->ops[stage->skyline].sky_world;
     if (*has_line) sky_skyline_build(pal, shade, rain, seconds, line);
+    /* --skyline-3d: in place of the backdrop, from its camera (the skyline draw's matrices) */
+    *has_city = 0;
+    SkyCityAnchor an;
+    if (*has_line && hle_d3d_sky.city && l->has_line_cam && l->line_cam_op == (uint32_t)stage->skyline && renderer_skyline3d_on() &&
+        frame_city_anchor(l, &l->ops[stage->skyline], &an))
+        *has_city = sky_city_build(&an, pal, shade, l->line_view, l->line_proj, rain, seconds, city);
     static int logged;
     if (!logged++)
         printf("[sky] sky stage: dome op %d, cap %d, skyline %d%s, far glows %d x %d; dome and cap replaced by the procedural sky (moon %s)\n",
@@ -8547,6 +9317,35 @@ static void frame_fg(const FrameList *l, DepthFit *df, int bars, RFrameGen *g) {
     prev_bars = bars;
 }
 
+/* --motion-blur: the frame's renderer_motion_blur parameters, as frame_fg's but from its own last frame:
+ * the reprojection map from this frame's camera to the last one's, the depth projection and the
+ * viewport; reset on a cut and when the cutscene bars appear or go (no blur across them). */
+static void frame_mb(const FrameList *l, DepthFit *df, int bars, RMotionBlur *g) {
+    static float prev[4][4];
+    static int have_prev, prev_bars, logged;
+    memset(g, 0, sizeof *g);
+    float ab[2] = {0, 0};
+    const uint32_t nf = l->taa_cam ? frame_depth(l, df, ab) : 0;
+    g->depth_a = ab[0];
+    g->depth_b = ab[1];
+    g->strength = hle_d3d_motion_blur.strength;
+    memcpy(g->vp, l->taa_vp, sizeof g->vp);
+    const float (*cam)[4] = anim_interp_options.on ? (const float (*)[4])anim_cam_shown : (const float (*)[4])l->taa_wvp;
+    g->valid = l->taa_cam && have_prev && nf && ab[1] > 0 && !taa_reprojection(cam, (const float (*)[4])prev, g->reproject);
+    const int cut = g->valid && taa_camera_cut((const float (*)[4])g->reproject);
+    g->reset = cut || bars != prev_bars;
+    if (!logged && l->taa_cam) {
+        logged = 1;
+        printf("[motion-blur] camera from %s, viewport %.0f,%.0f %.0fx%.0f; depth projection A %.5f B %.5f\n",
+               l->taa_cam == 1 ? "the world program (c69-c72)" : "the fixed-function view x projection", g->vp[0], g->vp[1], g->vp[2], g->vp[3],
+               ab[0], ab[1]);
+    }
+    if (hle_d3d_stats && g->reset && g->valid) printf("[motion-blur] %s: no blur\n", cut ? "camera cut" : "cutscene bars appear or go");
+    have_prev = l->taa_cam != 0;
+    if (have_prev) memcpy(prev, cam, sizeof prev);
+    prev_bars = bars;
+}
+
 /* --frame-gen: generated frames are presented (the host's framegen_decide and slow-source guard), so
  * the frames build them; readback frames (dumps) always do. */
 static int fg_show;
@@ -8650,6 +9449,294 @@ static void combat_draw(const FrameList *l) {
     renderer_draw(&l->cd_vp, 0, v, nv, ix, ni);
 }
 
+/* --fight-fx: the frame's particles (fightfx_frame) as quads (fight_fx.h ffx_quads) in the 3D scene,
+ * right after the opaque world and its passes: depth tested against it without depth writes, the
+ * dust, drops and pools alpha-blended, then the sparks and flashes adding light; one atlas texture
+ * made at the first use. Plain renderer calls: the 64-bit render helper draws them the same way. */
+static void fightfx_draw(const FrameList *l) {
+    static RVertex v[FFX_MAX * 4];
+    static uint32_t ix[FFX_MAX * 6];
+    static uint32_t *texels;
+    const double t0 = hle_d3d_stats ? now_ms() : 0;
+    const uint64_t key = 0xc0b1a7deb0000011ull;
+    uint32_t tex = renderer_texture_find(key);
+    if (!tex) {
+        if (!texels && (texels = malloc(FFX_TEX_TEXELS * sizeof *texels))) ffx_texture(texels);
+        if (!texels || !(tex = renderer_texture_create(key, RENDERER_TEX_BGRA8, FFX_TEX_SIZE, FFX_TEX_SIZE, FFX_TEX_LEVELS, texels))) return;
+    }
+    const FfxDraw *d = ffx_ring[l->ffx_slot - 1];
+    const int na = ffx_quads(d, l->ffx_alpha, l->cd_wvp, v, ix);
+    const int nb = ffx_quads(d + l->ffx_alpha, l->ffx_n - l->ffx_alpha, l->cd_wvp, v + na * 4, ix + na * 6);
+    for (int k = na * 6; k < (na + nb) * 6; k++) ix[k] += (uint32_t)na * 4;
+    if (!na && !nb) return;
+    renderer_set_target(0, 0);
+    if (ng.active) renderer_set_emission(0, 0, 0, 0);
+    RPixelShader ps;
+    renderer_default_pixel_shader(&ps);
+    renderer_set_pixel_shader(&ps);
+    renderer_set_alpha_test(0, 0);
+    for (uint32_t s = 0; s < RENDERER_STAGES; s++) renderer_set_stage_texture(s, s ? 0 : tex);
+    RState rs;
+    renderer_state_default(&rs);
+    rs.depth_write = 0;
+    rs.blend_enable = 1;
+    rs.blend_src = 0x302;   /* SRC_ALPHA */
+    if (na) {
+        rs.blend_dst = 0x303;   /* ONE_MINUS_SRC_ALPHA */
+        renderer_set_state(&rs);
+        renderer_draw(&l->cd_vp, RENDERER_DEPTH_TEST | RENDERER_PARTICLE, v, (uint32_t)na * 4, ix, (uint32_t)na * 6);
+    }
+    if (nb) {
+        rs.blend_dst = 1;   /* ONE: light added */
+        renderer_set_state(&rs);
+        renderer_draw(&l->cd_vp, RENDERER_DEPTH_TEST | RENDERER_PARTICLE, v, (uint32_t)(na + nb) * 4, ix + na * 6, (uint32_t)nb * 6);
+    }
+    if (hle_d3d_stats) {   /* --stats: the host-side cost of building and submitting them */
+        static double sum;
+        static uint32_t frames, quads;
+        sum += now_ms() - t0;
+        quads += (uint32_t)(na + nb);
+        if (!(++frames % 300)) {
+            printf("[fight-fx] draw: %.1f quads, %.3f ms per frame with particles\n", (double)quads / frames, sum / frames);
+            sum = 0, frames = quads = 0;
+        }
+    }
+}
+
+/* --rain-water, --wet-footprints (rain_water.h): the frame's drips and wet prints, built by
+ * frame_rain_water on the render thread and drawn by rain_water_draw right after the opaque world
+ * through the camera of --fight-fx (cd_wvp, cd_vp): the prints darken the ground (ZERO /
+ * ONE_MINUS_SRC_ALPHA) and add a faint sheen (SRC_ALPHA / ONE), the drips are alpha-blended; depth
+ * tested, no depth writes, plain renderer calls (the 64-bit render helper draws them as well). */
+static struct {
+    FfxDraw drips[RW_DRIP_DRAW_MAX], dark[RW_PRINTS], gloss[RW_PRINTS];
+    int nd, np;
+    RwWalker walk[HLE_CHAR_SLOTS];
+    RwPrints prints;
+    double last_t;
+    double ms;   /* --stats: host time (walk, drips, quads, submit) */
+    uint32_t calls;
+} rwx;
+/* Builds the frame's draws: rain at level (0: none, the prints still fade), puddles: the frame's wet
+ * ground has puddles (the prints soak there). Returns 1 when there is something to draw. */
+static int frame_rain_water(const FrameList *l, float level, int puddles) {
+    rwx.nd = rwx.np = 0;
+    if (!l->has_cd_wvp) return 0;
+    const double t0 = hle_d3d_stats ? now_ms() : 0;
+    static uint32_t fallback_ms;
+    fallback_ms += 17;
+    const double t = (l->has_frame_ms ? l->frame_ms : l->has_clock ? l->clock_ms : fallback_ms) / 1000.0;   /* the title's clock */
+    if (t + 1.0 < rwx.last_t) memset(&rwx.prints, 0, sizeof rwx.prints), memset(rwx.walk, 0, sizeof rwx.walk);   /* the clock started over */
+    rwx.last_t = t;
+    const MatMap *map = mat_cur && mat_cur->map.texels ? &mat_cur->map : NULL;
+    if (hle_d3d_rain_water.footprints) {
+        for (int i = 0; i < HLE_CHAR_SLOTS; i++) {
+            if (!(l->rw_feet_ok >> i & 1)) {
+                rwx.walk[i].valid = 0;
+                continue;
+            }
+            const float *p = l->rw_feet[i];
+            const int soak = puddles && level > 0.5f && rw_puddle(p[0], p[1]) >= RW_PUD_T && !rw_map_covered(map, p[0], p[1], p[2]);
+            rw_walk(&rwx.walk[i], p, soak, t, &rwx.prints);
+        }
+        rwx.np = rw_print_draws(&rwx.prints, t, rwx.dark, rwx.gloss, RW_PRINTS);
+    }
+    static float eye[3];
+    if (l->has_cam) {
+        const float *v = l->cam_view;
+        for (int k = 0; k < 3; k++) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
+    }
+    if (hle_d3d_rain_water.water && level > 0 && mat_cur && mat_cur->ndrips)
+        rwx.nd = rw_drips(mat_cur->drips, mat_cur->ndrips, eye, t, level, rwx.drips, RW_DRIP_DRAW_MAX);
+    if (hle_d3d_stats) {
+        rwx.ms += now_ms() - t0;
+        rwx.calls++;
+        if (!(hle_d3d_frame_count() % 600))
+            printf("[rain-water] frame %u: %d drip quads (%u edges in the level), %d prints (%u laid in the pool); %.1f us/frame host\n", hle_d3d_frame_count(),
+                   rwx.nd, mat_cur ? mat_cur->ndrips : 0, rwx.np, rwx.prints.n, rwx.calls ? 1000 * rwx.ms / rwx.calls : 0.0);
+    }
+    static int logged_d, logged_p;
+    if (rwx.nd && !logged_d++)
+        printf("[rain-water] drips from %u edges of awnings and ledges in the level (the nearest %d within %.0f m)\n", mat_cur->ndrips, RW_DRIP_ACTIVE,
+               (double)RW_DRIP_RANGE);
+    if (rwx.np && !logged_p++) printf("[wet-footprints] first wet prints out of a puddle\n");
+    return rwx.nd || rwx.np;
+}
+/* An atlas (rain_water.h rw_texture) with mips, made once; 0 when it cannot be. */
+static uint32_t rw_tex(int prints) {
+    const uint64_t key = prints ? 0xc0b1a7deb0000013ull : 0xc0b1a7deb0000012ull;
+    uint32_t h = renderer_texture_find(key);
+    if (h) return h;
+    static uint32_t px[FFX_TEX_SIZE * FFX_TEX_SIZE];
+    rw_texture(px, prints);
+    uint32_t levels;
+    uint32_t *chain = texpack_mips(px, FFX_TEX_SIZE, FFX_TEX_SIZE, &levels);
+    if (chain) h = renderer_texture_create(key, RENDERER_TEX_BGRA8, FFX_TEX_SIZE, FFX_TEX_SIZE, levels, chain);
+    free(chain);
+    return h;
+}
+/* One alpha-blended (src, dst) draw of n ffx_quads through the --fight-fx camera (at most
+ * RW_PASS_MAX: --rain-water's drips or --broken-glass's shards). */
+#define RW_PASS_MAX (RW_DRIP_DRAW_MAX > BG_DRAW_MAX ? RW_DRIP_DRAW_MAX : BG_DRAW_MAX)
+static void rw_pass(const FrameList *l, uint32_t tex, const FfxDraw *d, int n, uint32_t src, uint32_t dst) {
+    static RVertex v[RW_PASS_MAX * 4];
+    static uint32_t ix[RW_PASS_MAX * 6];
+    if (n > RW_PASS_MAX) n = RW_PASS_MAX;
+    const int q = n ? ffx_quads(d, n, l->cd_wvp, v, ix) : 0;
+    if (!q || !tex) return;
+    for (uint32_t s = 0; s < RENDERER_STAGES; s++) renderer_set_stage_texture(s, s ? 0 : tex);
+    RState rs;
+    renderer_state_default(&rs);
+    rs.depth_write = 0;
+    rs.blend_enable = 1;
+    rs.blend_src = src;
+    rs.blend_dst = dst;
+    renderer_set_state(&rs);
+    renderer_draw(&l->cd_vp, RENDERER_DEPTH_TEST | RENDERER_PARTICLE, v, (uint32_t)q * 4, ix, (uint32_t)q * 6);
+}
+/* The plain state the port's own world quads draw with (rain_water_draw, bglass_draw): the back
+ * buffer, no material, relief, neon or emission binding, the default pixel shader, no alpha test. */
+static void world_quads_state(void) {
+    static const FrameOp none;
+    renderer_set_target(0, 0);
+    relief_bind(&none, 0, 0, 0);
+    if (hle_d3d_hair.on) hair_bind(&none, 0);
+    if (hle_d3d_char_hair.on || ch_state_set) char_hair_state(0, 0, 0, 0);
+    if (hle_d3d_eyes.on || hle_d3d_cloth.on) mat_bind(&none, 0);
+    else if (hle_d3d_skin.on) skin_bind(&none, 0);
+    neon_bind(&none, 0);
+    if (ng.active) renderer_set_emission(0, 0, 0, 0);
+    RPixelShader ps;
+    renderer_default_pixel_shader(&ps);
+    renderer_set_pixel_shader(&ps);
+    renderer_set_alpha_test(0, 0);
+}
+static void rain_water_draw(const FrameList *l) {
+    const double t0 = hle_d3d_stats ? now_ms() : 0;
+    world_quads_state();
+    if (rwx.np) {
+        const uint32_t tex = rw_tex(1);
+        rw_pass(l, tex, rwx.dark, rwx.np, 0, 0x303);    /* ZERO, ONE_MINUS_SRC_ALPHA: darker */
+        rw_pass(l, tex, rwx.gloss, rwx.np, 0x302, 1);   /* SRC_ALPHA, ONE: the wet sheen */
+    }
+    if (rwx.nd) rw_pass(l, rw_tex(0), rwx.drips, rwx.nd, 0x302, 0x303);
+    if (hle_d3d_stats) rwx.ms += now_ms() - t0;
+}
+
+/* --broken-glass (broken_glass.h): the bottle breaks heard (hle_d3d_bglass_cue, any thread) wait in
+ * bglass_q until the render thread lays them (frame_bglass); the level's scattered glass and those fresh
+ * clusters are built into the frame's shards and glints by frame_bglass and drawn by bglass_draw right
+ * after the opaque world through the --fight-fx camera: the shards alpha-blended, the glints added
+ * (SRC_ALPHA / ONE); depth tested, no depth writes, plain renderer calls (the render helper too). */
+#define BGLASS_CUES_MAX 32
+#define BGLASS_QUEUE 16
+static uint32_t bglass_cue_idx[BGLASS_CUES_MAX];
+static int bglass_ncues;
+static pthread_mutex_t bglass_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { float p[3], raw[3]; } bglass_q[BGLASS_QUEUE];
+static int bglass_nq;
+void hle_d3d_bglass_cues(const uint32_t *index, int n) {
+    bglass_ncues = 0;
+    for (int i = 0; i < n && bglass_ncues < BGLASS_CUES_MAX; i++) bglass_cue_idx[bglass_ncues++] = index[i];
+}
+void hle_d3d_bglass_cue(uint32_t index, const float pos[3]) {
+    int hit = 0;
+    for (int i = 0; i < bglass_ncues && !hit; i++) hit = bglass_cue_idx[i] == index;
+    if (!hit || !hle_d3d_bglass.on) return;
+    pthread_mutex_lock(&bglass_lock);
+    if (bglass_nq < BGLASS_QUEUE) {   /* the audio axes (y up) as the world's (x, z, y) */
+        bglass_q[bglass_nq].p[0] = pos[0], bglass_q[bglass_nq].p[1] = pos[2], bglass_q[bglass_nq].p[2] = pos[1];
+        memcpy(bglass_q[bglass_nq].raw, pos, sizeof bglass_q[bglass_nq].raw);
+        bglass_nq++;
+    }
+    pthread_mutex_unlock(&bglass_lock);
+}
+static struct {
+    FfxDraw shards[BG_DRAW_MAX], glints[BG_DRAW_MAX];
+    int ns, ng;
+    BgFresh fresh;
+    uint32_t level;   /* the maps' load (MatPending gen) the fresh glass belongs to: a new one starts over */
+    double last_t;
+    LampSprite spr[LAMP_FRAME_SPRITES];
+    BgLight lights[BG_LIGHTS];
+    int nl;
+    double ms;   /* --stats: host time (lights, shards, quads, submit) */
+    uint32_t calls, breaks;
+} gx;
+/* Builds the frame's draws. Returns 1 when there is something to draw. */
+static int frame_bglass(const FrameList *l) {
+    gx.ns = gx.ng = 0;
+    if (!l->has_cd_wvp) return 0;
+    const double t0 = hle_d3d_stats ? now_ms() : 0;
+    static uint32_t fallback_ms;
+    fallback_ms += 17;
+    const double t = (l->has_frame_ms ? l->frame_ms : l->has_clock ? l->clock_ms : fallback_ms) / 1000.0;   /* the title's clock */
+    const uint32_t gen = mat_cur ? mat_cur->gen : 0;
+    if (gx.level != gen || t + 1.0 < gx.last_t) memset(&gx.fresh, 0, sizeof gx.fresh);   /* a new level, or the clock started over */
+    gx.level = gen;
+    gx.last_t = t;
+    const MatMap *map = mat_cur && mat_cur->map.texels ? &mat_cur->map : NULL;
+    pthread_mutex_lock(&bglass_lock);
+    for (int i = 0; i < bglass_nq; i++) {
+        float g[3] = {bglass_q[i].p[0], bglass_q[i].p[1], 0};
+        if (!bg_ground(map, bglass_q[i].p, &g[2])) continue;   /* no ground under it in the map: none */
+        if (bg_fresh_add(&gx.fresh, g, t)) {
+            gx.breaks++;
+            printf("[broken-glass] a bottle broke at %.2f %.2f %.2f (the sound at %.2f %.2f %.2f, audio axes; frame %u): fresh glass on the ground\n", g[0], g[1],
+                   g[2], bglass_q[i].raw[0], bglass_q[i].raw[1], bglass_q[i].raw[2], hle_d3d_frame_count());
+        }
+    }
+    bglass_nq = 0;
+    pthread_mutex_unlock(&bglass_lock);
+    static float eye[3];
+    if (l->has_smoke_cam) {   /* the scene's camera (recorded for --fire-smoke and --broken-glass) */
+        const float *v = l->smoke_view;
+        for (int k = 0; k < 3; k++) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
+    }
+    /* the lights: the frame's halo quads merged per lamp, the nearest BG_LIGHTS */
+    const uint32_t ns = l->lamp_n < LAMP_FRAME_SPRITES ? l->lamp_n : LAMP_FRAME_SPRITES;
+    memcpy(gx.spr, l->lamp_spr, ns * sizeof *gx.spr);
+    gx.nl = bg_lights_pick(gx.spr, lamp_cluster(gx.spr, ns), eye, gx.lights, BG_LIGHTS);
+    gx.ns = bg_draws(mat_cur ? mat_cur->glass : NULL, mat_cur ? mat_cur->nglass : 0, &gx.fresh, eye, gx.lights, gx.nl, t, gx.shards, gx.glints,
+                     BG_DRAW_MAX, &gx.ng);
+    if (hle_d3d_stats) {
+        gx.ms += now_ms() - t0;
+        gx.calls++;
+        if (!(hle_d3d_frame_count() % 600))
+            printf("[broken-glass] frame %u: %d shards, %d glints, %d lamps (%u places in the level, %u fresh clusters, %u breaks; camera %.1f %.1f %.1f); %.1f us/frame host\n",
+                   hle_d3d_frame_count(), gx.ns, gx.ng, gx.nl, mat_cur ? mat_cur->nglass : 0, gx.fresh.n, gx.breaks, eye[0], eye[1], eye[2],
+                   gx.calls ? 1000 * gx.ms / gx.calls : 0.0);
+    }
+    static uint32_t logged;
+    if (mat_cur && gen != logged && mat_cur->map.texels) {
+        logged = gen;
+        printf("[broken-glass] %u places with broken glass in level %s (the nearest %d within %.0f m drawn)\n", mat_cur->nglass, mat_cur->level,
+               BG_ACTIVE, (double)BG_RANGE);
+    }
+    return gx.ns > 0;
+}
+/* The glass atlas (broken_glass.h bg_texture) with mips, made once; 0 when it cannot be. */
+static uint32_t bglass_tex(void) {
+    const uint64_t key = 0xc0b1a7deb0000031ull;
+    uint32_t h = renderer_texture_find(key);
+    if (h) return h;
+    static uint32_t px[FFX_TEX_SIZE * FFX_TEX_SIZE];
+    bg_texture(px);
+    uint32_t levels;
+    uint32_t *chain = texpack_mips(px, FFX_TEX_SIZE, FFX_TEX_SIZE, &levels);
+    if (chain) h = renderer_texture_create(key, RENDERER_TEX_BGRA8, FFX_TEX_SIZE, FFX_TEX_SIZE, levels, chain);
+    free(chain);
+    return h;
+}
+static void bglass_draw(const FrameList *l) {
+    const double t0 = hle_d3d_stats ? now_ms() : 0;
+    world_quads_state();
+    const uint32_t tex = bglass_tex();
+    rw_pass(l, tex, gx.shards, gx.ns, 0x302, 0x303);   /* SRC_ALPHA, ONE_MINUS_SRC_ALPHA */
+    rw_pass(l, tex, gx.glints, gx.ng, 0x302, 1);       /* SRC_ALPHA, ONE: the glints add light */
+    if (hle_d3d_stats) gx.ms += now_ms() - t0;
+}
+
 /* A mod's menu over the frame (src/hle_modmenu.h): the quads of modmenu_layout in the guest's back
  * buffer pixels, with three textures: white, the game's font atlas and the cover, both decoded
  * from the player's disc (kept on the GPU under their own keys). */
@@ -8750,13 +9837,14 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     static int warned;
     const int mat_map = mat_wanted() ? mat_take() : 0;   /* before the frame is recorded: it may wait for the GPU */
     if (walls_wanted()) wall_take(l);   /* likewise */
-    else if (hle_d3d_volfog.on) mat_poll();   /* --volfog: the ground mist's map */
+    else if (hle_d3d_volfog.on || rw_map_wanted() || bglass_map_wanted()) mat_poll();   /* --volfog: the ground mist's map; --rain-water, --wet-footprints, --broken-glass */
     renderer_begin(l->draws && l->base ? l->base : px, (int)w * 4);
     tp_frame(l->draws);
     tp_budget_frame();
     const int skin_gpu = renderer_skin_on() && !skin_force_cpu;   /* else skin_cpu_fill filled their vertices */
     skin_check_n = 0;
     if (hle_d3d_tri_check) tri_check_frame_begin();
+    else if (tc.installed) tri_check_off();
     anim_stats_frame(l);
     /* --bloom: the scene ends with its last depth-tested back-buffer draw; the HUD, text and menu
      * overlays come after it without depth test (none in a frame of menus or movies: no bloom). The
@@ -8822,6 +9910,7 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
      * the title starts or stops its layers the rain fades in or out by its clock (rain_fade_step);
      * while fading out (no layer ops) it is drawn after the frame's last depth-tested back-buffer
      * draw, where the layers would be. */
+    sheen_known = 0;   /* --wet-chars, --fight-sweat: sent again in every frame (a renderer reset forgets them) */
     static RainFade fade;
     RainLayer layers[RAIN_MAX_LAYERS];
     float scroll[RAIN_MAX_LAYERS][2];
@@ -8883,6 +9972,7 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     /* --lamp-shadows: the same light list again, with the frame's receiver projection. */
     const int lamp_shadow_on = hle_d3d_lamp_shadow.on && renderer_lamp_shadows_on() && l->has_lsh_prj;
     int rt_frame = 0;   /* --rt-shadows: renderer_rt_frame sent (the characters are its casters) */
+    int rt_lamps = 0;   /* --rt-shadows: the lamp shadow lights this frame (renderer_lamp_shadows sent) */
     /* --light-shafts: the same light list (built for it alone too) as cones in the air, in a split of
      * its own right after the lamp, ssao and splash ones (frame_shafts). */
     const int shafts_on = hle_d3d_shafts.on && !hle_d3d_volfog.on && renderer_light_shafts_on();
@@ -8900,16 +9990,7 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
         ls.title_keep = hle_d3d_title_shadow_full != 0;   /* --title-shadow-full: the title's shadow stays under lamps */
         ls.no_walls = !hle_d3d_lamp_shadow.walls;         /* the map may be loaded for --light-walls alone */
         if (k > 0) renderer_lamp_shadows(&ls);
-        /* --rt-shadows: the frame's camera back to the world for the characters' acceleration
-         * structure; the character draws below are flagged RENDERER_RT_CASTER. */
-        RRtFrame rf;
-        /* the renderer is only asked when the option is on (with the helper's cache off, a query
-         * is a synchronous round trip) */
-        if (hle_d3d_rt_shadows.on && rt_shadows_frame(&hle_d3d_rt_shadows, renderer_rt_shadows_on(), k, l->has_ws) &&
-            rt_clip_to_world((const float (*)[4])l->ws_wvp, rf.clip_to_world) == 0) {
-            renderer_rt_frame(&rf);
-            rt_frame = 1;
-        }
+        rt_lamps = k;   /* --rt-shadows: renderer_rt_frame below, after the world shadows */
         static int logged;
         if (!logged++)
             printf("[lamp-shadows] %d of %u lights cast character shadows%s (light projection A %.5g B %.5g)\n", k < 0 ? 0 : k, lp.n,
@@ -8952,11 +10033,23 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     /* --rain-hd splashes: right after it (the same split when both run). */
     RRainSplash rs;
     const uint32_t splash_at = rain && hle_d3d_rain.splash && renderer_rain_splash_on() ? frame_splash(l, &depth, fade.layer, fade.n, &rs) : l->nops;
+    if (splash_at < l->nops && hle_d3d_rain_water.water && hle_d3d_rain.cover) rs.drips = 1;   /* --rain-water: the drip lines under awnings */
     if (splash_at < l->nops) rain_fade_apply(level, NULL, &rs, NULL);
     /* --soft-particles: from the same place (after the occlusion and splashes), the particle draws
      * read the depth of the opaque world. */
+    /* --fire-smoke: at the same place (the smoke reads the depth there too, when the soft pass runs;
+     * the soft pass runs for the smoke alone without --soft-particles, softening only the smoke). */
+    const uint32_t smoke_at = hle_d3d_smoke.on && l->draws ? frame_smoke(l, &depth) : l->nops;
     RSoft so;
-    const uint32_t soft_at = hle_d3d_soft.on && renderer_soft_on() && l->draws ? frame_soft(l, &depth, &so) : l->nops;
+    const uint32_t soft_at = (hle_d3d_soft.on || smoke_at < l->nops) && renderer_soft_on() && l->draws ? frame_soft(l, &depth, &so) : l->nops;
+    /* --fight-fx: after the opaque world (frame_world_end), when the frame has particles and a camera */
+    const uint32_t ffx_at = l->ffx_slot && l->ffx_n && l->has_cd_wvp && l->draws ? frame_world_end(l, NULL) : l->nops;
+    /* --rain-water drips, --wet-footprints: likewise (the prints soak in the wet ground's puddles) */
+    const int rw_any = (hle_d3d_rain_water.water || hle_d3d_rain_water.footprints) && hle_d3d_rain.on && l->draws &&
+                       frame_rain_water(l, rain ? level : 0, rain && hle_d3d_rain.wet && hle_d3d_rain.puddles && renderer_rain_wet_on());
+    const uint32_t rw_at = rw_any ? frame_world_end(l, NULL) : l->nops;
+    /* --broken-glass: likewise */
+    const uint32_t bglass_at = hle_d3d_bglass.on && l->draws && frame_bglass(l) ? frame_world_end(l, NULL) : l->nops;
     /* --rain-hd wet ground: where the 3D scene ends (scene_k: the effects, halos and bloom are
      * drawn by then, so they are reflected too), before any HUD, text or overlay, which the colour
      * it reflects must not hold (the title may draw them before its rain layers). */
@@ -8985,6 +10078,11 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     if (wet && materials_wet_build(&hle_d3d_materials, mat_map, l->cam_view, l->cam_proj, &rw)) {   /* --materials */
         static int logged;
         if (!logged++) printf("[materials] the wet ground takes the surface materials (strength %.2f)\n", rw.materials);
+    }
+    if (wet && hle_d3d_rain_water.water && rw.puddles > 0) {   /* --rain-water: the gutter streams (moving puddle water) */
+        rw.flow = RW_FLOW_STRENGTH;
+        static int logged;
+        if (!logged++) printf("[rain-water] streams along the kerbs in the wet ground (%s)\n", rw.materials > 0 ? "cover and material maps" : "cover map");
     }
     if (wet) rain_fade_apply(level, NULL, NULL, &rw);
     if (!wet && damp && scene_k < l->nops) wet = frame_damp(l, &depth, lights_at < l->nops ? lp.n : 0, signs, nsigns, damp_level, &rw);   /* --damp-streets */
@@ -9043,6 +10141,7 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
                 ws_from = from;
                 ws_to = end;
                 renderer_world_shadow(&ws);
+                ws_map_frame = hle_d3d_frame_count();
                 static int logged;
                 if (!logged++)
                     printf("[world-shadows] %u opaque world draws (ops %u-%u) cast along (%.3f %.3f %.3f), %u lamps\n", n, from, end, l->ws_sun[0],
@@ -9054,6 +10153,44 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             float share;
             const float g = renderer_world_shadow_gate(&share);
             printf("[world-shadows] indoor gate %.2f (%.0f%% of the points ahead of the camera under cover)\n", g, 100 * share);
+        }
+    }
+    /* --rt-shadows: the frame's camera back to the world for the characters' acceleration structure
+     * (with lamp shadow lights: the character draws below are flagged RENDERER_RT_CASTER) and, with
+     * --rt-world-shadows, for the world's (the opaque world after the last depth clear, the world
+     * shadows' set, flagged RENDERER_RT_WORLD; the renderer keeps it per level). The renderer is only
+     * asked when the option is on (with the helper's cache off, a query is a synchronous round trip).
+     * --rt-reflections: a frame with wet ground or glass sends both (characters and world) for the
+     * reflections' rays, lamp lights or --rt-world-shadows or not. */
+    uint32_t rtw_from = l->nops, rtw_to = 0;
+    if (hle_d3d_rt_shadows.on) {
+        const int rt_on = renderer_rt_shadows_on();
+        const int lamps = rt_lamps > 0 && rt_shadows_frame(&hle_d3d_rt_shadows, rt_on, rt_lamps, l->has_ws);
+        const int refl = rt_refl_frame(&hle_d3d_rt_shadows, rt_on, wet, l->has_ws) && l->draws;
+        int world = (rt_world_frame(&hle_d3d_rt_shadows, rt_on, l->has_ws) || refl) && l->draws;
+        RRtFrame rf;
+        memset(&rf, 0, sizeof rf);
+        if ((lamps || world || refl) && rt_clip_to_world((const float (*)[4])l->ws_wvp, rf.clip_to_world) == 0) {
+            if (world) {
+                const uint8_t *kind;
+                const uint32_t end = frame_world_end(l, &kind);
+                world = end < l->nops;
+                if (world) {
+                    uint32_t from = 0;
+                    for (uint32_t i = 0; i <= end; i++)
+                        if (kind[i] == SSAO_OP_CLEAR) from = i + 1;
+                    rtw_from = from;
+                    rtw_to = end;
+                }
+            }
+            if (lamps || world || refl) {
+                rf.world = (uint32_t)world;
+                rf.refl = (uint32_t)refl;
+                rf.level = __atomic_load_n(&level_gen, __ATOMIC_ACQUIRE);
+                memcpy(rf.wvp, l->ws_wvp, sizeof rf.wvp);
+                renderer_rt_frame(&rf);
+                rt_frame = lamps || refl;
+            }
         }
     }
     /* --cutscene-dof: at the filmic anchor, while the cutscene letterbox bars show (found here also
@@ -9098,6 +10235,32 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
         if (op->kind == OP_DRAW && dof_scene_draw(!op->target_c && !op->target_z, (op->draw_flags & RENDERER_DEPTH_TEST) != 0, op->rain,
                                                   is_bar && is_bar[i], op->cam3d != 0, dofp.weight > 0))
             filmic_k = k;
+    }
+    /* --lens-flares, --hit-impact (cam_fx.h): at the filmic anchor's place (its rule, with or without the
+     * filmic look), after it; none in a frame without a 3D scene, or with nothing to do. */
+    uint32_t camfx_k = l->nops;
+    const RCamFx *cfx = &l->camfx;
+    if (renderer_camfx_on() && l->draws && (cfx->streaks > 0 || cfx->ca > 0 || cfx->shake[0] != 0 || cfx->shake[1] != 0))
+        for (uint32_t k = 0; k < l->nops; k++) {
+            const uint32_t i = ord ? ord[k] : k;
+            const FrameOp *op = &l->ops[i];
+            if (op->kind == OP_DRAW && dof_scene_draw(!op->target_c && !op->target_z, (op->draw_flags & RENDERER_DEPTH_TEST) != 0, op->rain,
+                                                      is_bar && is_bar[i], op->cam3d != 0, dofp.weight > 0))
+                camfx_k = k;
+        }
+    /* --motion-blur: at the filmic anchor's place, before it (the scene's last
+     * back-buffer draw through the 3D camera or a rain layer: the HUD, text and bars come after it). */
+    uint32_t mb_k = l->nops;
+    RMotionBlur mbp;
+    if (hle_d3d_motion_blur.on && renderer_motion_blur_on() && l->draws) {
+        for (uint32_t k = 0; k < l->nops; k++) {
+            const uint32_t i = ord ? ord[k] : k;
+            const FrameOp *op = &l->ops[i];
+            if (op->kind == OP_DRAW && dof_scene_draw(!op->target_c && !op->target_z, (op->draw_flags & RENDERER_DEPTH_TEST) != 0, op->rain,
+                                                      is_bar && is_bar[i], op->cam3d != 0, dofp.weight > 0))
+                mb_k = k;
+        }
+        if (mb_k < l->nops) frame_mb(l, &depth, is_bar != NULL, &mbp);
     }
     /* --taa: the end of the jittered 3D scene, after its last depth-tested
      * back-buffer draw (not a cutscene bar or a rain layer) and before anything that should see the
@@ -9175,8 +10338,9 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
     SkyStage sst;
     RSky sky;
     RSkyline sline;
-    int sky_line = 0;
-    const int sky_on = hle_d3d_sky.on && renderer_sky_on() && l->draws && frame_sky(l, &sst, &sky, &sline, &sky_line);
+    RSkyline3d scity;
+    int sky_line = 0, sky_city = 0;
+    const int sky_on = hle_d3d_sky.on && renderer_sky_on() && l->draws && frame_sky(l, &sst, &sky, &sline, &sky_line, &scity, &sky_city);
     int rain_done = 0;
     for (uint32_t k = 0; k < l->nops && l->draws; k++) {
         const uint32_t i = ord ? ord[k] : k;
@@ -9194,6 +10358,8 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             renderer_sky(&sky);
         } else if (sky_on && (int32_t)i == sst.cap) {
             /* the procedural sky has its own clouds */
+        } else if (sky_on && sky_city && (int32_t)i == sst.skyline) {
+            renderer_skyline3d(&op->vp, &scity);   /* --skyline-3d: the 3D city in place of the flat backdrop */
         } else {
             tex_race_skip = 0;
             if (op->prev_mark) renderer_prev_frame_mark();
@@ -9221,9 +10387,10 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             const int chr = i >= chars_from && i <= chars_to && !off && person && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int wsc = i >= ws_from && i <= ws_to && !off && !person && ssao_opaque_draw(off, op->draw_flags, op->rs.depth_write);
             const int rtc = rt_frame && !off && person && (op->draw_flags & RENDERER_DEPTH_TEST);   /* --rt-shadows: a caster */
+            const int rtw = i >= rtw_from && i <= rtw_to && !off && !person && ssao_opaque_draw(off, op->draw_flags, op->rs.depth_write);   /* --rt-world-shadows */
             const uint32_t fl = (op->draw_flags & ~(is_bar && is_bar[i] ? RENDERER_DEPTH_TEST : 0u)) | (cover ? RENDERER_RAIN_COVER : 0) |
                                 (chr ? RENDERER_CHARACTER : 0) | (wsc ? RENDERER_WORLD_SHADOW : 0) | (op->world_particle ? RENDERER_PARTICLE : 0) |
-                                (rtc ? RENDERER_RT_CASTER : 0);
+                                (rtc ? RENDERER_RT_CASTER : 0) | (rtw ? RENDERER_RT_WORLD : 0);
             const int lit = char_lit && i >= lit_from && i <= lit_to && !off && op->character && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int hat_lit = char_lit && i >= lit_from && i <= lit_to && !off && op->hat && !op->skin && op->wl.first && (op->draw_flags & RENDERER_DEPTH_TEST);
             const int wlit = world_lit && lit_from < l->nops && i >= lit_from && !off && op->wl.first && !hat_lit;
@@ -9232,12 +10399,13 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
             if (hle_d3d_char_hair.on || ch_state_set) char_hair_state(0, 0, char_hair_live() && lit ? char_hair_base_flags() : 0, 0);   /* --char-hair's shading */
             if (hle_d3d_eyes.on || hle_d3d_cloth.on) mat_bind(op, lit);
             else if (hle_d3d_skin.on) skin_bind(op, lit);
+            if (hle_d3d_sheen.wet || hle_d3d_sheen.sweat || sheen_sent) sheen_bind(op, lit || hat_lit);
             if (hle_d3d_tri_check) tri_check_op(l, op, i, skin_gpu);
             if (tex_race_skip)   /* a stage texture changed under the replay (tex_race.h): drawn again next frame */
                 tex_race_skipped++;
             else if (no_prev)
                 ;
-            else if (soft_at < l->nops && i > soft_at && op->particle)
+            else if (hle_d3d_soft.on && soft_at < l->nops && i > soft_at && op->particle)
                 soft_draw(l, op, fl);
             else if (op->skin && skin_gpu)
                 skin_draw(l, op, fl, lit, clp.px, clp.py, wlit ? &clp : NULL);
@@ -9249,6 +10417,7 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
                 world_lit_draw(l, op, fl, &clp);
             else
                 renderer_draw(&op->vp, fl, l->v + op->first_vertex, op->nv, l->idx + op->first_index, op->ni);
+            if (l->paint_slot && !tex_race_skip && !no_prev) paint_draw(l, i, op, fl);   /* --fresh-paint: after a wet tag's quad */
             if (sky_on && sky_line && !tex_race_skip && (int32_t)i == sst.skyline)
                 renderer_skyline(&op->vp, l->v + op->first_vertex, op->nv, l->idx + op->first_index, op->ni, &sline);
         }
@@ -9259,14 +10428,20 @@ static int render_frame_ops(const FrameList *l, const uint32_t *px, uint32_t w, 
         if (i == shaft_at) renderer_light_shafts(&shp);
         if (i == volfog_at) renderer_volfog(&vf);
         if (i == soft_at) renderer_soft(&so);
+        if (i == ffx_at) fightfx_draw(l);   /* --fight-fx: after the opaque world and its passes */
+        if (i == rw_at) rain_water_draw(l);   /* --rain-water, --wet-footprints: likewise */
+        if (i == bglass_at) bglass_draw(l);     /* --broken-glass: likewise */
+        if (i == smoke_at) smoke_draw(soft_at == smoke_at);
         if (k == taa_k) renderer_taa(&taa);
         if (k == split) renderer_bloom();
         if (k == wet_k) renderer_rain_wet(&rw);
         if (k == rain_k && !rain_done++) renderer_rain(&rr);
+        if (k == mb_k) renderer_motion_blur(&mbp);
         if (k == filmic_k) {
             if (dofp.weight > 0) renderer_dof(&dofp);
             renderer_filmic();
         }
+        if (k == camfx_k) renderer_camfx(cfx);   /* after the filmic look: on its graded scene */
         if (k == fg_k) renderer_frame_gen(&fgp);
         if (k == hdr_k) renderer_hdr_scene();
         if (k == fg_end_k && fg_k < l->nops) {
@@ -9502,10 +10677,12 @@ static void host_stats(double render, double present, uint32_t draws, const Fram
     }
     if (hle_d3d_gpu_skin.on && renderer_skin_on()) {
         float gms;
-        uint32_t sd, sv;
+        uint32_t sd, sv, nd, nvx, np;
         renderer_skin_stats(&gms, &sd, &sv);
-        printf("[stats] swap %u: gpu skinning: %u draws, %u vertices in the last frame, device %.3f ms (pre-pass), host %.3f ms/frame (jobs, weld tables)\n",
-               sw, sd, sv, gms, skin_host_ms / frames);
+        renderer_vsh_native_stats(&nd, &nvx, &np);
+        printf("[stats] swap %u: gpu skinning: %u draws, %u vertices in the last frame (native: %u draws, %u vertices, %u pipelines), "
+               "device %.3f ms (pre-pass), host %.3f ms/frame (jobs, weld tables)\n",
+               sw, sd, sv, nd, nvx, np, gms, skin_host_ms / frames);
     }
     if (hle_d3d_char_hair.on && hss.frames) {   /* --char-hair: hair shells (this window) */
         printf("[stats] swap %u: char-hair: %.1f characters with shells, %.1f layers, %.0f shell vertices per frame (%u shell draws in the last "
@@ -9750,6 +10927,7 @@ void hle_d3d_service(void) {
         clear_parity_check(&ops, px, w, h);
         tex_race_frame = seq;
         if (ops.nskin && !renderer_skin_on()) skin_cpu_fill(&ops);   /* recorded before the renderer said it cannot */
+        lamp_flicker_halos(&ops);   /* --lamp-flicker */
         hstat_end = (RendererTiming){0};
         hstat_end.gpu_busy_ms = hstat_end.upload_ms = hstat_end.pipeline_ms = -1;   /* unless the renderer runs */
         hstat_valid = 0;

@@ -32,6 +32,8 @@
 #define AI_BRAIN_STRIDE 0x2d0u
 
 int combat_debug_on;
+void (*combat_debug_contact_cb)(uint32_t contact, int weapon);
+void (*combat_debug_damage_cb)(uint32_t target, int amount);
 
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, (const void *)(uintptr_t)a, 4); return v; }
 static uint8_t rd8(uint32_t a) { return *(const uint8_t *)(uintptr_t)a; }
@@ -324,18 +326,21 @@ static void contact(uint32_t att, uint32_t c, const char *what) {
 static void on_contact(WarpFrame *f) {
     const uint32_t c = rd32(f->esp + 4);
     if (c && rd32(c + 4) && rd32(c + 0x34) && human_index(rd32(c + 0x30)) >= 0) contact(f->ecx, c, "parts");
+    if (combat_debug_contact_cb) combat_debug_contact_cb(c, 0);
 }
 
 static void on_wcontact(WarpFrame *f) {
     const uint32_t c = rd32(f->esp + 4);
     /* The contact's first word is the weapon: the attacker is the body being tested. */
     if (c && rd32(c + 4) && rd32(c + 0x34) && human_index(rd32(c + 0x30)) >= 0) contact(testing, c, "weapon");
+    if (combat_debug_contact_cb) combat_debug_contact_cb(c, 1);
 }
 
 static void on_damage(WarpFrame *f) {
     const uint32_t t = rd32(f->esp + 4), src = rd32(f->esp + 0xc);
     printf("[combat] damage s=%u h#%d amount %d from h#%d health %d\n", step_now(), human_index(t), (int)rd32(f->esp + 8), human_index(src),
            health_of(t));
+    if (combat_debug_damage_cb) combat_debug_damage_cb(t, (int)rd32(f->esp + 8));
 }
 
 static int brain_index(uint32_t b) {

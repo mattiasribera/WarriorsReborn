@@ -53,4 +53,16 @@ int sim60_parse_arg(const char *arg, int *enabled);
  * 60 Hz world is active (also kept in hle_sim60_active). */
 int hle_sim60_install(int enabled);
 extern int hle_sim60_active;
+/* --camera-shake SCALE (0-2, default 1 = the title untouched, nothing written): multiplies the
+ * camera shake offset (Cam_ICamera FUN_00037330: sprint footfalls, landings, hits and finishers).
+ * Works at 30 Hz and with --sim60. Returns 1 when ARGV[*i] is the option (consuming its value,
+ * *i advanced), -1 when it is malformed, 0 when it is another option. */
+#define CAMSHAKE_MIN 0.0f
+#define CAMSHAKE_MAX 2.0f
+int camshake_parse_arg(int argc, char **argv, int *i, float *scale);
+/* Writes the scale (a gate at 0x376c7 and a cave at 0x10fd0, byte-checked as a whole); a scale of
+ * exactly 1 writes nothing. Returns the number of patches written. */
+int camshake_apply(float scale, intptr_t bias, char *report, size_t cap);
+int hle_camshake_install(float scale);
+
 #endif

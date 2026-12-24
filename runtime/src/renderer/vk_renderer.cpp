@@ -74,6 +74,8 @@
 #include "pipe_cache.h"
 #include "vk_caps.h"
 #include "../rt_shadows.h"
+#include "../skyline3d.h"
+#include "../shadow_pcss.h"
 extern "C" {
 #include "../fps_overlay.h"
 #include "../gamma_ramp.h"
@@ -119,6 +121,9 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount
 #include "bloom_down_frag.h"
 #include "bloom_up_frag.h"
 #include "bloom_comp_frag.h"
+#include "camfx_pre_frag.h"
+#include "camfx_blur_frag.h"
+#include "camfx_frag.h"
 #include "filmic_frag.h"
 #include "filmic_ae_frag.h"
 #include "exposure_frag.h"
@@ -132,6 +137,9 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount
 #include "dof_comp_frag.h"
 #include "dof_comp_ms_frag.h"
 #include "dof_copy_frag.h"
+#include "mblur_frag.h"
+#include "mblur_ms_frag.h"
+#include "mblur_copy_frag.h"
 #include "gamma_frag.h"
 #include "output_frag.h"
 #include "output_hdr_frag.h"
@@ -140,6 +148,8 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount
 #include "sky_vert.h"
 #include "sky_frag.h"
 #include "skyline_frag.h"
+#include "skyline3d_vert.h"
+#include "skyline3d_frag.h"
 #include "ssao_ao_frag.h"
 #include "ssao_ao_ms_frag.h"
 #include "ssao_blur_frag.h"
@@ -223,7 +233,13 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount
 #include "geom_lit_hair_mat_rt_frag.h"
 #include "geom_lit_relief_hair_mat_rt_frag.h"
 #include "rt_verts_comp.h"
+// --rt-reflections: the wet pass's trace with ray queries (Vulkan 1.2 SPIR-V)
+#include "wet_rt_frag.h"
+#include "wet_ms_rt_frag.h"
+#include "wet_cover_rt_frag.h"
+#include "wet_cover_ms_rt_frag.h"
 #include "vsh_skin_comp.h"
+#include "vsh_native.h"
 #include "skin_faces_comp.h"
 #include "skin_normals_comp.h"
 #include "taa_resolve_frag.h"
@@ -331,7 +347,7 @@ struct Image {
     int cat = 0;
 };
 
-enum OpKind { OP_CLEAR, OP_DRAW, OP_GLASS, OP_BLOOM, OP_RAIN, OP_SSAO, OP_SPLASH, OP_WET, OP_SOFT, OP_FILMIC, OP_SKY, OP_SKYLINE, OP_LAMP, OP_CONTACT, OP_SHAFT, OP_VOLFOG, OP_GRAB, OP_TAA, OP_FG, OP_FG_END, OP_HDR, OP_HDR_END };
+enum OpKind { OP_CLEAR, OP_DRAW, OP_GLASS, OP_BLOOM, OP_RAIN, OP_SSAO, OP_SPLASH, OP_WET, OP_SOFT, OP_MBLUR, OP_FILMIC, OP_CAMFX, OP_SKY, OP_SKYLINE, OP_SKY3D, OP_LAMP, OP_CONTACT, OP_SHAFT, OP_VOLFOG, OP_GRAB, OP_TAA, OP_FG, OP_FG_END, OP_HDR, OP_HDR_END };
 struct Op {
     OpKind kind;
     uint32_t target[2];      // offscreen color and depth surface handles (both 0 = the frame target)
@@ -355,6 +371,7 @@ struct Op {
     uint32_t skin_tex;       // renderer_set_skin: the skin mask (SKIN_SHAPE once lit as a character)
     float relief[4];         // normal strength, specular strength, stage + 4 x flags, baked-light weight
     float eye_open;          // --eyes: renderer_set_eye_open (the material variants' push words 8..11: open, 0, 0, 0)
+    float sheen[4];          // --wet-chars, --fight-sweat: renderer_set_char_sheen (the lit variants' push words 16..19: wet, sweat, 0, 0)
     RGlass glass;            // OP_GLASS
     RSsao ssao;              // OP_SSAO
     RSoft soft;              // OP_SOFT
@@ -643,18 +660,18 @@ struct Overlay {
 // the frame's render pass are separated by the scene marks before them (GP_SCENE: the title's
 // draws, with every per-draw feature: world and character lighting, relief, hair, skin...).
 enum GpPass : uint8_t {
-    GP_SKIN_IN, GP_SKIN, GP_SKIN_NORMALS, GP_SKIN_OUT, GP_PREP, GP_RT_BUILD, GP_TARGETS, GP_COVER, GP_WSHADOW, GP_CHARS, GP_SURF, GP_TAAVEL, GP_SCENE, GP_SOFT, GP_BLOOM, GP_SPLASH, GP_LAMP,
-    GP_CONTACT, GP_AO, GP_SSGI, GP_COMPOSITE, GP_SHAFT, GP_FOG_WALLS, GP_FOG_INJECT, GP_FOG_INTEG, GP_FOG_COMP, GP_WET, GP_FILMIC, GP_GLASS,
-    GP_GRAB, GP_TAA, GP_FSR3_MASK, GP_FSR3_PREP, GP_FSR3_PYR, GP_FSR3_SC, GP_FSR3_REACT, GP_FSR3_INSTAB, GP_FSR3_ACC, GP_RAIN, GP_SKY, GP_VRS, GP_PREV, GP_DOWNSAMPLE, GP_SHARPEN, GP_FSR, GP_GAMMA, GP_FG, GP_BLIT, GP_COUNT
+    GP_SKIN_IN, GP_SKIN_NATIVE, GP_SKIN, GP_SKIN_NORMALS, GP_SKIN_OUT, GP_PREP, GP_RT_BUILD, GP_RT_WORLD, GP_TARGETS, GP_COVER, GP_WSHADOW, GP_CHARS, GP_SURF, GP_TAAVEL, GP_SCENE, GP_SOFT, GP_BLOOM, GP_SPLASH, GP_LAMP,
+    GP_CONTACT, GP_AO, GP_SSGI, GP_COMPOSITE, GP_SHAFT, GP_FOG_WALLS, GP_FOG_INJECT, GP_FOG_INTEG, GP_FOG_COMP, GP_WET, GP_MBLUR, GP_FILMIC, GP_CAMFX, GP_GLASS,
+    GP_GRAB, GP_TAA, GP_FSR3_MASK, GP_FSR3_PREP, GP_FSR3_PYR, GP_FSR3_SC, GP_FSR3_REACT, GP_FSR3_INSTAB, GP_FSR3_ACC, GP_RAIN, GP_SKY, GP_SKY3D, GP_VRS, GP_PREV, GP_DOWNSAMPLE, GP_SHARPEN, GP_FSR, GP_GAMMA, GP_FG, GP_BLIT, GP_COUNT
 };
 static const char *const gp_name[GP_COUNT] = {
-    "skinning inputs", "skinning programs", "skinning normals", "skinning copies", "light updates", "rt build", "title targets (shadow maps)",
+    "skinning inputs", "skinning programs (native)", "skinning programs", "skinning normals", "skinning copies", "light updates", "rt build", "rt world build", "title targets (shadow maps)",
     "rain cover", "world shadows", "character mask",
     "sssr surfaces", "taa velocity", "scene draws", "soft particles", "bloom", "rain splashes", "lamp lights",
     "contact shadows", "ambient occlusion", "bounce light (ssgi)", "light/ao composite", "light shafts", "fog light walls", "fog inject",
-    "fog integrate", "fog composite", "wet/damp ground", "filmic/exposure/dof", "hud glass", "history grab",
+    "fog integrate", "fog composite", "wet/damp ground", "motion blur", "filmic/exposure/dof", "lens flares/impact", "hud glass", "history grab",
     "taa resolve", "fsr3 masks", "fsr3 prepare inputs", "fsr3 shading pyramid", "fsr3 shading change", "fsr3 reactivity",
-    "fsr3 luma instability", "fsr3 accumulate", "rain", "sky", "vrs rate image", "frame history", "downsample", "sharpen", "fsr", "gamma", "frame generation", "present blit"};
+    "fsr3 luma instability", "fsr3 accumulate", "rain", "sky", "3d skyline", "vrs rate image", "frame history", "downsample", "sharpen", "fsr", "gamma", "frame generation", "present blit"};
 const uint32_t GP_MAX_MARKS = 160;
 struct GpuProf {
     VkQueryPool pool[3] = {};   // per frame slot (MAX_FRAMES_IN_FLIGHT)
@@ -713,6 +730,29 @@ struct Bloom {
 // a 2x2x2 LUT keeps the descriptor sets complete).
 const int AE_GRID_W = 32, AE_GRID_H = 18;
 const int AE_SLOTS = 3;   // frame slots (MAX_FRAMES_IN_FLIGHT)
+// Camera effects at the scene's end (RendererConfig.camfx, renderer_camfx; src/cam_fx.h): the copy of
+// the resolved scene (src), with the streaks two ping-pong images at 1/4 x 1/8 of the size (st, one
+// framebuffer each in st_pass), the descriptor sets (binding 0 the image read, 1 the streaks for the
+// composite) and the prefilter, blur and composite pipelines (push constants: CamFxPush).
+const int CAMFX_BLUR_PASSES = 4;   // strides 1, 4, 16, 64 (quarter-size texels)
+struct CamFx {
+    bool ok = false, flares = false;
+    Image src;
+    Image st[2];
+    int sw = 0, sh = 0;
+    VkFramebuffer st_fb[2] = {};
+    VkRenderPass st_pass = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet set_src = VK_NULL_HANDLE, set_st[2] = {}, set_comp = VK_NULL_HANDLE;   // set_src: src in both bindings
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderModule vs = VK_NULL_HANDLE, pre_fs = VK_NULL_HANDLE, blur_fs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkPipeline pre = VK_NULL_HANDLE, blur = VK_NULL_HANDLE, pipe = VK_NULL_HANDLE;
+    RCamFx p{};
+    bool marked = false;     // renderer_camfx called in the frame being recorded
+    uint32_t executed = 0;   // in the last frame
+};
+
 struct Filmic {
     bool ok = false;
     RFilmic p{};   // lut / lut_size cleared after the upload
@@ -995,6 +1035,27 @@ struct Dof {
     uint32_t executed = 0;   // in the last frame
 };
 
+// Motion blur (RendererConfig.motion_blur, renderer_motion_blur): its own split before the filmic
+// anchor's. src: the scene copied (the frame's pass ended, the colour resolved), out: the gathered
+// result at the internal size, drawn back into the frame by the copy pipeline; one set layout (0 the
+// depth, 1 src, 2 the TAA velocity target or src without it, 3 out), the blur set (reads 0-2) and
+// the copy set (reads 3), and shaders/mblur.frag's push constants (MblurPush).
+struct MBlur {
+    bool ok = false;
+    Image src, out;
+    VkRenderPass out_pass = VK_NULL_HANDLE;
+    VkFramebuffer out_fb = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE, copy_set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE, copy_layout = VK_NULL_HANDLE;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, copy_fs = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE, copy_pipe = VK_NULL_HANDLE;
+    bool marked = false;     // renderer_motion_blur called in the frame being recorded
+    RMotionBlur p{};         // its argument
+    uint32_t executed = 0;   // in the last frame
+};
+
 // Procedural rain (RendererConfig.rain, renderer_rain): two pipelines in the main pass (full-target
 // triangle at the slice's depth, depth test, no depth write; push constants: RainPush): pipe blends
 // the flat colour and veil by alpha, lit brightens what is behind a streak (DST_COLOR / ONE); and
@@ -1022,6 +1083,18 @@ struct Sky {
     std::vector<RSky> list;        // the frame being recorded
     std::vector<RSkyline> lines;
     uint32_t executed = 0, lines_executed = 0;   // in the last frame
+    // --skyline-3d (RendererConfig.skyline3d): the city mesh (src/skyline3d.h; vertices, then 32-bit
+    // indices from city_index_offset), built once at sky_init, and its pipeline (skyline3d.vert/.frag,
+    // depth test and writes, opaque).
+    bool city_ok = false;
+    VkPipelineLayout city_layout = VK_NULL_HANDLE;
+    VkShaderModule city_vs = VK_NULL_HANDLE, city_fs = VK_NULL_HANDLE;
+    VkPipeline city = VK_NULL_HANDLE;
+    Buffer city_mesh;
+    VkDeviceSize city_index_offset = 0;
+    uint32_t city_indices = 0;
+    std::vector<RSkyline3d> cities;   // the frame being recorded
+    uint32_t city_executed = 0;
 };
 
 // Ambient occlusion (RendererConfig.ssao, renderer_ssao): two R16G16 images (occlusion, view depth)
@@ -1241,6 +1314,7 @@ struct LampShadowGpu {   // shaders/geom.frag LampShadows (std430)
     float rt[4];         // --rt-shadows: 1 = trace this frame, the frame's light jitter (unit disk), the light's size
     float rt_row[3][4];  // --rt-shadows: clip (x, y, w, 1) -> world (renderer_rt_frame)
     float rt_vp[4];      // --rt-shadows: the scene's viewport: x0, y0, 1 / width, 1 / height (target pixels; 0: unknown)
+    float rtw[4];        // --rt-world-shadows: 1 = the world is in the structure this frame (its rays block the lights)
 };
 struct LampShadow {
     bool ok = false;
@@ -1285,6 +1359,36 @@ struct Rt {
     std::vector<RtDrawRange> ranges;
     RtBlasInput in{};
     uint32_t casters = 0, logged = 0;
+    // --rt-world-shadows (RendererConfig.rt_world_shadows, RRtFrame.world; rt_shadows.h RtWorldCache):
+    // the world's bottom level, built from the kept meshes when they change, the second instance of
+    // every slot's top level (mask 2; the characters' is mask 1). A replaced structure and the build's
+    // inputs are freed once the frames that may use them have completed (retired).
+    bool world_ok = false;            // asked for (RendererConfig.rt_world_shadows) and set up
+    RtWorldCache world{};
+    Buffer wblas_buf;                 // the world structure in use
+    VkAccelerationStructureKHR wblas = VK_NULL_HANDLE;
+    uint32_t wtris = 0;
+    bool wbuild = false;              // a build staged by rt_prepare, recorded by rt_world_record
+    Buffer wnew_buf, wpos, widx, wscratch;
+    VkAccelerationStructureKHR wnew = VK_NULL_HANDLE;
+    uint32_t wnew_tris = 0, wnew_nv = 0;
+    struct Retired {
+        Buffer buf;
+        VkAccelerationStructureKHR as;
+        uint64_t at;
+    };
+    std::vector<Retired> retired;
+    bool world_trace = false;         // the world is in this frame's top level
+    bool chars_failed = false;        // the characters' structure could not be grown this frame
+    uint32_t ninst = 0;               // instances in this frame's top level
+    uint32_t wbuilds = 0, wlevel_builds = 0;
+    std::vector<float> wtmp;          // a joining mesh's world positions
+    // --rt-reflections (RendererConfig.rt_reflections, RRtFrame.refl; docs/RT_REFLECTIONS.md): the
+    // wet pass's trace continues its SSSR rays as ray queries against the slot's top level.
+    int refl_reason = RT_REFL_NOT_ASKED;   // rt_refl_decide at wet_init
+    bool refl_ok = false;                  // on: the wet pass has its ray-query trace (Wet.trace_rt)
+    bool refl_trace = false;               // this frame's wet trace casts rays (rt_prepare)
+    uint32_t refl_frames = 0;              // frames traced so far (the first one is logged)
 };
 // The level's wall map (renderer_lamp_wall_map, light-walls.md): an
 // R16G16_UINT image (a 1x1 empty one until a level's) at set 0, binding 8 of every geometry pipeline
@@ -1314,9 +1418,11 @@ struct WorldShadowGpu {   // shaders/geom.frag WorldShadow (std430)
     float lampk[4];       // lamp keep
     float lamp[RENDERER_WORLD_SHADOW_LAMPS][4];   // world xyz, radius
     float lrow[3][4];     // world -> map NDC x, y, depth (the indoor gate)
-    float gin[4];         // dt (s), snap, clearance, 0
-    float gfwd[4];        // the camera's view direction along the ground (x, y)
+    float gin[4];         // dt (s), snap, clearance, --shadow-pcss: penumbra texels per unit of map depth (0: off)
+    float gfwd[4];        // the camera's view direction along the ground (x, y), --shadow-pcss: the widest penumbra (texels)
     float gate[4];        // level, covered share: written by the gate (shaders/world_shadow_gate.comp) only
+    float rt[4];          // --rt-world-shadows: 1 = sun rays this frame, the sun's cone (radians), the frame's jitter (unit disk)
+    float sun[4];         // towards the sun or moon (world, unit), the rays' length (world units)
 };
 struct WorldShadow {
     bool ok = false;
@@ -1416,6 +1522,7 @@ struct SkinLit {
     VkShaderModule mat_fs[4] = {};  // --eyes, --cloth: the material variants, by the same index
     uint32_t mat_executed = 0;      // material draws in the last frame
     float eye_open = 1;             // --eyes: renderer_set_eye_open's current value
+    float sheen[2] = {};            // --wet-chars, --fight-sweat: renderer_set_char_sheen's current wet, sweat
 };
 const uint32_t SKIN_SHAPE = 1u << 28;
 // 5 skin, 6 relief and skin, 7 hair and skin, 8 relief, hair and skin
@@ -1562,6 +1669,15 @@ struct Wet {
     VkPipeline surf_pipe = VK_NULL_HANDLE;
     bool surf_live = false;      // the surfaces hold this frame's draws
     uint32_t surf_executed = 0;  // material draws in the last frame's surface pass
+    // --rt-reflections (Rt.refl_ok): the trace again from wet.frag's -DRT_REFL build, with the slot's
+    // top level of --rt-shadows at set 1 (set 2 with the rain cover map) binding 0; one set per frame
+    // slot (the slot's structure never changes after rt_create), written at wet_create.
+    VkDescriptorSetLayout rt_set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool rt_pool = VK_NULL_HANDLE;
+    VkDescriptorSet rt_set[MAX_FRAMES_IN_FLIGHT_RT]{};
+    VkPipelineLayout rt_layout = VK_NULL_HANDLE;
+    VkShaderModule rt_fs = VK_NULL_HANDLE;
+    VkPipeline trace_rt = VK_NULL_HANDLE;
 };
 
 // Rain cover map (RendererConfig.rain_cover, renderer_rain_cover): the D16 map, its depth-only render
@@ -1652,6 +1768,7 @@ struct SkinSlot {
     bool stamped = false;   // its last frame wrote both timestamps
     VkDeviceSize off[10] = {}, len[10] = {}, staged = 0;
 };
+struct NativeBuild;   // --vsh-native: a translated pipeline being built
 struct Skin {
     bool ok = false;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
@@ -1675,6 +1792,17 @@ struct Skin {
     uint32_t nfaces = 0, nparts = 0, nverts = 0;   // device-local faces, sums, vertices of the frame
     std::vector<uint32_t> dst;      // per job: its first vertex in the frame (out_vertex: in the device buffer)
     std::vector<uint8_t> prev;      // per job: 1 = --taa's run with last frame's constants (not copied to the frame)
+    // --vsh-native (src/renderer/vsh_native.h): the vertex programs translated to their own
+    // compute pipeline, one per program and vertex layout (vsh_native_key -> index into native;
+    // index 0 and a program not translated: the interpreter, k.skin). nat: per job, its index.
+    // With pipeline_async a pipeline is built on its own thread (builds; NATIVE_PENDING in
+    // native_at meanwhile, the interpreter runs the draws), else on the render thread.
+    static constexpr uint16_t NATIVE_PENDING = 0xFFFF;
+    std::unordered_map<uint64_t, uint16_t> native_at;
+    std::vector<VkPipeline> native = std::vector<VkPipeline>(1, VK_NULL_HANDLE);
+    std::vector<uint16_t> nat;
+    std::vector<NativeBuild *> builds;
+    uint32_t rec_native_draws = 0, rec_native_vertices = 0;
     size_t last_job = 0;            // the job of the last renderer_draw_skinned
     std::vector<uint32_t> ndst;     // per normal job: likewise
     std::unordered_map<const void *, uint32_t> prog_at;   // instruction words already copied this frame
@@ -1859,7 +1987,9 @@ struct State {
     GpuProf gp;
     Bloom bloom;
     Filmic filmic;
+    CamFx camfx;
     Dof dof;
+    MBlur mb;
     Taa taa;
     FrameGen fg;
     Rain rain;
@@ -2917,7 +3047,7 @@ int create_targets() {
     const bool ms = s.samples != VK_SAMPLE_COUNT_1_BIT;
     s.quad_base = ms || s.ow != s.w || s.oh != s.h;
     s.depth_sampled = false;
-    if (cfg.ssao || cfg.rain || cfg.damp || (cfg.sssr > 0 && cfg.sssr_glass) || cfg.soft || cfg.lamp || cfg.contact || cfg.shafts || cfg.volfog || cfg.dof || cfg.taa || cfg.frame_gen) {   // ssao, lamp lights, light shafts, volumetric fog, rain splashes, soft particles, the depth of field, TAA and frame generation read the depth target: the format sampled, at this sample count
+    if (cfg.ssao || cfg.rain || cfg.damp || (cfg.sssr > 0 && cfg.sssr_glass) || cfg.soft || cfg.lamp || cfg.contact || cfg.shafts || cfg.volfog || cfg.dof || cfg.taa || cfg.frame_gen || cfg.motion_blur) {   // ssao, lamp lights, light shafts, volumetric fog, rain splashes, soft particles, the depth of field, TAA and frame generation read the depth target: the format sampled, at this sample count
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(s.phys, s.depth_format, &fp);
         VkPhysicalDeviceProperties pp;
@@ -3229,8 +3359,9 @@ bool geom_resources(uint32_t key, uint32_t var) {
         // set 1: the mask in binding 0; lit: set 1 the lights, set 2 the mask
         VkDescriptorSetLayout sets[3] = {s.set_layout, lit ? s.charlit.set_layout : s.set_layout, s.set_layout};
         // --eyes, --cloth: the material variants read one more vec4 (the eyes' openness); lit: the hair
-        // variants read --char-hair's shell words after it (renderer_set_hair_shell; zero without it)
-        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, lit ? 64u : 32u};
+        // variants read --char-hair's shell words after it (renderer_set_hair_shell; zero without it),
+        // and every lit variant --wet-chars / --fight-sweat's words 16..19 (renderer_set_char_sheen)
+        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, lit ? 80u : 32u};
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         li.setLayoutCount = lit ? 3 : 2;
         li.pSetLayouts = sets;
@@ -3301,16 +3432,21 @@ VkPipeline make_geom_pipeline(uint32_t key, uint32_t var, const uint32_t *words,
     // The shape's words, then MASK_CLEAR (constant 37, bloom light mask: see below) and
     // SHADOW_RANGE (constant 38, a float; read only with the shadow word's bit 13); soft particles:
     // SOFT_RGB (constant 39: the fade scales the colour too unless the source factor is SRC_ALPHA).
-    VkSpecializationMapEntry spec_map[SHAPE_WORDS + 3];
+    VkSpecializationMapEntry spec_map[SHAPE_WORDS + 4];
     for (uint32_t i = 0; i < SHAPE_WORDS + 3; i++) spec_map[i] = {i, i * 4, 4};
-    uint32_t spec_data[SHAPE_WORDS + 3];
+    uint32_t spec_data[SHAPE_WORDS + 4];
     memcpy(spec_data, words, sizeof(Shape));
     const uint32_t role = key >> 27 & 7;
     spec_data[SHAPE_WORDS] = role == MASK_CLEAR;
     const float range = cfg.shadow_range > 0 ? cfg.shadow_range : 0.0f;
     memcpy(&spec_data[SHAPE_WORDS + 1], &range, 4);
     spec_data[SHAPE_WORDS + 2] = (key & 31) != VK_BLEND_FACTOR_SRC_ALPHA;
-    VkSpecializationInfo spec{soft ? SHAPE_WORDS + 3 : SHAPE_WORDS + 2, spec_map, soft ? sizeof spec_data : sizeof spec_data - 4, spec_data};
+    // PCSS_SIZE (constant 40, --shadow-pcss's light size; read only with the shadow word's bit 16).
+    const float pcss = cfg.shadow_pcss > 0 ? cfg.shadow_pcss : 0.0f;
+    memcpy(&spec_data[SHAPE_WORDS + 3], &pcss, 4);
+    uint32_t spec_n = soft ? SHAPE_WORDS + 3 : SHAPE_WORDS + 2;
+    if (pcss > 0) spec_map[spec_n++] = {40, (SHAPE_WORDS + 3) * 4, 4};
+    VkSpecializationInfo spec{spec_n, spec_map, sizeof spec_data, spec_data};
     stages[1].pSpecializationInfo = &spec;
     VkVertexInputBindingDescription bind[2] = {{0, sizeof(RVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                                {1, 3 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX}};
@@ -4556,7 +4692,8 @@ void free_surfaces() {
 // compare function, 4-7 the stages bound to a depth surface, 8-11 those of them with 24-bit depth,
 // 12 soft filtering (RendererConfig.shadow_soft), 13 shadow range (RendererConfig.shadow_range), 14
 // lamp shadows (RendererConfig.lamp_shadow, created), 15 world shadows (RendererConfig.world_shadow,
-// created; frame-target draws only);
+// created; frame-target draws only), 16 contact-hardening shadows (RendererConfig.shadow_pcss, with
+// the lamp or world shadows);
 // 0 when no stage samples a depth surface (the function does not split pipelines then).
 uint32_t shadow_word(const uint32_t tex[RENDERER_STAGES], uint32_t func) {
     uint32_t w = 0;
@@ -4567,7 +4704,8 @@ uint32_t shadow_word(const uint32_t tex[RENDERER_STAGES], uint32_t func) {
         if (sf->kind == RENDERER_SURFACE_DEPTH24) w |= 1u << (8 + i);
     }
     return w ? w | (func & 7u) | (cfg.shadow_soft ? 1u << 12 : 0u) | (cfg.shadow_range > 0 ? 1u << 13 : 0u) |
-                   (s.lshadow.ok ? 1u << 14 : 0u) | (s.wshadow.ok && !s.cur_target[0] && !s.cur_target[1] ? 1u << 15 : 0u)
+                   (s.lshadow.ok ? 1u << 14 : 0u) | (s.wshadow.ok && !s.cur_target[0] && !s.cur_target[1] ? 1u << 15 : 0u) |
+                   (cfg.shadow_pcss > 0 && (s.lshadow.ok || s.wshadow.ok) ? 1u << 16 : 0u)
              : 0;
 }
 }  // namespace
@@ -4595,11 +4733,15 @@ static void bloom_init();
 static void bloom_free();
 static void filmic_init();
 static void filmic_free();
+static void camfx_init();
+static void camfx_free();
 static void taa_init();
 static VkImageView chars_post_view();
 static void taa_free();
 static void fg_init();
 static void fg_free();
+static void mblur_init();
+static void mblur_free();
 static void taa_poses();
 static int taa_kept_checking();
 static void ae_collect();
@@ -4645,6 +4787,7 @@ static int rt_init();
 static void rt_free();
 static void rt_prepare(float sx, float sy);
 static void rt_record();
+static void rt_world_record();
 static void skin_init();
 static void skin_free();
 static int skin_upload(VkDeviceSize index_offset);
@@ -4722,8 +4865,10 @@ int renderer_init(int w, int h) {
     bloom_init();     // optional too: without it renderer_bloom is ignored
     chars_init();     // the character mask (before the depth of field, splash and wet ground that read it)
     filmic_init();    // optional too: renderer_filmic (after bloom: it reads a bloom level)
+    camfx_init();     // and renderer_camfx
     taa_init();       // and renderer_taa
     fg_init();        // and renderer_frame_gen (after taa_init: it reads the velocity target)
+    mblur_init();     // and renderer_motion_blur (likewise)
     hdr_init();       // --hdr and --saturation (after fg_init: the HDR pass reads the generated frame)
     cover_init();     // likewise renderer_rain_cover (before the rain, splash and wet ground that read it)
     rain_init();      // likewise renderer_rain
@@ -4747,9 +4892,19 @@ int renderer_init(int w, int h) {
     if (cfg.rt_shadows) {   // --rt-shadows: on, or why not (src/rt_shadows.h)
         char line[256];
         printf("%s\n", rt_shadows_line(line, sizeof line, s.rt.reason, s.name));
+        if (rt_world_line(line, sizeof line, cfg.rt_world_shadows, s.rt.reason)) printf("%s\n", line);
+    }
+    if (cfg.rt_reflections) {   // --rt-reflections: on, or why not (src/rt_shadows.h)
+        const int rr = s.rt.on ? RT_ON : s.rt.reason == RT_ON ? RT_OFF_SETUP : s.rt.reason;
+        s.rt.refl_reason = rt_refl_decide(1, rr, s.wet.ok && s.wet.sssr > 0, s.wet.ok, s.wet.trace_rt != VK_NULL_HANDLE);
+        s.rt.refl_ok = s.rt.refl_reason == RT_REFL_ON;
+        char line[320];
+        if (rt_refl_line(line, sizeof line, s.rt.refl_reason, rr, s.name)) printf("%s\n", line);
     }
     return 0;
 }
+
+static void native_builds_join();
 
 void renderer_shutdown(void) {
     if (s.dev && (cfg.texture_streaming || texture_evictions))
@@ -4759,6 +4914,7 @@ void renderer_shutdown(void) {
     if (s.dev) {
         flush_uploads();
         VKC(vkDeviceWaitIdle, s.dev);
+        native_builds_join(); // before pipe_stop: a native skinning build thread may still use s.pcache
         pipe_stop();   // first: the pre-warm thread reads the resources freed below
         for (FrameSlot &f : s.frames) {
             free_buffer(&f.upload);
@@ -4785,6 +4941,8 @@ void renderer_shutdown(void) {
         overlay_free();
         gp_free();
         filmic_free();
+        camfx_free();
+        mblur_free();
         taa_free();
         fg_free();
         bloom_free();
@@ -4862,6 +5020,7 @@ void renderer_begin(const uint32_t *base, int pitch_bytes) {
     s.normals.clear();
     s.skin.jobs.clear();
     s.skin.prev.clear();
+    s.skin.nat.clear();
     {   // --taa: this frame's poses become the previous ones
         Taa &t = s.taa;
         t.ids_prev.swap(t.ids_now);
@@ -4897,6 +5056,8 @@ void renderer_begin(const uint32_t *base, int pitch_bytes) {
     s.wshadow.marked = false;
     s.bloom.marked = false;
     s.filmic.marked = false;
+    s.camfx.marked = false;
+    s.mb.marked = false;
     s.taa.marked = false;
     s.fg.marked = s.fg.hud_marked = false;
     s.hdr.marked = s.hdr.end_marked = s.hdr.captured = s.hdr.ended = false;
@@ -4915,6 +5076,7 @@ void renderer_begin(const uint32_t *base, int pitch_bytes) {
     s.rain.list.clear();
     s.sky.list.clear();
     s.sky.lines.clear();
+    s.sky.cities.clear();
     for (uint32_t &t : s.cur_tex) t = 0;
     s.cur_alpha[0] = s.cur_alpha[1] = 0;
     renderer_state_default(&s.cur_state);
@@ -5073,6 +5235,7 @@ void renderer_draw(const RViewport *vp, uint32_t flags, const RVertex *v, uint32
     memcpy(op.hair_shell, s.hair.shell, sizeof op.hair_shell);   // --char-hair
     if (!(op.shape & EMIT_SHAPE)) op.skin_tex = s.skinlit.tex;   // --skin: likewise
     op.eye_open = s.skinlit.eye_open;
+    op.sheen[0] = s.skinlit.sheen[0], op.sheen[1] = s.skinlit.sheen[1], op.sheen[2] = op.sheen[3] = 0;
     op.split_depth = see_through_split(op);
     s.verts.add(v, nv);
     s.indices.insert(s.indices.end(), idx, idx + op.index_count);
@@ -5143,6 +5306,10 @@ void renderer_set_hair_shell(float t, float strands, float flags, float lod) {
 uint32_t renderer_hair_shell_count(void) { return s.hair.shells; }
 void renderer_set_skin(uint32_t mask) { s.skinlit.tex = cfg.skin > 0 || cfg.eyes > 0 || cfg.cloth > 0 ? mask : 0; }
 void renderer_set_eye_open(float open) { s.skinlit.eye_open = open > 0 ? (open < 1 ? open : 1) : 0; }
+void renderer_set_char_sheen(float wet, float sweat) {
+    s.skinlit.sheen[0] = wet > 0 ? (wet < 1 ? wet : 1) : 0;
+    s.skinlit.sheen[1] = sweat > 0 ? (sweat < 1 ? sweat : 1) : 0;
+}
 uint32_t renderer_skin_count(void) { return s.skinlit.executed; }
 uint32_t renderer_mat_count(void) { return s.skinlit.mat_executed; }
 
@@ -5163,6 +5330,9 @@ void renderer_rt_frame(const RRtFrame *p) {
     if (!s.rt.on || !p || s.rt.marked) return;
     s.rt.marked = true;
     s.rt.p = *p;
+    if (!s.rt.refl_ok) s.rt.p.refl = 0;   // --rt-reflections not asked for (or not set up)
+    // the world: kept for --rt-world-shadows or this frame's reflections (and only if set up)
+    if (!s.rt.world_ok || !rt_world_wanted(cfg.rt_world_shadows, s.rt.p.refl != 0)) s.rt.p.world = 0;
 }
 int renderer_rt_shadows_on(void) { return s.dev && s.rt.on; }
 static bool wet_material_image(Image *im, int w, int h, const uint16_t *data);   // an R16G16_UINT image
@@ -5301,6 +5471,17 @@ void renderer_skyline(const RViewport *vp, const RVertex *v, uint32_t nv, const 
     s.ops.push_back(op);
 }
 uint32_t renderer_skyline_count(void) { return s.sky.lines_executed; }
+void renderer_skyline3d(const RViewport *vp, const RSkyline3d *p) {
+    if (!s.sky.city_ok || !p || !vp || s.cur_target[0] || s.cur_target[1]) return;
+    Op op{};
+    op.kind = OP_SKY3D;
+    op.vp = *vp;
+    op.push[0] = (uint32_t)s.sky.cities.size();
+    s.sky.cities.push_back(*p);
+    s.ops.push_back(op);
+}
+int renderer_skyline3d_on(void) { return s.dev && s.sky.city_ok; }
+uint32_t renderer_skyline3d_count(void) { return s.sky.city_executed; }
 void renderer_ssao(const RSsao *p) {
     if (!s.ssao.ok || !p || s.ssao.marked || s.cur_target[0] || s.cur_target[1]) return;
     s.ssao.marked = true;
@@ -5334,7 +5515,7 @@ void renderer_light_shafts(const RLightShafts *p) {
 int renderer_light_shafts_on(void) { return s.dev && s.shaft.ok; }
 uint32_t renderer_light_shafts_count(void) { return s.shaft.executed; }
 void renderer_volfog(const RVolfog *p) {
-    if (!s.volfog.ok || !p || !p->n || s.volfog.marked || s.cur_target[0] || s.cur_target[1]) return;
+    if (!s.volfog.ok || !p || (!p->n && !(p->smoke > 0)) || s.volfog.marked || s.cur_target[0] || s.cur_target[1]) return;
     s.volfog.marked = true;
     s.volfog.p = *p;
     if (s.volfog.p.n > RENDERER_VOLFOG_MAX) s.volfog.p.n = RENDERER_VOLFOG_MAX;
@@ -5491,6 +5672,30 @@ void renderer_auto_exposure_snap(void) {
     if (renderer_auto_exposure_on()) s.filmic.ae_snap = true;
 }
 uint32_t renderer_filmic_count(void) { return s.filmic.executed; }
+void renderer_camfx(const RCamFx *p) {
+    if (!s.camfx.ok || s.camfx.marked || s.cur_target[0] || s.cur_target[1] || !p) return;
+    RCamFx q = *p;
+    if (!s.camfx.flares || !(q.streaks > 0)) q.streaks = 0;
+    if (!(q.ca > 0)) q.ca = 0;
+    if (!(q.streaks > 0) && !(q.ca > 0) && q.shake[0] == 0 && q.shake[1] == 0) return;
+    s.camfx.marked = true;
+    s.camfx.p = q;
+    Op op{};
+    op.kind = OP_CAMFX;
+    s.ops.push_back(op);
+}
+int renderer_camfx_on(void) { return s.dev && s.camfx.ok; }
+uint32_t renderer_camfx_count(void) { return s.camfx.executed; }
+void renderer_motion_blur(const RMotionBlur *p) {
+    if (!s.mb.ok || s.mb.marked || s.cur_target[0] || s.cur_target[1] || !p || !(p->strength > 0)) return;
+    s.mb.marked = true;
+    s.mb.p = *p;
+    Op op{};
+    op.kind = OP_MBLUR;
+    s.ops.push_back(op);
+}
+int renderer_motion_blur_on(void) { return s.dev && s.mb.ok; }
+uint32_t renderer_motion_blur_count(void) { return s.mb.executed; }
 void renderer_taa(const RTaa *p) {
     if (!s.taa.ok || s.taa.marked || s.cur_target[0] || s.cur_target[1] || !p) return;
     s.taa.marked = true;
@@ -6114,6 +6319,7 @@ static void exec_op(const Op &op, PassState &ps, std::unordered_map<uint64_t, Vk
             memcpy(pc, op.push, 16);
             memcpy(pc + 4, op.emit, 16);
             vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
+            if (lit) vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 64, 16, op.sheen);   // --wet-chars, --fight-sweat
         } else if (relief || hair || skin) {   // set 2: the normal and specular maps (0 = white, unread: the flags say which are bound), the hair and skin masks
             const uint32_t rt[RENDERER_STAGES] = {relief ? op.relief_tex[0] : 0u, relief ? op.relief_tex[1] : 0u, hair ? op.hair_tex : 0u, skin ? op.skin_tex : 0u};
             VkDescriptorSet rs = frame_set(rt, sets);
@@ -6123,14 +6329,15 @@ static void exec_op(const Op &op, PassState &ps, std::unordered_map<uint64_t, Vk
             }
             if (rs != ps.bound_emit) vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &rs, 0, nullptr);
             ps.bound_emit = rs;
-            uint32_t pc[16] = {};
+            uint32_t pc[20] = {};
             memcpy(pc, op.push, 16);
             if (relief) memcpy(pc + 4, op.relief, 16);
             const bool mat = skin && (cfg.eyes > 0 || cfg.cloth > 0);   // the material variants: the eyes' openness after the relief's words
             if (mat) memcpy(pc + 8, &op.eye_open, 4);
             if (hair && lit) memcpy(pc + 12, op.hair_shell, 16);   // --char-hair: the shell words (zero without it)
             if (hair && lit && op.hair_shell[0] > 0) s.hair.shells++;
-            vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, hair && lit ? 64 : mat ? 48 : 32, pc);
+            if (lit) memcpy(pc + 16, op.sheen, 16);   // --wet-chars, --fight-sweat (zero without them)
+            vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, lit ? 80 : mat ? 48 : 32, pc);
         } else if (soft) {
             uint32_t pc[8];
             memcpy(pc, op.push, 16);
@@ -6138,6 +6345,7 @@ static void exec_op(const Op &op, PassState &ps, std::unordered_map<uint64_t, Vk
             vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
         } else {
             vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, op.push);
+            if (lit) vkCmdPushConstants(s.cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 64, 16, op.sheen);   // --wet-chars, --fight-sweat
         }
         VkViewport v{op.vp.x * sx, op.vp.y * sy, op.vp.w * sx, op.vp.h * sy, op.vp.minz, op.vp.maxz};
         int x0 = (int)v.x, y0 = (int)v.y, x1 = (int)(v.x + v.width), y1 = (int)(v.y + v.height);
@@ -8643,6 +8851,394 @@ static void filmic_exec() {
     f.executed++;
 }
 
+// ---- Camera effects (RendererConfig.camfx, renderer_camfx; src/cam_fx.h) ----
+
+// Push constants of shaders/camfx_pre.frag, camfx_blur.frag and camfx.frag.
+struct CamFxPush {
+    float a[4];   // pre/blur: source texel (2), 1 / destination size (2); composite: 1 / target size (2), ca, streaks
+    float b[4];   // pre: light mask valid, 0, 0, 0; blur: stride, 0, 0, 0; composite: shake (2), zoom, 0
+};
+
+static void camfx_free() {
+    CamFx &c = s.camfx;
+    for (VkPipeline p : {c.pre, c.blur, c.pipe})
+        if (p) vkDestroyPipeline(s.dev, p, nullptr);
+    for (VkShaderModule m : {c.vs, c.pre_fs, c.blur_fs, c.fs})
+        if (m) vkDestroyShaderModule(s.dev, m, nullptr);
+    if (c.layout) vkDestroyPipelineLayout(s.dev, c.layout, nullptr);
+    if (c.pool) vkDestroyDescriptorPool(s.dev, c.pool, nullptr);
+    if (c.set_layout) vkDestroyDescriptorSetLayout(s.dev, c.set_layout, nullptr);
+    for (int i = 0; i < 2; i++) {
+        if (c.st_fb[i]) vkDestroyFramebuffer(s.dev, c.st_fb[i], nullptr);
+        free_image(&c.st[i]);
+    }
+    if (c.st_pass) vkDestroyRenderPass(s.dev, c.st_pass, nullptr);
+    free_image(&c.src);
+    c = CamFx();
+}
+
+// The streak images: a quarter of the target's width and an eighth of its height, RGBA16F (B8G8R8A8 if a device lacks it as
+// a linearly filtered colour attachment), as bloom's levels.
+static bool camfx_create(bool flares) {
+    CamFx &c = s.camfx;
+    if (!split_passes_ready()) return false;
+    if (make_image(&c.src, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                   (uint32_t)s.ow, (uint32_t)s.oh))
+        return false;
+    if (flares) {
+        VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(s.phys, fmt, &fp);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((fp.optimalTilingFeatures & need) != need) fmt = VK_FORMAT_B8G8R8A8_UNORM;
+        c.sw = s.ow / 4 > 1 ? s.ow / 4 : 1;
+        c.sh = s.oh / 8 > 1 ? s.oh / 8 : 1;   // anamorphic: half the vertical resolution again (thin streaks need none)
+        if (!bloom_pass(fmt, false, &c.st_pass)) return false;
+        for (int i = 0; i < 2; i++)
+            if (make_image(&c.st[i], fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)c.sw,
+                           (uint32_t)c.sh) ||
+                !fb_create(c.st_pass, c.st[i], (uint32_t)c.sw, (uint32_t)c.sh, &c.st_fb[i]))
+                return false;
+    }
+    VkDescriptorSetLayoutBinding lb[2];
+    for (uint32_t i = 0; i < 2; i++) lb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 2;
+    li.pBindings = lb;
+    if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &c.set_layout) != VK_SUCCESS) return false;
+    const uint32_t nsets = flares ? 4 : 1;   // set_src (and without the streaks the composite's), set_st[2], set_comp
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * nsets};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pci.maxSets = nsets;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &ps;
+    if (VKC(vkCreateDescriptorPool, s.dev, &pci, nullptr, &c.pool) != VK_SUCCESS) return false;
+    VkDescriptorSetLayout layouts[4] = {c.set_layout, c.set_layout, c.set_layout, c.set_layout};
+    VkDescriptorSet sets[4]{};
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = c.pool;
+    ai.descriptorSetCount = nsets;
+    ai.pSetLayouts = layouts;
+    if (VKC(vkAllocateDescriptorSets, s.dev, &ai, sets) != VK_SUCCESS) return false;
+    // The last blur pass writes st[0] (pre -> 0, then 0 -> 1 -> 0 -> 1 -> 0).
+    const VkImageView views[4][2] = {{c.src.view, c.src.view},
+                                     {flares ? c.st[0].view : c.src.view, flares ? c.st[0].view : c.src.view},
+                                     {flares ? c.st[1].view : c.src.view, flares ? c.st[1].view : c.src.view},
+                                     {c.src.view, flares ? c.st[0].view : c.src.view}};
+    VkDescriptorImageInfo ii[8];
+    VkWriteDescriptorSet wr[8]{};
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < nsets; k++)
+        for (uint32_t bind = 0; bind < 2; bind++, n++) {
+            ii[n] = {s.clamp_sampler, views[k][bind], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            wr[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[n].dstSet = sets[k];
+            wr[n].dstBinding = bind;
+            wr[n].descriptorCount = 1;
+            wr[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[n].pImageInfo = &ii[n];
+        }
+    vkUpdateDescriptorSets(s.dev, n, wr, 0, nullptr);
+    c.set_src = sets[0];
+    c.set_st[0] = sets[1];
+    c.set_st[1] = sets[2];
+    c.set_comp = flares ? sets[3] : sets[0];
+    VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(CamFxPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &c.set_layout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &c.layout) != VK_SUCCESS) return false;
+    c.vs = shader(glass_vert, sizeof glass_vert);
+    c.fs = shader(camfx_frag, sizeof camfx_frag);
+    if (!c.vs || !c.fs) return false;
+    c.pipe = fullscreen_pipeline(c.vs, c.layout, c.fs, s.pass, s.samples, FS_REPLACE);
+    if (!c.pipe) return false;
+    if (flares) {
+        c.pre_fs = shader(camfx_pre_frag, sizeof camfx_pre_frag);
+        c.blur_fs = shader(camfx_blur_frag, sizeof camfx_blur_frag);
+        if (!c.pre_fs || !c.blur_fs) return false;
+        c.pre = fullscreen_pipeline(c.vs, c.layout, c.pre_fs, c.st_pass, VK_SAMPLE_COUNT_1_BIT, FS_REPLACE);
+        c.blur = fullscreen_pipeline(c.vs, c.layout, c.blur_fs, c.st_pass, VK_SAMPLE_COUNT_1_BIT, FS_REPLACE);
+        if (!c.pre || !c.blur) return false;
+    }
+    c.flares = flares;
+    return true;
+}
+
+// At renderer_init: the pass when RendererConfig.camfx is set; a failure with the streaks retries
+// without them, then leaves it off (renderer_camfx_on()).
+static void camfx_init() {
+    if (!cfg.camfx) return;
+    const bool flares = (cfg.camfx & RENDERER_CAMFX_FLARES) != 0;
+    if (camfx_create(flares)) {
+        s.camfx.ok = true;
+        return;
+    }
+    camfx_free();
+    if (flares && (cfg.camfx & RENDERER_CAMFX_PASS) && camfx_create(false)) {
+        s.camfx.ok = true;
+        return;
+    }
+    camfx_free();
+}
+
+// One streak pass at the quarter size into st[i] from set (source size sw x sh).
+static void camfx_streak(int i, VkPipeline pipe, VkDescriptorSet set, int sw, int sh, float b0) {
+    CamFx &c = s.camfx;
+    barrier(c.st[i].img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = c.st_pass;
+    rb.framebuffer = c.st_fb[i];
+    rb.renderArea = {{0, 0}, {(uint32_t)c.sw, (uint32_t)c.sh}};
+    vkCmdBeginRenderPass(s.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c.layout, 0, 1, &set, 0, nullptr);
+    const CamFxPush pc = {{1.0f / sw, 1.0f / sh, 1.0f / c.sw, 1.0f / c.sh}, {b0, 0, 0, 0}};
+    vkCmdPushConstants(s.cmd, c.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    VkViewport v{0, 0, (float)c.sw, (float)c.sh, 0, 1};
+    vkCmdSetViewport(s.cmd, 0, 1, &v);
+    vkCmdSetScissor(s.cmd, 0, 1, &rb.renderArea);
+    vkCmdDraw(s.cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(s.cmd);
+    barrier(c.st[i].img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+// Executes renderer_camfx inside the frame's render pass (begun with s.split_pass or s.resume_pass):
+// ends it (the colour resolved into s.color), copies the colour into src, builds the streaks from it
+// when asked, resumes the pass and replaces every pixel of the target (shaders/camfx.frag; alpha, the
+// light mask, kept).
+static void camfx_exec() {
+    CamFx &c = s.camfx;
+    vkCmdEndRenderPass(s.cmd);
+    barrier(s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(c.src.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy cp{};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = cp.srcSubresource;
+    cp.extent = {(uint32_t)s.ow, (uint32_t)s.oh, 1};
+    vkCmdCopyImage(s.cmd, s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.src.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(c.src.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    const bool streaks = c.flares && c.p.streaks > 0;
+    if (streaks) {
+        // The light mask is in the alpha only after a bloom split this frame (mask_role).
+        camfx_streak(0, c.pre, c.set_src, s.ow, s.oh, s.bloom.ok && s.bloom.marked ? 1.0f : 0.0f);
+        float stride = 1;
+        for (int k = 0; k < CAMFX_BLUR_PASSES; k++, stride *= 4)
+            camfx_streak((k + 1) & 1, c.blur, c.set_st[k & 1], c.sw, c.sh, stride);
+    }
+    barrier(s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = resume_pass();
+    rb.framebuffer = s.fb;
+    rb.renderArea = {{0, 0}, {(uint32_t)s.ow, (uint32_t)s.oh}};
+    vkCmdBeginRenderPass(s.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport v{0, 0, (float)s.ow, (float)s.oh, 0, 1};
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c.pipe);
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c.layout, 0, 1, streaks ? &c.set_comp : &c.set_src, 0, nullptr);
+    // The jolt moves the image by shake (x in uv of the width: the same pixels as y on the height);
+    // the zoom keeps the edges filled.
+    const float aspect = (float)s.oh / (float)s.ow;
+    const float sx = c.p.shake[0] * aspect, sy = c.p.shake[1];
+    const float zoom = 2.0f * (fabsf(sx) > fabsf(sy) ? fabsf(sx) : fabsf(sy));
+    const CamFxPush pc = {{1.0f / s.ow, 1.0f / s.oh, c.p.ca, streaks ? c.p.streaks : 0.0f}, {sx, sy, zoom, 0}};
+    vkCmdPushConstants(s.cmd, c.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    vkCmdSetViewport(s.cmd, 0, 1, &v);
+    vkCmdSetScissor(s.cmd, 0, 1, &rb.renderArea);
+    vkCmdDraw(s.cmd, 3, 1, 0, 0);
+    c.executed++;
+}
+
+// ---- Motion blur (RendererConfig.motion_blur, renderer_motion_blur) ----
+
+// Push constants of shaders/mblur.frag.
+struct MblurPush {
+    float rx[4], ry[4], rw[4];   // the reprojection map's rows
+    float proj[4];               // depth a, depth b, valid, velocity target live
+    float size[4];               // target width, height, strength, 0
+    float vp[4];                 // the 3D viewport in target pixels
+    float vel[4];                // velocity texels per target pixel x, y; the frame's jitter
+};
+
+static void mblur_free() {
+    MBlur &m = s.mb;
+    for (VkPipeline p : {m.pipe, m.copy_pipe})
+        if (p) vkDestroyPipeline(s.dev, p, nullptr);
+    for (VkShaderModule x : {m.vs, m.fs, m.copy_fs})
+        if (x) vkDestroyShaderModule(s.dev, x, nullptr);
+    for (VkPipelineLayout l : {m.layout, m.copy_layout})
+        if (l) vkDestroyPipelineLayout(s.dev, l, nullptr);
+    if (m.pool) vkDestroyDescriptorPool(s.dev, m.pool, nullptr);
+    if (m.set_layout) vkDestroyDescriptorSetLayout(s.dev, m.set_layout, nullptr);
+    if (m.out_fb) vkDestroyFramebuffer(s.dev, m.out_fb, nullptr);
+    if (m.out_pass) vkDestroyRenderPass(s.dev, m.out_pass, nullptr);
+    free_image(&m.src);
+    free_image(&m.out);
+    m = MBlur();
+}
+
+// After taa_init (the velocity target is its) and the depth made sampled (create_targets).
+static bool mblur_create() {
+    MBlur &m = s.mb;
+    const VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM;
+    if (!s.depth_sampled || !split_passes_ready()) return false;
+    if (make_image(&m.src, fmt, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)s.ow, (uint32_t)s.oh) ||
+        make_image(&m.out, fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)s.ow, (uint32_t)s.oh))
+        return false;
+    if (!bloom_pass(fmt, false, &m.out_pass) || !fb_create(m.out_pass, m.out, (uint32_t)s.ow, (uint32_t)s.oh, &m.out_fb)) return false;
+    const uint32_t NB = 4;
+    VkDescriptorSetLayoutBinding lb[NB];
+    for (uint32_t i = 0; i < NB; i++) lb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = NB;
+    li.pBindings = lb;
+    if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &m.set_layout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * NB};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pci.maxSets = 2;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &ps;
+    if (VKC(vkCreateDescriptorPool, s.dev, &pci, nullptr, &m.pool) != VK_SUCCESS) return false;
+    const VkDescriptorSetLayout layouts[2] = {m.set_layout, m.set_layout};
+    VkDescriptorSet sets[2];
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = m.pool;
+    ai.descriptorSetCount = 2;
+    ai.pSetLayouts = layouts;
+    if (VKC(vkAllocateDescriptorSets, s.dev, &ai, sets) != VK_SUCCESS) return false;
+    m.set = sets[0];
+    m.copy_set = sets[1];
+    // The blur set reads the depth, the scene copy and the velocity target (the scene copy again without
+    // it: never read then); the copy set reads out at binding 3 (the other bindings: never read). The
+    // images that are attachments in a pass are bound only in the set that pass does not draw with.
+    const bool vel = s.taa.ok && s.taa.vel_ok;
+    VkDescriptorImageInfo ii[2 * NB];
+    VkWriteDescriptorSet wr[2 * NB]{};
+    for (uint32_t k = 0, n = 0; k < 2; k++)
+        for (uint32_t b = 0; b < NB; b++, n++) {
+            const VkImageView v = b == 0 ? s.depth.view : b == 1 ? m.src.view : b == 2 ? (vel ? s.taa.vel_img.view : m.src.view) : k ? m.out.view : m.src.view;
+            ii[n] = {b == 1 ? s.clamp_sampler : s.nearest_sampler, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            wr[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[n].dstSet = sets[k];
+            wr[n].dstBinding = b;
+            wr[n].descriptorCount = 1;
+            wr[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[n].pImageInfo = &ii[n];
+        }
+    vkUpdateDescriptorSets(s.dev, 2 * NB, wr, 0, nullptr);
+    VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MblurPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &m.set_layout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &m.layout) != VK_SUCCESS) return false;
+    pli.pushConstantRangeCount = 0;
+    pli.pPushConstantRanges = nullptr;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &m.copy_layout) != VK_SUCCESS) return false;
+    const bool ms = s.samples != VK_SAMPLE_COUNT_1_BIT;
+    m.vs = shader(glass_vert, sizeof glass_vert);
+    m.fs = ms ? shader(mblur_ms_frag, sizeof mblur_ms_frag) : shader(mblur_frag, sizeof mblur_frag);
+    m.copy_fs = shader(mblur_copy_frag, sizeof mblur_copy_frag);
+    if (!m.vs || !m.fs || !m.copy_fs) return false;
+    m.pipe = fullscreen_pipeline(m.vs, m.layout, m.fs, m.out_pass, VK_SAMPLE_COUNT_1_BIT, FS_REPLACE);
+    m.copy_pipe = fullscreen_pipeline(m.vs, m.copy_layout, m.copy_fs, s.pass, s.samples, FS_REPLACE);
+    return m.pipe && m.copy_pipe;
+}
+
+// At renderer_init with RendererConfig.motion_blur (after taa_init). A failure frees everything and
+// leaves it off (renderer_motion_blur_on() 0: frames as without it).
+static void mblur_init() {
+    if (!cfg.motion_blur) return;
+    if (mblur_create()) {
+        s.mb.ok = true;
+        return;
+    }
+    mblur_free();
+}
+
+// OP_MBLUR inside the frame's render pass (begun with s.split_pass or s.resume_pass): ends it (the
+// colour resolved into s.color), copies the colour into src, gathers it along the motion into out
+// (the depth sampled meanwhile), resumes the pass and draws out into the frame. Returns false, with
+// the pass untouched, when there is no motion to blur (no camera, a cut).
+static bool mblur_exec() {
+    MBlur &m = s.mb;
+    const RMotionBlur &p = m.p;
+    if (!p.valid || p.reset || !(p.strength > 0) || !(p.depth_b > 0)) return false;
+    vkCmdEndRenderPass(s.cmd);
+    barrier(s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(m.src.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy cp{};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = cp.srcSubresource;
+    cp.extent = {(uint32_t)s.ow, (uint32_t)s.oh, 1};
+    vkCmdCopyImage(s.cmd, s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m.src.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(m.src.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(s.depth.img, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 1,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+    barrier(m.out.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    // The 3D viewport from back-buffer pixels to target pixels; the velocity target is drawn at the render
+    // size (taa_up_w: its top-left rectangle) and jittered under --taa (the depth's own jitter is not
+    // compensated: under half a pixel of motion is no blur).
+    const float dx = (float)s.ow / s.w, dy = (float)s.oh / s.h;
+    const bool vel = s.taa.ok && s.taa.vel_ok && s.taa.vel_live;
+    const float vsx = s.taa.ok && s.taa.up ? (float)s.taa.rw / s.ow : 1.0f, vsy = s.taa.ok && s.taa.up ? (float)s.taa.rh / s.oh : 1.0f;
+    const bool jit = s.taa.ok && s.taa.marked;
+    const MblurPush pc = {{p.reproject[0][0], p.reproject[0][1], p.reproject[0][2], p.reproject[0][3]},
+                          {p.reproject[1][0], p.reproject[1][1], p.reproject[1][2], p.reproject[1][3]},
+                          {p.reproject[2][0], p.reproject[2][1], p.reproject[2][2], p.reproject[2][3]},
+                          {p.depth_a, p.depth_b, 1.0f, vel ? 1.0f : 0.0f},
+                          {(float)s.ow, (float)s.oh, p.strength, 0},
+                          {p.vp[2] > 0 ? p.vp[0] * dx : 0.0f, p.vp[3] > 0 ? p.vp[1] * dy : 0.0f, p.vp[2] > 0 ? p.vp[2] * dx : (float)s.ow,
+                           p.vp[3] > 0 ? p.vp[3] * dy : (float)s.oh},
+                          {vsx, vsy, jit ? s.taa.jit[0] : 0.0f, jit ? s.taa.jit[1] : 0.0f}};
+    VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rb.renderPass = m.out_pass;
+    rb.framebuffer = m.out_fb;
+    rb.renderArea = {{0, 0}, {(uint32_t)s.ow, (uint32_t)s.oh}};
+    vkCmdBeginRenderPass(s.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.pipe);
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.layout, 0, 1, &m.set, 0, nullptr);
+    vkCmdPushConstants(s.cmd, m.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    VkViewport v{0, 0, (float)s.ow, (float)s.oh, 0, 1};
+    vkCmdSetViewport(s.cmd, 0, 1, &v);
+    vkCmdSetScissor(s.cmd, 0, 1, &rb.renderArea);
+    vkCmdDraw(s.cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(s.cmd);
+    barrier(m.out.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(s.depth.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 1, VK_IMAGE_ASPECT_DEPTH_BIT);
+    barrier(s.color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    rb.renderPass = resume_pass();
+    rb.framebuffer = s.fb;
+    vkCmdBeginRenderPass(s.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.copy_pipe);
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.copy_layout, 0, 1, &m.copy_set, 0, nullptr);
+    vkCmdSetViewport(s.cmd, 0, 1, &v);
+    vkCmdSetScissor(s.cmd, 0, 1, &rb.renderArea);
+    vkCmdDraw(s.cmd, 3, 1, 0, 0);
+    m.executed++;
+    return true;
+}
+
 // ---- Temporal anti-aliasing (RendererConfig.taa, renderer_taa) ----
 
 static void fsr3_free();
@@ -10204,10 +10800,30 @@ struct SkylinePush {
     float haze[4];       // rgb, strength
     float params[4];     // haze distance, windows, seconds, 0
 };
-static_assert(sizeof(SkyPush) <= 128 && sizeof(SkylinePush) <= 128, "push constants within the guaranteed 128 bytes");
+// Push constants of shaders/skyline3d.vert (clip) and skyline3d.frag (the rest).
+struct CityPush {
+    float clip[16];      // row-major, row vectors (a GLSL column-major mat4 times the vertex)
+    float haze[4];       // rgb, strength at full distance
+    float params[4];     // haze distance, windows, seconds, scale across
+    uint32_t cols[4];    // facade XRGB, glow XRGB, scale up (float bits), 0
+};
+static_assert(sizeof(SkyPush) <= 128 && sizeof(SkylinePush) <= 128 && sizeof(CityPush) <= 128, "push constants within the guaranteed 128 bytes");
 
+static void city_free() {
+    Sky &k = s.sky;
+    if (k.city) vkDestroyPipeline(s.dev, k.city, nullptr);
+    for (VkShaderModule m : {k.city_vs, k.city_fs})
+        if (m) vkDestroyShaderModule(s.dev, m, nullptr);
+    if (k.city_layout) vkDestroyPipelineLayout(s.dev, k.city_layout, nullptr);
+    if (k.city_mesh.buf) free_buffer(&k.city_mesh);
+    k.city = VK_NULL_HANDLE;
+    k.city_vs = k.city_fs = VK_NULL_HANDLE;
+    k.city_layout = VK_NULL_HANDLE;
+    k.city_ok = false;
+}
 static void sky_free() {
     Sky &k = s.sky;
+    city_free();
     for (VkPipeline p : {k.pipe, k.line})
         if (p) vkDestroyPipeline(s.dev, p, nullptr);
     for (VkShaderModule m : {k.vs, k.fs, k.line_vs, k.line_fs})
@@ -10291,6 +10907,114 @@ static VkPipeline skyline_pipeline() {
     return p;
 }
 
+// The 3D skyline pipeline (see struct Sky): Sky3dVertex input (position, facade coordinates, id),
+// the main pass's samples and depth clamp; depth test less or equal with writes; opaque, every
+// channel written (alpha: the bloom light mask).
+static VkPipeline city_pipeline() {
+    Sky &k = s.sky;
+    VkPipelineShaderStageCreateInfo st[2]{};
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    st[0].module = k.city_vs;
+    st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    st[1].module = k.city_fs;
+    st[1].pName = "main";
+    VkVertexInputBindingDescription bind{0, sizeof(Sky3dVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Sky3dVertex, x)},
+                                                  {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Sky3dVertex, u)},
+                                                  {2, 0, VK_FORMAT_R32_UINT, offsetof(Sky3dVertex, id)}};
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 3;
+    vi.pVertexAttributeDescriptions = attrs;
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.depthClampEnable = s.depth_clamp ? VK_TRUE : VK_FALSE;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = s.samples;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
+    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState cb{};
+    cb.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cbs.attachmentCount = 1;
+    cbs.pAttachments = &cb;
+    const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pi.stageCount = 2;
+    pi.pStages = st;
+    pi.pVertexInputState = &vi;
+    pi.pInputAssemblyState = &ia;
+    pi.pViewportState = &vp;
+    pi.pRasterizationState = &rs;
+    pi.pMultisampleState = &ms;
+    pi.pDepthStencilState = &ds;
+    pi.pColorBlendState = &cbs;
+    pi.pDynamicState = &dy;
+    pi.layout = k.city_layout;
+    pi.renderPass = s.pass;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (VKC(vkCreateGraphicsPipelines, s.dev, s.pcache, 1, &pi, nullptr, &p) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return p;
+}
+
+// At renderer_init, after the sky: the 3D skyline's mesh (generated once, uploaded to a buffer the
+// CPU writes once and the GPU reads every frame) and pipeline. A failure leaves it off
+// (renderer_skyline3d_on()), the sky as it is.
+static void city_init() {
+    Sky &k = s.sky;
+    std::vector<Sky3dVertex> v(SKY3D_MAX_VERTS);
+    std::vector<uint32_t> idx(SKY3D_MAX_INDICES);
+    Sky3dMeshInfo in;
+    if (sky3d_generate(SKY3D_SEED, v.data(), SKY3D_MAX_VERTS, idx.data(), SKY3D_MAX_INDICES, &in) || !in.ni) {
+        printf("[renderer] 3D skyline: mesh incomplete, off\n");
+        return;
+    }
+    const VkDeviceSize vb = (VkDeviceSize)in.nv * sizeof(Sky3dVertex), ib = (VkDeviceSize)in.ni * 4;
+    {
+        MemTag tag(RENDERER_VRAM_EFFECTS);
+        if (make_buffer(&k.city_mesh, vb + ib, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, false, true)) {
+            city_free();
+            return;
+        }
+    }
+    memcpy(k.city_mesh.map, v.data(), (size_t)vb);
+    memcpy((char *)k.city_mesh.map + vb, idx.data(), (size_t)ib);
+    k.city_index_offset = vb;
+    k.city_indices = in.ni;
+    VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(CityPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &k.city_layout) == VK_SUCCESS) {
+        k.city_vs = shader(skyline3d_vert, sizeof skyline3d_vert);
+        k.city_fs = shader(skyline3d_frag, sizeof skyline3d_frag);
+        if (k.city_vs && k.city_fs) k.city = city_pipeline();
+    }
+    if (!k.city) {
+        city_free();
+        return;
+    }
+    k.city_ok = true;
+    printf("[renderer] 3D skyline: %u buildings (%u landmarks, %u bridge), %u triangles, %llu KiB\n", in.buildings, in.landmarks, in.bridges, in.ni / 3,
+           (unsigned long long)((vb + ib) >> 10));
+}
+
 // At renderer_init: the sky and skyline pipelines when RendererConfig.sky is set (compatible with
 // the main pass and its split variants). A failure leaves the sky off (renderer_sky_on()).
 static void sky_init() {
@@ -10317,6 +11041,7 @@ static void sky_init() {
     }
     if (k.pipe && k.line) {
         k.ok = true;
+        if (cfg.skyline3d) city_init();
         return;
     }
     sky_free();
@@ -10375,6 +11100,44 @@ static void skyline_exec(const Op &op, VkDeviceSize index_offset, float sx, floa
     vkCmdPushConstants(s.cmd, k.line_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDrawIndexed(s.cmd, op.index_count, 1, op.first_index, op.vertex_offset, s.taa.jitter_now ? taa_instance(v.width, v.height) : 0);
     k.lines_executed++;
+}
+
+// One 3D skyline inside the frame's render pass: the city mesh with the op's viewport (as
+// skyline_exec) and parameters.
+static void city_exec(const Op &op, float sx, float sy) {
+    Sky &k = s.sky;
+    const RSkyline3d &p = k.cities[op.push[0]];
+    VkViewport v{op.vp.x * sx, op.vp.y * sy, op.vp.w * sx, op.vp.h * sy, op.vp.minz, op.vp.maxz};
+    int x0 = (int)v.x, y0 = (int)v.y, x1 = (int)(v.x + v.width), y1 = (int)(v.y + v.height);
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > s.ow ? s.ow : x1;
+    y1 = y1 > s.oh ? s.oh : y1;
+    if (x1 <= x0 || y1 <= y0 || v.width <= 0 || v.height <= 0) return;
+    VkRect2D sc{{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+    vkCmdSetViewport(s.cmd, 0, 1, &v);
+    vkCmdSetScissor(s.cmd, 0, 1, &sc);
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(s.cmd, 0, 1, &k.city_mesh.buf, &zero);
+    vkCmdBindIndexBuffer(s.cmd, k.city_mesh.buf, k.city_index_offset, VK_INDEX_TYPE_UINT32);
+    CityPush pc{};
+    memcpy(pc.clip, p.clip, sizeof pc.clip);
+    pc.haze[0] = (float)(p.haze >> 16 & 255) / 255.0f;
+    pc.haze[1] = (float)(p.haze >> 8 & 255) / 255.0f;
+    pc.haze[2] = (float)(p.haze & 255) / 255.0f;
+    pc.haze[3] = p.haze_max < 0 ? 0.0f : p.haze_max > 1 ? 1.0f : p.haze_max;
+    pc.params[0] = p.haze_dist > 1 ? p.haze_dist : 1.0f;
+    pc.params[1] = p.windows < 0 ? 0.0f : p.windows > 1 ? 1.0f : p.windows;
+    pc.params[2] = p.seconds;
+    pc.params[3] = p.scale_u > 1e-3f ? p.scale_u : 1e-3f;
+    pc.cols[0] = p.facade;
+    pc.cols[1] = p.glow;
+    const float up = p.scale_v > 1e-3f ? p.scale_v : 1e-3f;
+    memcpy(&pc.cols[2], &up, 4);
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, k.city);
+    vkCmdPushConstants(s.cmd, k.city_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    vkCmdDrawIndexed(s.cmd, k.city_indices, 1, 0, 0, s.taa.jitter_now ? taa_instance(v.width, v.height) : 0);
+    k.city_executed++;
 }
 
 // ---- Ambient occlusion (RendererConfig.ssao, renderer_ssao) ----
@@ -11003,7 +11766,8 @@ static bool charlit_create() {
     w.pBufferInfo = &bi;
     vkUpdateDescriptorSets(s.dev, 1, &w, 0, nullptr);
     const VkDescriptorSetLayout sets[2] = {s.set_layout, c.set_layout};
-    VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+    // the draw's words, then --wet-chars / --fight-sweat's at words 16..19 (renderer_set_char_sheen)
+    VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 2;
     pli.pSetLayouts = sets;
@@ -11147,8 +11911,11 @@ static void lshadow_update() {
             u.wt[i][0] = l.weight < 0 ? 0 : l.weight > 1 ? 1 : l.weight;
         }
         c.executed = (uint32_t)u.params[3];
-        if (s.rt.trace) {   // --rt-shadows: rays this frame (rt_prepare), the light jitter of the frame
+        // (the world only when --rt-world-shadows asked for it: --rt-reflections alone may have put it in the structure)
+        const bool wrays = rt_world_shadow_rays(s.rt.world_trace, cfg.rt_world_shadows);
+        if (s.rt.trace || (wrays && !s.rt.chars_failed)) {   // --rt-shadows: rays this frame (rt_prepare), the light jitter of the frame
             u.rt[0] = 1.0f;
+            u.rtw[0] = wrays ? 1.0f : 0.0f;   // --rt-world-shadows: the world blocks the lights too
             rt_shadows_jitter(s.rt.frame, &u.rt[1]);
             u.rt[3] = RT_LIGHT_SIZE;
             memcpy(u.rt_row, s.rt.p.clip_to_world, sizeof u.rt_row);
@@ -11170,6 +11937,11 @@ static void lshadow_update() {
 
 // The frame's input caps: draws, compact vertices and indices (a draw past them is left out whole).
 const uint32_t RT_MAX_DRAWS = 1024, RT_MAX_VERTICES = 1u << 20, RT_MAX_INDICES = 3u << 20;
+// The top level's instances: the characters (mask 1) and --rt-world-shadows' world (mask 2).
+const uint32_t RT_INSTANCES = 2, RT_MASK_CHARS = 1, RT_MASK_WORLD = 2;
+// --rt-world-shadows: the kept world's triangle budget per level (rt_shadows.h RtWorldCache; about
+// 24 bytes per triangle on the host, its vertices and the structure on the device).
+const uint32_t RT_WORLD_MAX_TRIS = 1u << 20;
 
 // A buffer with a device address (memory allocated with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT):
 // host-visible, coherent and mapped (host), else device-local.
@@ -11242,10 +12014,11 @@ static VkAccelerationStructureGeometryKHR rt_tlas_geometry(const RtSlot &sl) {
     g.geometry.instances.data.deviceAddress = sl.inst.buf ? rt_addr(sl.inst) : 0;
     return g;
 }
-static VkAccelerationStructureBuildSizesInfoKHR rt_sizes(VkAccelerationStructureTypeKHR type, const VkAccelerationStructureGeometryKHR &g, uint32_t prims) {
+static VkAccelerationStructureBuildSizesInfoKHR rt_sizes(VkAccelerationStructureTypeKHR type, const VkAccelerationStructureGeometryKHR &g, uint32_t prims,
+                                                         VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR) {
     VkAccelerationStructureBuildGeometryInfoKHR bi{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     bi.type = type;
-    bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+    bi.flags = flags;
     bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     bi.geometryCount = 1;
     bi.pGeometries = &g;
@@ -11284,7 +12057,7 @@ static int rt_grow(RtSlot &sl, uint32_t nv, uint32_t ni, uint32_t nr) {
         free_buffer(&sl.scratch);
         sl.tri_cap = sl.ni_cap / 3;
         const VkAccelerationStructureBuildSizesInfoKHR bs = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, rt_blas_geometry(sl, sl.nv_cap - 1), sl.tri_cap);
-        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), 1);
+        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), RT_INSTANCES);
         const VkDeviceSize scratch = (bs.buildScratchSize > ts.buildScratchSize ? bs.buildScratchSize : ts.buildScratchSize) + s.rt.scratch_align;
         if (rt_make_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, bs.accelerationStructureSize, &sl.blas_buf, &sl.blas))
             return -1;
@@ -11301,8 +12074,11 @@ static VkDeviceAddress rt_scratch(const RtSlot &sl) {
     return (a + k - 1) / k * k;
 }
 
+static void rt_world_free_gpu();
 static void rt_free() {
     Rt &r = s.rt;
+    rt_world_free_gpu();
+    rt_world_free(&r.world);
     for (RtSlot &sl : r.slot) {
         rt_free_as(&sl.blas_buf, &sl.blas);
         rt_free_as(&sl.tlas_buf, &sl.tlas);
@@ -11367,10 +12143,10 @@ static bool rt_create() {
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &r.set_layout;
         if (VKC(vkAllocateDescriptorSets, s.dev, &ai, &sl.set) != VK_SUCCESS) return false;
-        if (rt_buffer(&sl.inst, sizeof(VkAccelerationStructureInstanceKHR),
+        if (rt_buffer(&sl.inst, RT_INSTANCES * sizeof(VkAccelerationStructureInstanceKHR),
                       VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true))
             return false;
-        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), 1);
+        const VkAccelerationStructureBuildSizesInfoKHR ts = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, rt_tlas_geometry(sl), RT_INSTANCES);
         if (rt_make_as(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, ts.accelerationStructureSize, &sl.tlas_buf, &sl.tlas) || rt_grow(sl, 1, 3, 1))
             return false;
     }
@@ -11383,6 +12159,10 @@ static int rt_init() {
     if (s.rt.reason != RT_ON) return 0;
     if (rt_create()) {
         s.rt.on = true;
+        if (rt_world_wanted(cfg.rt_world_shadows, cfg.rt_reflections && cfg.sssr > 0)) {   // --rt-world-shadows, --rt-reflections
+            rt_world_init(&s.rt.world, RT_WORLD_MAX_TRIS);
+            s.rt.world_ok = true;
+        }
         return 0;
     }
     rt_free();
@@ -11391,14 +12171,10 @@ static int rt_init() {
     return 0;
 }
 // Before lshadow_update (it writes LampShadowGpu.rt from s.rt.trace): the frame's caster draws as
-// the slot's input (indices, draw ranges, the instance), with the buffers grown to fit.
-static void rt_prepare(float sx, float sy) {
+// the slot's input (indices, draw ranges), with the buffers grown to fit; true when they trace.
+static bool rt_prepare_chars(RtSlot &sl, float sx, float sy) {
     Rt &r = s.rt;
-    r.trace = false;
-    if (!r.on) return;
-    RtSlot &sl = r.slot[s.slot];
-    r.casters = 0;
-    if (!r.marked || !s.lshadow.marked || s.indices.empty()) return;
+    if (!r.marked || (!s.lshadow.marked && !r.p.refl) || s.indices.empty()) return false;   // lamp shadow lights or reflections
     if (r.idx.size() < RT_MAX_INDICES) r.idx.resize(RT_MAX_INDICES);
     if (r.ranges.size() < RT_MAX_DRAWS) r.ranges.resize(RT_MAX_DRAWS);
     rt_blas_begin(&r.in, r.idx.data(), RT_MAX_INDICES, r.ranges.data(), RT_MAX_DRAWS, RT_MAX_VERTICES);
@@ -11415,12 +12191,13 @@ static void rt_prepare(float sx, float sy) {
         rt_blas_add(&r.in, (uint32_t)op.vertex_offset, s.indices.data() + op.first_index, op.index_count);
         r.casters++;
     }
-    if (r.in.ni < 3) return;
+    if (r.in.ni < 3) return false;
     if (rt_grow(sl, r.in.nv, r.in.ni, r.in.ndraws)) {
         static int logged;
         if (!logged++) printf("[rt-shadows] could not grow the acceleration structure to %u triangles: the march draws (%s)\n", r.in.ni / 3, s.error);
         s.error[0] = 0;
-        return;
+        r.chars_failed = true;
+        return false;
     }
     memcpy(sl.idx.map, r.idx.data(), (size_t)r.in.ni * 4);
     uint32_t *rg = (uint32_t *)sl.ranges.map;
@@ -11430,18 +12207,215 @@ static void rt_prepare(float sx, float sy) {
         rg[4 * i + 2] = r.ranges[i].dst_first;
         rg[4 * i + 3] = 0;
     }
-    VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
-    ai.accelerationStructure = sl.blas;
-    VkAccelerationStructureInstanceKHR in{};
-    in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
-    in.mask = 0xFF;
-    in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-    in.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(s.dev, &ai);
-    memcpy(sl.inst.map, &in, sizeof in);
-    r.trace = true;
     if (!r.logged++)
         printf("[rt-shadows] first traced frame: %u character draws, %u triangles over %u vertices (%u triangles left out)\n", r.casters, r.in.ni / 3,
                r.in.nv, r.in.dropped);
+    return true;
+}
+
+// ---- --rt-world-shadows: the world's bottom level (rt_shadows.h RtWorldCache) ----
+
+// A structure (and its buffer) no frame recorded from now on uses: freed once the frames in flight
+// that may still use it have completed.
+static void rt_retire(Buffer *b, VkAccelerationStructureKHR *as) {
+    if (b->buf || (as && *as)) s.rt.retired.push_back({*b, as ? *as : VK_NULL_HANDLE, s.frame_serial});
+    *b = Buffer();
+    if (as) *as = VK_NULL_HANDLE;
+}
+static void rt_reap(bool all) {
+    std::vector<Rt::Retired> &v = s.rt.retired;
+    for (size_t i = 0; i < v.size();) {
+        if (!all && s.frame_serial < v[i].at + MAX_FRAMES_IN_FLIGHT + 1) {
+            i++;
+            continue;
+        }
+        rt_free_as(&v[i].buf, &v[i].as);
+        v[i] = v.back();
+        v.pop_back();
+    }
+}
+static void rt_world_drop_staged() {
+    Rt &r = s.rt;
+    rt_free_as(&r.wnew_buf, &r.wnew);
+    free_buffer(&r.wpos);
+    free_buffer(&r.widx);
+    free_buffer(&r.wscratch);
+    r.wbuild = false;
+}
+// At rt_free (the device is idle): everything of the world's, the retired ones too.
+static void rt_world_free_gpu() {
+    Rt &r = s.rt;
+    if (!s.dev) return;
+    rt_world_drop_staged();
+    rt_free_as(&r.wblas_buf, &r.wblas);
+    rt_reap(true);
+}
+static VkAccelerationStructureGeometryKHR rt_world_geometry(uint32_t nv) {
+    Rt &r = s.rt;
+    VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    VkAccelerationStructureGeometryTrianglesDataKHR &t = g.geometry.triangles;
+    t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+    t.vertexData.deviceAddress = r.wpos.buf ? rt_addr(r.wpos) : 0;
+    t.vertexStride = 12;
+    t.maxVertex = nv ? nv - 1 : 0;
+    t.indexType = VK_INDEX_TYPE_UINT32;
+    t.indexData.deviceAddress = r.widx.buf ? rt_addr(r.widx) : 0;
+    return g;
+}
+// The kept meshes changed (rt_world_should_build): their triangle list into new host-visible input
+// buffers and a new structure with its scratch, recorded by rt_world_record. With no mesh left the
+// structure is dropped. A failure frees what it made and stops builds on this level (the structure
+// in use, if any, stays; the frame traces the characters as phase 1 otherwise).
+static void rt_world_stage() {
+    Rt &r = s.rt;
+    RtWorldCache &c = r.world;
+    if (!c.members) {
+        rt_retire(&r.wblas_buf, &r.wblas);
+        r.wtris = 0;
+        rt_world_built(&c, 1);
+        return;
+    }
+    const VkBufferUsageFlags in = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    bool ok = !rt_buffer(&r.wpos, (VkDeviceSize)c.nv * 12, in, true) && !rt_buffer(&r.widx, (VkDeviceSize)c.tris * 12, in, true);
+    VkAccelerationStructureBuildSizesInfoKHR bs{};
+    if (ok) {
+        const uint32_t tris = rt_world_gather(&c, (float *)r.wpos.map, (uint32_t *)r.widx.map);
+        r.wnew_tris = tris;
+        r.wnew_nv = c.nv;
+        bs = rt_sizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, rt_world_geometry(c.nv), tris, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+        ok = tris > 0 && !rt_make_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, bs.accelerationStructureSize, &r.wnew_buf, &r.wnew) &&
+             !rt_buffer(&r.wscratch, bs.buildScratchSize + r.scratch_align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    }
+    if (!ok) {
+        printf("[rt-shadows] world: could not build the structure of %u triangles (%s): no world rays until the next level\n", c.tris,
+               s.error[0] ? s.error : "no triangles");
+        s.error[0] = 0;
+        rt_world_drop_staged();
+        rt_world_built(&c, 0);
+        return;
+    }
+    r.wbuild = true;
+    rt_world_built(&c, 1);
+}
+// The frame's world draws (RENDERER_RT_WORLD) through the cache: the kept meshes seen, the
+// candidates counted, the ones joining taken to the world (rt_clip_apply) and kept; a new level
+// empties it first. Then a build is staged when the kept meshes changed.
+static void rt_prepare_world(float sx, float sy, bool vp_known) {
+    Rt &r = s.rt;
+    RtWorldCache &c = r.world;
+    if (rt_world_level(&c, r.p.level)) {   // a new level: nothing of the last one stays
+        rt_world_drop_staged();
+        rt_retire(&r.wblas_buf, &r.wblas);
+        r.wtris = 0;
+        r.wlevel_builds = 0;
+    }
+    const RVertex *v = s.verts.data();
+    const size_t nverts = s.verts.size();
+    const float(*row)[4] = r.p.clip_to_world;
+    for (const Op &op : s.ops) {
+        if (op.kind != OP_DRAW || op.target[0] || op.target[1] || !(op.draw_flags & RENDERER_RT_WORLD) || op.index_count < 3 || op.vertex_offset < 0)
+            continue;
+        const uint32_t *ix = s.indices.data() + op.first_index;
+        const uint32_t ni = op.index_count;
+        uint32_t top = 0;
+        for (uint32_t i = 0; i < ni; i++) top = ix[i] > top ? ix[i] : top;
+        if ((size_t)op.vertex_offset + top >= nverts) continue;
+        if (!vp_known) {   // the scene's viewport, as rt_prepare_chars
+            const float vw = op.vp.w * sx, vh = op.vp.h * sy;
+            r.vp[0] = op.vp.x * sx;
+            r.vp[1] = op.vp.y * sy;
+            r.vp[2] = vw > 0 ? 1.0f / vw : 0.0f;
+            r.vp[3] = vh > 0 ? 1.0f / vh : 0.0f;
+            vp_known = true;
+        }
+        const RVertex *base = v + op.vertex_offset;
+        float a0[3], a1[3];
+        rt_clip_apply(row, &base[ix[0]].x, a0);
+        rt_clip_apply(row, &base[ix[ni - 1]].x, a1);
+        const uint64_t key = rt_world_key(ix, ni);
+        if (rt_world_seen(&c, key, a0, a1, ni / 3) != RT_WORLD_JOIN) continue;
+        r.wtmp.resize((size_t)(top + 1) * 3);
+        for (uint32_t i = 0; i <= top; i++) rt_clip_apply(row, &base[i].x, &r.wtmp[3 * (size_t)i]);
+        rt_world_join(&c, key, a0, a1, r.wtmp.data(), top + 1, ix, ni);
+    }
+    rt_world_end_frame(&c, r.p.wvp);
+    if (!r.wbuild && rt_world_should_build(&c)) rt_world_stage();
+}
+// Before lshadow_update and wshadow_record (they read s.rt.trace and world_trace): the characters'
+// input, the world's cache (--rt-world-shadows), and the slot's instances: the characters (mask 1)
+// when they trace, the world (mask 2) when it has a structure.
+static void rt_prepare(float sx, float sy) {
+    Rt &r = s.rt;
+    r.trace = r.world_trace = r.chars_failed = r.refl_trace = false;
+    r.ninst = 0;
+    if (!r.on) return;
+    rt_reap(false);
+    RtSlot &sl = r.slot[s.slot];
+    r.casters = 0;
+    r.trace = rt_prepare_chars(sl, sx, sy);
+    if (r.world_ok && r.marked && r.p.world && !s.indices.empty()) {
+        rt_prepare_world(sx, sy, r.casters > 0);
+        r.world_trace = r.wbuild || r.wblas;
+    }
+    VkAccelerationStructureInstanceKHR in[RT_INSTANCES] = {};
+    VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+    for (int k = 0; k < 2; k++) {
+        if (k == 0 ? !r.trace : !r.world_trace) continue;
+        VkAccelerationStructureInstanceKHR &i = in[r.ninst++];
+        i.transform.matrix[0][0] = i.transform.matrix[1][1] = i.transform.matrix[2][2] = 1.0f;
+        i.mask = k == 0 ? RT_MASK_CHARS : RT_MASK_WORLD;
+        i.instanceCustomIndex = (uint32_t)k;   // --rt-reflections' hit shading: 0 a person, 1 the world
+        i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        ai.accelerationStructure = k == 0 ? sl.blas : r.wbuild ? r.wnew : r.wblas;
+        i.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(s.dev, &ai);
+    }
+    if (r.ninst) memcpy(sl.inst.map, in, r.ninst * sizeof in[0]);
+    r.refl_trace = r.refl_ok && r.marked && r.p.refl && r.ninst > 0;   // --rt-reflections: the wet trace's rays (whatever the top level holds)
+}
+// Outside a render pass, before rt_record: the staged world build (rt_prepare_world), which then
+// replaces the structure in use; its inputs and scratch are retired with the old structure.
+static void rt_world_record() {
+    Rt &r = s.rt;
+    if (!r.wbuild) return;
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    const VkAccelerationStructureGeometryKHR g = rt_world_geometry(r.wnew_nv);
+    VkAccelerationStructureBuildGeometryInfoKHR bi{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+    bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bi.geometryCount = 1;
+    bi.pGeometries = &g;
+    bi.dstAccelerationStructure = r.wnew;
+    const VkDeviceAddress a = rt_addr(r.wscratch), k = r.scratch_align;
+    bi.scratchData.deviceAddress = (a + k - 1) / k * k;
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = r.wnew_tris;
+    const VkAccelerationStructureBuildRangeInfoKHR *pr = &range;
+    vkCmdBuildAccelerationStructuresKHR(s.cmd, 1, &bi, &pr);
+    mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &mb,
+                         0, nullptr, 0, nullptr);
+    rt_retire(&r.wblas_buf, &r.wblas);
+    r.wblas_buf = r.wnew_buf;
+    r.wblas = r.wnew;
+    r.wnew_buf = Buffer();
+    r.wnew = VK_NULL_HANDLE;
+    r.wtris = r.wnew_tris;
+    rt_retire(&r.wpos, nullptr);
+    rt_retire(&r.widx, nullptr);
+    rt_retire(&r.wscratch, nullptr);
+    r.wbuild = false;
+    r.wbuilds++;
+    if (!r.wlevel_builds++)
+        printf("[rt-shadows] world: level %u: %u triangles of %u kept meshes in the structure (%u refused by the budget of %u)\n", r.world.level, r.wtris,
+               r.world.members, r.world.refused, r.world.tri_cap);
 }
 // Outside a render pass, before the frame's first draw: with a traced frame the casters' world
 // positions (rt_verts.comp over the frame's vertices, after the skinning pre-pass's copies), the
@@ -11501,14 +12475,14 @@ static void rt_record() {
         mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
         vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1,
                              &mb, 0, nullptr, 0, nullptr);
-        r.frame++;
     }
+    if (r.trace || r.world_trace) r.frame++;
     const VkAccelerationStructureGeometryKHR g = rt_tlas_geometry(sl);
     bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
     bi.dstAccelerationStructure = sl.tlas;
     bi.pGeometries = &g;
     range = VkAccelerationStructureBuildRangeInfoKHR{};
-    range.primitiveCount = r.trace ? 1 : 0;
+    range.primitiveCount = r.ninst;   // the characters and / or the world (rt_prepare)
     vkCmdBuildAccelerationStructuresKHR(s.cmd, 1, &bi, &pr);
     mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
@@ -12555,6 +13529,7 @@ static void volfog_exec(const RVolfog &p) {
     u.mist[0] = p.ground;
     u.mist[1] = p.mist > 0 ? p.mist : 0;
     u.mist[2] = p.rain > 0 ? (p.rain < 1 ? p.rain : 1) : 0;
+    u.mist[3] = p.smoke > 0 ? p.smoke : 0;   // --interior-smoke
     if (walls) {
         memcpy(u.wall, s.walls.box, 4 * sizeof(float));
         u.wall[3] = 1;
@@ -12795,7 +13770,8 @@ static SsaoPush splash_push(const RRainSplash &p) {
 // The drops' mask (outside a render pass, the depth readable), into a.mask (then shader-readable).
 static void splash_mask(const RRainSplash &p) {
     Splash &a = s.splash;
-    const SsaoPush pc = splash_push(p);
+    SsaoPush pc = splash_push(p);
+    if (p.drips > 0) pc.cam[3][3] = p.drips > 1 ? 1.0f : p.drips;   // --rain-water: the drip lines (with the cover map; mask pass only)
     // After the previous frame's composite read the mask (one queue).
     barrier(a.mask.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -13034,19 +14010,89 @@ struct WetUbo {
     float prev[3][4];   // the previous frame's camera axes (world) with its eye in [3]
     float prevp[4];     // its 1 / px, 1 / py
     float glass[4];     // stage 2: glass strength (0: none), 1 = a dry frame (only glass), 1 = the surface pass ran, 0
+    float rt[4];        // --rt-reflections: 1 = rays this frame (0: none), their reach (world units), 0, 0
+    float rt_amb[4];    // its hit shading's ambient light (rgb)
+    float flow[4];      // --rain-water: gutter streams' strength (0: none), the time (s), 0, 0
 };
+// --rt-reflections' ambient light at a hit the screen does not show: the level's fog colour (the wet
+// pass's, when it has one), else this dim night blue.
+static const float WET_RT_AMBIENT[3] = {0.05f, 0.06f, 0.08f};
+
+// --rt-reflections: the ray-query trace's objects (the rest of the wet pass stays).
+static void wet_rt_free() {
+    Wet &a = s.wet;
+    if (a.trace_rt) vkDestroyPipeline(s.dev, a.trace_rt, nullptr);
+    if (a.rt_fs) vkDestroyShaderModule(s.dev, a.rt_fs, nullptr);
+    if (a.rt_layout) vkDestroyPipelineLayout(s.dev, a.rt_layout, nullptr);
+    if (a.rt_pool) vkDestroyDescriptorPool(s.dev, a.rt_pool, nullptr);
+    if (a.rt_set_layout) vkDestroyDescriptorSetLayout(s.dev, a.rt_set_layout, nullptr);
+    a.trace_rt = VK_NULL_HANDLE;
+    a.rt_fs = VK_NULL_HANDLE;
+    a.rt_layout = VK_NULL_HANDLE;
+    a.rt_pool = VK_NULL_HANDLE;
+    a.rt_set_layout = VK_NULL_HANDLE;
+    for (VkDescriptorSet &d : a.rt_set) d = VK_NULL_HANDLE;
+}
+// --rt-reflections (with s.rt.on): the trace pipeline again from wet.frag's -DRT_REFL build (spec: the
+// trace's specialization), its layout (the trace's sets, then the top level's set) and one set per
+// frame slot holding that slot's top level. false on a failure (wet_rt_free cleans up).
+static bool wet_rt_create(bool ms, const VkSpecializationInfo *spec) {
+    Wet &a = s.wet;
+    VkDescriptorSetLayoutBinding lb{0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 1;
+    li.pBindings = &lb;
+    if (VKC(vkCreateDescriptorSetLayout, s.dev, &li, nullptr, &a.rt_set_layout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, (uint32_t)MAX_FRAMES_IN_FLIGHT};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pci.maxSets = (uint32_t)MAX_FRAMES_IN_FLIGHT;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &ps;
+    if (VKC(vkCreateDescriptorPool, s.dev, &pci, nullptr, &a.rt_pool) != VK_SUCCESS) return false;
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = a.rt_pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &a.rt_set_layout;
+        if (VKC(vkAllocateDescriptorSets, s.dev, &ai, &a.rt_set[i]) != VK_SUCCESS) return false;
+        VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+        wa.accelerationStructureCount = 1;
+        wa.pAccelerationStructures = &s.rt.slot[i].tlas;
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.pNext = &wa;
+        w.dstSet = a.rt_set[i];
+        w.dstBinding = 0;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        vkUpdateDescriptorSets(s.dev, 1, &w, 0, nullptr);
+    }
+    const bool cover = a.trace_layout != VK_NULL_HANDLE;   // the trace's set 1 is the rain cover's
+    const VkDescriptorSetLayout sets[3] = {a.set_layout, cover ? s.cover.set_layout : a.rt_set_layout, a.rt_set_layout};
+    VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SsaoPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = cover ? 3 : 2;
+    pli.pSetLayouts = sets;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    if (VKC(vkCreatePipelineLayout, s.dev, &pli, nullptr, &a.rt_layout) != VK_SUCCESS) return false;
+    a.rt_fs = cover ? (ms ? shader(wet_cover_ms_rt_frag, sizeof wet_cover_ms_rt_frag) : shader(wet_cover_rt_frag, sizeof wet_cover_rt_frag))
+                    : (ms ? shader(wet_ms_rt_frag, sizeof wet_ms_rt_frag) : shader(wet_rt_frag, sizeof wet_rt_frag));
+    if (!a.rt_fs) return false;
+    a.trace_rt = fullscreen_pipeline(a.vs, a.rt_layout, a.rt_fs, a.half_pass, VK_SAMPLE_COUNT_1_BIT, FS_REPLACE, false, spec);
+    return a.trace_rt != VK_NULL_HANDLE;
+}
 
 static void wet_free() {
     Wet &a = s.wet;
-    for (VkPipeline p : {a.trace, a.blur, a.comp, a.hiz_p0, a.hiz_p, a.temporal, a.surf_pipe})
+    for (VkPipeline p : {a.trace, a.blur, a.comp, a.hiz_p0, a.hiz_p, a.temporal, a.surf_pipe, a.trace_rt})
         if (p) vkDestroyPipeline(s.dev, p, nullptr);
-    for (VkShaderModule m : {a.vs, a.fs, a.trace_fs, a.hiz_fs0, a.hiz_fs, a.surf_vs, a.surf_fs})
+    for (VkShaderModule m : {a.vs, a.fs, a.trace_fs, a.hiz_fs0, a.hiz_fs, a.surf_vs, a.surf_fs, a.rt_fs})
         if (m) vkDestroyShaderModule(s.dev, m, nullptr);
-    for (VkPipelineLayout l : {a.layout, a.trace_layout, a.hiz_layout, a.surf_layout})
+    for (VkPipelineLayout l : {a.layout, a.trace_layout, a.hiz_layout, a.surf_layout, a.rt_layout})
         if (l) vkDestroyPipelineLayout(s.dev, l, nullptr);
-    for (VkDescriptorPool p : {a.pool, a.hiz_pool})
+    for (VkDescriptorPool p : {a.pool, a.hiz_pool, a.rt_pool})
         if (p) vkDestroyDescriptorPool(s.dev, p, nullptr);
-    for (VkDescriptorSetLayout l : {a.set_layout, a.hiz_set_layout})
+    for (VkDescriptorSetLayout l : {a.set_layout, a.hiz_set_layout, a.rt_set_layout})
         if (l) vkDestroyDescriptorSetLayout(s.dev, l, nullptr);
     for (VkFramebuffer f : {a.fb, a.fb_a, a.fb_b, a.fb_h[0], a.fb_h[1], a.surf_fb})
         if (f) vkDestroyFramebuffer(s.dev, f, nullptr);
@@ -13550,6 +14596,7 @@ static bool wet_create(int sssr) {
     if (!a.trace || !a.blur || !a.comp) return false;
     a.temporal = fullscreen_pipeline(a.vs, a.layout, a.fs, a.half_pass, VK_SAMPLE_COUNT_1_BIT, FS_REPLACE, false, &spec[3]);
     if (!a.temporal) return false;
+    if (sssr && cfg.rt_reflections && s.rt.on && !wet_rt_create(ms, &spec[0])) wet_rt_free();   // --rt-reflections: without it, SSSR alone
     return !sssr || wet_hiz_pipelines();
 }
 
@@ -13588,10 +14635,11 @@ static void wet_half(Image &dst, VkFramebuffer fb, VkPipeline pipe, VkDescriptor
     rb.renderArea = {{0, 0}, {(uint32_t)a.rw, (uint32_t)a.rh}};
     vkCmdBeginRenderPass(s.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    const bool cover = pipe == a.trace && a.trace_layout;   // the trace with the rain cover map: set 1
-    const VkPipelineLayout pl = cover ? a.trace_layout : a.layout;
-    const VkDescriptorSet sets[2] = {set, s.cover.set};
-    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, cover ? 2 : 1, sets, 0, nullptr);
+    const bool rt = pipe == a.trace_rt && a.trace_rt;   // --rt-reflections' trace: the slot's top level after its sets
+    const bool cover = (pipe == a.trace || rt) && a.trace_layout;   // the trace with the rain cover map: set 1
+    const VkPipelineLayout pl = rt ? a.rt_layout : cover ? a.trace_layout : a.layout;
+    const VkDescriptorSet sets[3] = {set, cover ? s.cover.set : a.rt_set[s.slot], a.rt_set[s.slot]};
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, rt ? (cover ? 3 : 2) : cover ? 2 : 1, sets, 0, nullptr);
     vkCmdPushConstants(s.cmd, pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     VkViewport v{0, 0, (float)a.rw, (float)a.rh, 0, 1};
     vkCmdSetViewport(s.cmd, 0, 1, &v);
@@ -13701,6 +14749,8 @@ static void wet_exec(const RRainWet &p) {
     // reprojected through the previous camera, clamped to this frame's neighbourhood); dry and wet ground
     // without puddles stay this frame's alone, and a frame without puddles is as before.
     const bool pud_hist = !a.sssr && p.puddles > 0;
+    // --rt-reflections: this frame's trace casts rays (rt_prepare); their hits are lit by the lights too.
+    const bool rt_refl = a.sssr && a.trace_rt && s.rt.refl_trace;
     if (streaks || glass_lights || mats || a.mat_ubo || a.neon_ubo || a.sssr || pud_hist) {
         WetUbo u{};
         if (a.sssr || pud_hist) {   // --reflections sssr: the noise's frame, the budget, the previous frame's camera if it is one
@@ -13727,7 +14777,13 @@ static void wet_exec(const RRainWet &p) {
             u.prevp[0] = a.prev_p[0];
             u.prevp[1] = a.prev_p[1];
         }
-        if (streaks || glass_lights) {   // light streaks: their gain, the lights (the glass's: the lights alone)
+        if (rt_refl) {   // --rt-reflections: on, the reach, the hit shading's ambient light (the fog colour when there is one)
+            u.rt[0] = 1.0f;
+            u.rt[1] = RT_REFL_REACH;
+            const bool fog = p.fog_rgb[0] > 0 || p.fog_rgb[1] > 0 || p.fog_rgb[2] > 0;
+            for (int c = 0; c < 3; c++) u.rt_amb[c] = fog ? (p.fog_rgb[c] > 1 ? 1.0f : p.fog_rgb[c]) : WET_RT_AMBIENT[c];
+        }
+        if (streaks || glass_lights || (rt_refl && p.nlights > 0)) {   // light streaks: their gain, the lights (the glass's and the rays' hits: the lights alone)
             if (streaks) pc.cam[0][3] = p.streaks > 8 ? 8.0f : p.streaks;
             const uint32_t n = p.nlights < RENDERER_WET_LIGHTS ? p.nlights : RENDERER_WET_LIGHTS;
             u.k[0] = (float)n;
@@ -13753,6 +14809,10 @@ static void wet_exec(const RRainWet &p) {
             memcpy(u.wall, s.walls.box, sizeof u.wall);
             memcpy(u.wallz, s.walls.box + 4, sizeof u.wallz);
         }
+        if (p.flow > 0 && p.puddles > 0 && !damp && !p.dry) {   // --rain-water: the gutter streams (with the puddles, in rain)
+            u.flow[0] = p.flow > 1 ? 1.0f : p.flow;
+            u.flow[1] = p.time;
+        }
         if (damp) u.damp[0] = 1;   // damp streets: the damp mode
         if (neon) u.damp[1] = p.neon > 1 ? 1.0f : p.neon;   // neon reflections: the saturated colours' share
         a.mat_ubo = mats;
@@ -13769,7 +14829,10 @@ static void wet_exec(const RRainWet &p) {
     }
     if (a.sssr) {   // --reflections sssr: the hierarchy, the stochastic trace, its accumulation into h[cur], the blur of that
         wet_hiz_build(pc);
-        wet_half(a.a, a.fb_a, a.trace, a.set_src, pc);
+        wet_half(a.a, a.fb_a, rt_refl ? a.trace_rt : a.trace, a.set_src, pc);   // --rt-reflections: the ray-query trace
+        if (rt_refl && !s.rt.refl_frames++)
+            printf("[rt-reflections] first traced frame: %u instance%s (characters %s, world %s), %dx%d trace\n", s.rt.ninst, s.rt.ninst == 1 ? "" : "s",
+                   s.rt.trace ? "in" : "out", s.rt.world_trace ? "in" : "out", a.rw, a.rh);
         wet_half(a.h[a.cur], a.fb_h[a.cur], a.temporal, a.set_t[a.cur], pc);
         wet_half(a.b, a.fb_b, a.blur, a.set_h[a.cur], pc);
         a.cur ^= 1;
@@ -14315,6 +15378,7 @@ static void wshadow_record(VkDeviceSize index_offset, float sx, float sy, std::u
         u.gin[2] = p.clearance;
         u.gfwd[0] = p.ahead[0];
         u.gfwd[1] = p.ahead[1];
+        if (cfg.shadow_pcss > 0) shadow_pcss_world_params(cfg.shadow_pcss, p.texel, p.depth, &u.gin[3], &u.gfwd[2]);
     }
     c.had_map = first != nullptr;
     // After the previous frames' reads of the buffer (one queue), before this frame's.
@@ -14322,8 +15386,22 @@ static void wshadow_record(VkDeviceSize index_offset, float sx, float sy, std::u
     mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
     mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (first && rt_world_shadow_rays(s.rt.world_trace, cfg.rt_world_shadows)) {   // --rt-world-shadows: rays towards the sun instead of the map
+        const RWorldShadow &p = c.p;
+        const float *d = p.world_to_map[2];   // depth grows along the light's travel: the sun is the other way
+        const float n = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (n > 0 && p.depth > 0) {
+            u.rt[0] = 1.0f;
+            u.rt[1] = RT_SUN_CONE;
+            rt_shadows_jitter(s.rt.frame, &u.rt[2]);
+            for (int i = 0; i < 3; i++) u.sun[i] = -d[i] / n;
+            u.sun[3] = p.depth;
+        }
+    }
     // Everything but the gate's own state (it carries over from frame to frame).
     vkCmdUpdateBuffer(s.cmd, c.buf.buf, 0, offsetof(WorldShadowGpu, gate), &u);
+    if (s.rt.on)   // and the rays' words after it
+        vkCmdUpdateBuffer(s.cmd, c.buf.buf, offsetof(WorldShadowGpu, rt), sizeof(WorldShadowGpu) - offsetof(WorldShadowGpu, rt), &u.rt);
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
@@ -14869,12 +15947,14 @@ static int record_frame(void) {
     s.glass.executed = 0;
     s.bloom.executed = 0;
     s.filmic.executed = 0;
+    s.camfx.executed = 0;
+    s.mb.executed = 0;
     s.taa.executed = 0;
     s.fg.executed = 0;
     s.fg.captured = s.fg.built = s.fg.hud_taken = false;
     s.dof.executed = 0;
     s.rain.executed = 0;
-    s.sky.executed = s.sky.lines_executed = 0;
+    s.sky.executed = s.sky.lines_executed = s.sky.city_executed = 0;
     s.ssao.executed = 0;
     s.splash.executed = 0;
     if (!s.wet.executed) s.wet.hist_ok = false;   // --reflections sssr: no history after a frame without the pass
@@ -14901,6 +15981,8 @@ static int record_frame(void) {
     size_t splash_at = s.ops.size();  // the rain splashes (renderer_rain_splash), if any
     size_t wet_at = s.ops.size();     // the wet ground (renderer_rain_wet), if any
     size_t filmic_at = s.ops.size();  // the filmic pass (renderer_filmic), if any
+    size_t mblur_at = s.ops.size();   // the motion blur (renderer_motion_blur), if any
+    size_t camfx_at = s.ops.size();   // the camera effects (renderer_camfx), if any
     size_t lamp_at = s.ops.size();    // the lamp lights (renderer_lamp_lights), if any
     size_t contact_at = s.ops.size(); // the contact shadows (renderer_contact), if any
     size_t shaft_at = s.ops.size();   // the light shafts (renderer_light_shafts), if any
@@ -14916,6 +15998,8 @@ static int record_frame(void) {
     for (size_t i = 0; i < s.ops.size(); i++) {
         if (s.ops[i].kind == OP_CONTACT && contact_at == s.ops.size()) contact_at = i;
         if (s.ops[i].kind == OP_FILMIC && filmic_at == s.ops.size()) filmic_at = i;
+        if (s.ops[i].kind == OP_MBLUR && mblur_at == s.ops.size()) mblur_at = i;
+        if (s.ops[i].kind == OP_CAMFX && camfx_at == s.ops.size()) camfx_at = i;
         if (s.ops[i].kind == OP_LAMP && lamp_at == s.ops.size()) lamp_at = i;
         if (s.ops[i].kind == OP_SHAFT && shaft_at == s.ops.size()) shaft_at = i;
         if (s.ops[i].kind == OP_VOLFOG && volfog_at == s.ops.size()) volfog_at = i;
@@ -14981,6 +16065,10 @@ static int record_frame(void) {
     lshadow_update();
     gp_mark(GP_PREP);
     if (s.rt.on) {   // --rt-shadows: the casters' acceleration structures, before every pass that draws receivers
+        if (s.rt.world_ok) {   // --rt-world-shadows: the world's, when it changed
+            rt_world_record();
+            gp_mark(GP_RT_WORLD);
+        }
         rt_record();
         gp_mark(GP_RT_BUILD);
     }
@@ -15080,7 +16168,7 @@ static int record_frame(void) {
     clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = glass || bloom_at < s.ops.size() || ssao_at < s.ops.size() || splash_at < s.ops.size() || wet_at < s.ops.size() ||
-                            soft_at < s.ops.size() || filmic_at < s.ops.size() || lamp_at < s.ops.size() ||
+                            soft_at < s.ops.size() || filmic_at < s.ops.size() || mblur_at < s.ops.size() || camfx_at < s.ops.size() || lamp_at < s.ops.size() ||
                             contact_at < s.ops.size() || shaft_at < s.ops.size() || volfog_at < s.ops.size() || grab_at < s.ops.size() ||
                             taa_at < s.ops.size() || fg_at < s.ops.size() || fg_end_at < s.ops.size() || hdr_at < s.ops.size() ||
                             hdr_end_at < s.ops.size()
@@ -15176,11 +16264,26 @@ static int record_frame(void) {
                 gp_mark(GP_WET);
                 ps = PassState();
             }
+        } else if (op.kind == OP_MBLUR) {
+            if (i == mblur_at) {
+                gp_mark(GP_SCENE);
+                if (mblur_exec()) {
+                    gp_mark(GP_MBLUR);
+                    ps = PassState();   // a new render pass instance
+                }
+            }
         } else if (op.kind == OP_FILMIC) {
             if (i == filmic_at) {
                 gp_mark(GP_SCENE);
                 filmic_exec();
                 gp_mark(GP_FILMIC);
+                ps = PassState();   // a new render pass instance
+            }
+        } else if (op.kind == OP_CAMFX) {
+            if (i == camfx_at) {
+                gp_mark(GP_SCENE);
+                camfx_exec();
+                gp_mark(GP_CAMFX);
                 ps = PassState();   // a new render pass instance
             }
         } else if (op.kind == OP_GLASS) {
@@ -15239,6 +16342,13 @@ static int record_frame(void) {
             gp_mark(GP_SCENE);
             skyline_exec(op, index_offset, sx, sy);
             gp_mark(GP_SKY);
+            s.taa.jitter_now = false;
+            ps = PassState();
+        } else if (op.kind == OP_SKY3D) {
+            s.taa.jitter_now = i < taa_at;
+            gp_mark(GP_SCENE);
+            city_exec(op, sx, sy);
+            gp_mark(GP_SKY3D);
             s.taa.jitter_now = false;
             ps = PassState();
         } else {
@@ -15522,6 +16632,7 @@ void renderer_last_timing(RendererTiming *t) { *t = s.timing; }
 }  // extern "C"
 
 // ---- --gpu-skinning ----
+static void native_builds_join();
 static void skin_free() {
     Skin &k = s.skin;
     for (SkinSlot &sl : k.slot) {
@@ -15532,6 +16643,9 @@ static void skin_free() {
     }
     for (Buffer &b : k.kept) free_buffer(&b);
     for (VkPipeline p : {k.skin, k.faces, k.normals})
+        if (p) vkDestroyPipeline(s.dev, p, nullptr);
+    native_builds_join();
+    for (VkPipeline p : k.native)
         if (p) vkDestroyPipeline(s.dev, p, nullptr);
     if (k.layout) vkDestroyPipelineLayout(s.dev, k.layout, nullptr);
     if (k.set_layout) vkDestroyDescriptorSetLayout(s.dev, k.set_layout, nullptr);
@@ -15621,8 +16735,10 @@ static bool skin_create() {
 }
 // At renderer_init with RendererConfig.gpu_skin: a failure frees everything and leaves it off
 // (renderer_skin_on() 0: the caller runs the programs on the CPU).
+static bool vsh_native_on = true;   // translated vertex programs (native_pipeline; renderer_vsh_native)
 static void skin_init() {
     if (!cfg.gpu_skin) return;
+    vsh_native_on = !cfg.no_vsh_native;   // --vsh-native off: the interpreter only
     if (skin_create()) {
         s.skin.ok = true;
         return;
@@ -15639,24 +16755,29 @@ static int skin_upload(VkDeviceSize index_offset) {
     // The jobs by size (stable: the 64-vertex chunks), so skin_record dispatches each size class on
     // its own instead of every job times the largest one's chunks (a
     // frame's 511 jobs made a grid of 31682 workgroups for 1934 with work).
-    auto chunks_of = [](const RSkinJob &j) { return (j.nv + 63) / 64; };
+    // --vsh-native: by pipeline first (the translated ones, then the interpreter's), one bound
+    // pipeline per run of jobs.
+    auto order_of = [&](size_t i) { return (uint64_t)(k.nat[i] ? k.nat[i] : 0xFFFFu) << 32 | (k.jobs[i].nv + 63) / 64; };
     bool sorted = true;
-    for (size_t i = 1; i < k.jobs.size() && sorted; i++) sorted = chunks_of(k.jobs[i - 1]) <= chunks_of(k.jobs[i]);
+    for (size_t i = 1; i < k.jobs.size() && sorted; i++) sorted = order_of(i - 1) <= order_of(i);
     if (!sorted) {
         std::vector<uint32_t> order(k.jobs.size());
         for (uint32_t i = 0; i < order.size(); i++) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return chunks_of(k.jobs[a]) < chunks_of(k.jobs[b]); });
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return order_of(a) < order_of(b); });
         std::vector<RSkinJob> jobs(k.jobs.size());
         std::vector<uint32_t> dst(k.dst.size());
         std::vector<uint8_t> prev(k.prev.size());
+        std::vector<uint16_t> nat(k.nat.size());
         for (size_t i = 0; i < order.size(); i++) {
             jobs[i] = k.jobs[order[i]];
             dst[i] = k.dst[order[i]];
             prev[i] = k.prev[order[i]];
+            nat[i] = k.nat[order[i]];
         }
         k.jobs.swap(jobs);
         k.dst.swap(dst);
         k.prev.swap(prev);
+        k.nat.swap(nat);
         k.last_job = (size_t)-1;   // recording is over for the frame
     }
     SkinSlot &sl = k.slot[s.slot];
@@ -15744,8 +16865,11 @@ static void skin_record() {
         sl.stamped = false;
     }
     k.rec_draws = (uint32_t)k.jobs.size();
-    k.rec_vertices = 0;
-    for (const RSkinJob &j : k.jobs) k.rec_vertices += j.nv;
+    k.rec_vertices = k.rec_native_draws = k.rec_native_vertices = 0;
+    for (size_t i = 0; i < k.jobs.size(); i++) {
+        k.rec_vertices += k.jobs[i].nv;
+        if (k.nat[i]) k.rec_native_draws++, k.rec_native_vertices += k.jobs[i].nv;
+    }
     if (!k.ok || k.jobs.empty() || !k.set) return;
     if (k.timestamps) {
         vkCmdResetQueryPool(s.cmd, sl.queries, 0, 2);
@@ -15764,19 +16888,32 @@ static void skin_record() {
         parts = n.nparts > parts ? n.nparts : parts;
         nchunks = (n.nv + 63) / 64 > nchunks ? (n.nv + 63) / 64 : nchunks;
     }
-    // The jobs are sorted by size (skin_upload): one dispatch per power-of-two size class, its
-    // first job in the push constant.
-    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.skin);
-    for (uint32_t first = 0, n = (uint32_t)k.jobs.size(); first < n;) {
-        uint32_t cls = 1;
-        while (cls < (k.jobs[first].nv + 63) / 64) cls *= 2;
-        uint32_t last = first;
-        while (last < n && (k.jobs[last].nv + 63) / 64 <= cls) last++;
-        const uint32_t wide = (k.jobs[last - 1].nv + 63) / 64;
-        vkCmdPushConstants(s.cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &first);
-        vkCmdDispatch(s.cmd, wide ? wide : 1, last - first, 1);
-        first = last;
+    // The jobs are sorted by pipeline (--vsh-native's translated ones first, then the
+    // interpreter's) and size (skin_upload): per pipeline, one dispatch per power-of-two size
+    // class, its first job in the push constant.
+    bool interp_marked = false;
+    for (uint32_t run = 0, n = (uint32_t)k.jobs.size(); run < n;) {
+        const uint16_t pi = k.nat[run];
+        uint32_t end = run;
+        while (end < n && k.nat[end] == pi) end++;
+        if (!pi && !interp_marked) {
+            gp_mark(GP_SKIN_NATIVE);
+            interp_marked = true;
+        }
+        vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pi ? k.native[pi] : k.skin);
+        for (uint32_t first = run; first < end;) {
+            uint32_t cls = 1;
+            while (cls < (k.jobs[first].nv + 63) / 64) cls *= 2;
+            uint32_t last = first;
+            while (last < end && (k.jobs[last].nv + 63) / 64 <= cls) last++;
+            const uint32_t wide = (k.jobs[last - 1].nv + 63) / 64;
+            vkCmdPushConstants(s.cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &first);
+            vkCmdDispatch(s.cmd, wide ? wide : 1, last - first, 1);
+            first = last;
+        }
+        run = end;
     }
+    if (!interp_marked) gp_mark(GP_SKIN_NATIVE);
     gp_mark(GP_SKIN);
     if (!k.njobs.empty()) {
         skin_barrier(VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
@@ -15910,6 +17047,7 @@ static void taa_poses() {
                     k.jobs.push_back(pj);
                     k.dst.push_back(k.dst[d.cur]);
                     k.prev.push_back(1);
+                    k.nat.push_back(k.nat[d.cur]);
                 }
             }
             d.cur = k.jobs[d.cur].out_vertex;
@@ -15928,12 +17066,120 @@ static void taa_poses() {
         k.jobs.push_back(pj);
         k.dst.push_back(k.dst[d.cur]);
         k.prev.push_back(1);
+        k.nat.push_back(k.nat[d.cur]);
         d.cur = cur;
         t.vel_reskin++;
     }
     static const int log = getenv("XB_TAA_KEPT_LOG") ? 1 : 0;
     static uint32_t frames;
     if (log && !(++frames % 300)) printf("[taa] velocity draws: %u from last frame's kept positions, %u re-skinned\n", t.vel_kept, t.vel_reskin);
+}
+
+// --vsh-native: the translated pipeline of a draw's program and layout (src/renderer/vsh_native.h),
+// built the first time they are seen (tens of ms, once; kept in the pipeline cache); 0 for a
+// program the translator does not cover, a pipeline that failed or (pipeline_async) one still
+// building or waiting for a build slot: the interpreter runs it.
+namespace {   // declared beside Skin
+struct NativeBuild {
+    uint64_t key = 0;
+    VshProgram prog;
+    uint32_t el[16] = {}, nel = 0;
+    pthread_t thread;
+    bool threaded = false;
+    int done = 0;   // __atomic
+    size_t words = 0;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    double ms = 0;
+};
+}  // namespace
+static void native_build_run(NativeBuild *b) {
+    const double t0 = now_ms();
+    uint32_t *words = nullptr;
+    b->words = vsh_native_build(&b->prog, b->el, b->nel, &words);
+    b->pipe = b->words ? skin_pipeline(words, b->words * 4) : VK_NULL_HANDLE;
+    free(words);
+    b->ms = now_ms() - t0;
+    __atomic_store_n(&b->done, 1, __ATOMIC_RELEASE);
+}
+static void *native_build_thread(void *arg) {
+    native_build_run((NativeBuild *)arg);
+    return nullptr;
+}
+// A finished build's pipeline into the table (its index; 0 when it failed), logged once.
+static uint16_t native_take(NativeBuild *b) {
+    Skin &k = s.skin;
+    if (b->threaded) pthread_join(b->thread, nullptr);
+    uint16_t at = 0;
+    if (b->pipe) {
+        at = (uint16_t)k.native.size();
+        k.native.push_back(b->pipe);
+        pthread_mutex_lock(&pw.lock);   // in s.pcache: the next pipe_save writes it
+        pw.gen++;
+        pthread_mutex_unlock(&pw.lock);
+    }
+    printf("[vsh-native] program %016llx (%u instructions, %u inputs): %s (%.1f ms%s)\n", (unsigned long long)b->key, b->prog.n, b->nel,
+           b->pipe ? "native pipeline" : b->words ? "pipeline creation failed, interpreter" : "not translated, interpreter", b->ms,
+           b->threaded ? ", background" : "");
+    delete b;
+    return at;
+}
+static void native_builds_join() {
+    for (NativeBuild *b : s.skin.builds) {
+        if (b->threaded) pthread_join(b->thread, nullptr);
+        if (b->pipe) vkDestroyPipeline(s.dev, b->pipe, nullptr);
+        delete b;
+    }
+    s.skin.builds.clear();
+}
+// Every program the interpreter runs is translated (T4: world and object programs too, hundreds
+// of (program, layout) pairs in a level), so the table holds up to NATIVE_MAX pipelines and, with
+// pipeline_async, at most NATIVE_BUILDS build at once (each thread compiles one pipeline; a
+// 4-core laptop keeps cores for the game): a draw seen while all are busy stays on the
+// interpreter and asks again next time. Finished builds are taken on the next draw of any
+// program, so a slot never waits for its own program to be drawn again.
+static constexpr size_t NATIVE_MAX = 1024, NATIVE_BUILDS = 2;
+static void native_reap() {
+    Skin &k = s.skin;
+    for (size_t i = 0; i < k.builds.size();) {
+        NativeBuild *b = k.builds[i];
+        if (!__atomic_load_n(&b->done, __ATOMIC_ACQUIRE)) {
+            i++;
+            continue;
+        }
+        k.builds.erase(k.builds.begin() + (long)i);
+        const uint64_t key = b->key;
+        k.native_at[key] = native_take(b);
+    }
+}
+static uint16_t native_pipeline(const uint32_t (*ins)[4], const RSkinJob &j) {
+    Skin &k = s.skin;
+    if (!k.builds.empty()) native_reap();
+    const uint64_t key = vsh_native_key(ins, j.nins, j.el, j.nel);
+    const auto it = k.native_at.find(key);
+    if (it != k.native_at.end()) return it->second != Skin::NATIVE_PENDING ? it->second : 0;   // built, or building
+    const bool full = k.native.size() + k.builds.size() > NATIVE_MAX;
+    if (!full && cfg.pipeline_async && k.builds.size() >= NATIVE_BUILDS) return 0;   // asked again on a later draw
+    NativeBuild *b = new NativeBuild;
+    b->key = key;
+    b->prog.n = j.nins <= VSH_MAX_INSTRUCTIONS ? j.nins : 0;
+    for (uint32_t i = 0; i < b->prog.n; i++) gsk_unpack_ins(ins[i], &b->prog.ins[i]);
+    b->nel = j.nel <= 16 ? j.nel : 16;
+    memcpy(b->el, j.el, sizeof b->el);
+    if (!b->prog.n || !vsh_native_eligible(&b->prog) || full) {
+        delete b;
+        k.native_at.emplace(key, 0);
+        return 0;
+    }
+    if (cfg.pipeline_async && pthread_create(&b->thread, nullptr, native_build_thread, b) == 0) {
+        b->threaded = true;
+        k.builds.push_back(b);
+        k.native_at.emplace(key, Skin::NATIVE_PENDING);
+        return 0;
+    }
+    native_build_run(b);
+    const uint16_t at = native_take(b);
+    k.native_at.emplace(key, at);
+    return at;
 }
 
 extern "C" {
@@ -15986,9 +17232,10 @@ static int32_t draw_skinned(const RViewport *vp, uint32_t flags, const RSkinJob 
     k.jobs.push_back(j);
     k.dst.push_back(first);
     k.prev.push_back(0);
+    k.nat.push_back(vsh_native_on ? native_pipeline(ins, j) : 0);
     k.last_job = k.jobs.size() - 1;
     Op &op = s.ops.back();
-    if (vertex_check && vertex_check_frame) k.vcheck.push_back({first, j.nv, op.first_index, op.index_count, k.draw_tag});
+    if (vertex_check && vertex_check_frame) k.vcheck.push_back({first, j.nv, op.first_index, op.index_count, k.draw_tag, k.nat.back() != 0});
     if (!lit || (op.pipe_key & SOFT_KEY)) return (int32_t)first;
     s.normals.resize(s.verts.size() * 3, 0.0f);
     SkinNormJob n{};
@@ -16075,6 +17322,12 @@ void renderer_skin_stats(float *gpu_ms, uint32_t *draws, uint32_t *vertices) {
     *gpu_ms = s.skin.gpu_ms;
     *draws = s.skin.rec_draws;
     *vertices = s.skin.rec_vertices;
+}
+void renderer_vsh_native(int on) { vsh_native_on = on != 0; }
+void renderer_vsh_native_stats(uint32_t *draws, uint32_t *vertices, uint32_t *pipelines) {
+    *draws = s.skin.rec_native_draws;
+    *vertices = s.skin.rec_native_vertices;
+    *pipelines = (uint32_t)s.skin.native.size() - 1;
 }
 const RVertex *renderer_debug_vertices(void) { return s.skin.debug_verts; }
 const float *renderer_debug_normals(void) { return s.skin.debug_normals; }

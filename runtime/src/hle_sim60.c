@@ -63,6 +63,24 @@
 #define CAVE_RRSKIP 0x005d4ec0u   /* after it: small turns of a scripted pair (29 bytes) */
 #define CAVE_RRPRE 0x005d4ee0u    /* after it: the w == 1.0f check before the pair selector (70 bytes) */
 #define CAVE_RRSTALE 0x005d4f70u  /* after it: a re-root repeated on the half tick (94 bytes) */
+/* Follow camera smoothing (FUN_0003b450): sqrt of a residual factor, in the free tail of the
+ * root-key cave's page (0x5d4e0b-0x5d4ea0, checked zero before writing). */
+#define CAVE_CAMSQ 0x005d4e0cu    /* [ecx] = sqrt(max([ecx], 0)) (20 bytes) */
+#define CAVE_CAMMID_A 0x005d4e20u /* target A, distance factor: sqrt of both factors (28 bytes) */
+#define CAVE_CAMMID_B 0x005d4e40u /* target B, the same (28 bytes) */
+#define CAVE_CAMFAR_A 0x005d4e60u /* target A, far factor from the x87 stack (22 bytes) */
+#define CAVE_CAMFAR_B 0x005d4e80u /* target B, the same (22 bytes) */
+/* Follow camera, gameplay class 0x41c098 (update 0x51690 -> FUN_0004e2e0): per-update smoothing
+ * gains. The position gain [camera+0x374] (written by several functions) becomes 1 - sqrt(1 - g)
+ * where it is read; T is the shared tail (xmm3 = 1 - g in, xmm0 = 1 - sqrt(max(xmm3, 0)) out). */
+#define K_ONE 0x0040ffc8u         /* 1.0f in the title's .rdata */
+#define CAVE_CAMGAIN_T 0x005d4f30u /* in the gap after the pair selector (24 bytes) */
+#define CAVE_CAMGAIN_A 0x005d4f48u /* position gain, the update's first read (26 bytes) */
+#define CAVE_CAMGAIN_B 0x005d4bd8u /* after the scene cut cave: the z gain max(g, 0.35) (27 bytes) */
+#define K_CAMLOOK_1 0x005d4bf4u   /* 1 - sqrt(1 - 0.3) */
+#define K_CAMLOOK_2 0x005d4bf8u   /* 1 - sqrt(1 - 0.405) */
+#define K_CAMLOOK_3 0x005d4bfcu   /* 1 - sqrt(1 - 0.48) */
+#define K_CAMRELAX 0x0044c078u    /* 0.1 = sqrt(0.01), after K_LITTER_G in the unused .rdata tail */
 /* call rel32 from the instruction at va (5 bytes) to target. */
 #define CALL(va, target) 0xe8, B4((uint32_t)(target) - ((uint32_t)(va) + 5u))
 /* mov r32,N (opcode b8+r, imm32) used as a divisor of the brain age: N -> 2N. */
@@ -133,15 +151,18 @@ const Sim60Patch sim60_table[] = {
      * of a clip such as the sprint's footfalls (FUN_00013d70), landings and hits). Per update and
      * per entry: the intensity +0x1b0 rises to the target +0x198 by 0.65 of the gap while the
      * timer +0x1a4 runs, then fades x0.6 (zero below 0.001); the timer drops by the rate +0x190 x
-     * min(dt x 54, 1). Then a new random offset o = 0.5 (rand - 0.5) + 0.5 o, x intensity, is
+     * min(dt x 54, 1); the rate is the camera step (max(dt, 1/30) above), so it halves with the
+     * world step by itself. Then a new random offset o = 0.5 (rand - 0.5) + 0.5 o, x intensity, is
      * added to the camera. At 60 Hz the jitter had twice the frequency and the pulses rose, faded
      * and ended twice as fast: the sprint shake looked too fast. The rise and fade per update
-     * become 1 - sqrt(0.35) and sqrt(0.6), the timer step min(dt x 54, 0.5) (the same per second,
-     * also in slow motion), and on odd steps the random draw is skipped: the camera gets the
+     * become 1 - sqrt(0.35) and sqrt(0.6), the timer factor min(dt x 60, 1) (1 at both steps, so
+     * the timer drops by the already halved rate: 1.0 a second as at 30 Hz; the shipped 54 gave
+     * 0.9, and an earlier cap of 0.5 on top of the halved rate made every pulse last twice as
+     * long: measured time to peak 283 ms against 133 ms at 30 Hz), and on odd steps the random draw is skipped: the camera gets the
      * offset of the last even step, a new one 30 times a second as at 30 Hz. */
     MULSS_XMM0("shake rise", 0x000373e4u, 0x0041b824u, K_SHAKE_APPROACH),
     MULSS_XMM0("shake fade", 0x00037413u, 0x0041b820u, K_SHAKE_DECAY),
-    OPERAND("shake timer step", 0x00037507u, 0xf3, 0x0f, 0x10, 0x0d, K_1, K_1_2),
+    MULSS_XMM0("shake timer factor", 0x000374ffu, 0x0041b814u, K_60),
     {"shake rise constant", K_SHAKE_APPROACH, 4, {0, 0, 0, 0}, {B4(F_SHAKE_APPROACH)}},
     {"shake fade constant", K_SHAKE_DECAY, 4, {0, 0, 0, 0}, {B4(F_SHAKE_DECAY)}},
     /* mov ecx,0x5a6f18 (the random generator) before the first draw -> the cave: odd step: xmm1 =
@@ -150,6 +171,78 @@ const Sim60Patch sim60_table[] = {
     {"shake jitter cave", CAVE_SHAKE, 32, {0},
      {TEST_STEP_ODD, 0x75, 0x0a, 0xb9, 0x18, 0x6f, 0x5a, 0x00, JMP(CAVE_SHAKE + 14u, 0x0003762eu),
       0xf3, 0x0f, 0x10, 0x0d, B4(K_1), JMP(CAVE_SHAKE + 27u, 0x0003772cu)}},
+    /* Follow camera (the update from 0x3ba90 calls FUN_0003b450(camera, target_a, target_b) once per
+     * world update, no dt): each of the two stored positions (+0x170 and +0x1dc) keeps a fraction
+     * s of its offset from the target, new = target + s x offset (FUN_0002feb0 scales, FUN_000256f0
+     * adds), s a constant or computed from the offset (the bobbing run cycle moves the target).
+     * At 60 Hz the smoothing ran twice as often, so the camera followed the bounce more tightly
+     * and rocked. Every s becomes sqrt(s): two updates leave the fraction one 30 Hz update did.
+     * Per target: s = 0.5 (height above 0.5 -> also height x 0.25) and s = 0.25 (farther than 1
+     * out) are the pushed immediates 0.5 -> sqrt(0.5) and 0.25 -> 0.5, the height factor 0.25
+     * (0x41b1c0) reads 0.5 (0x410174) instead; the factors computed in code (height 0.1-0.5: xyz
+     * min(2 g, 1), height g; distance 0.4-1: 1 - (d - 0.4) x 0.75 / 0.6) go through the caves. */
+    {"follow camera A 1/2", 0x0003b6b1u, 5, {0x68, B4(0x3f000000u)}, {0x68, B4(0x3f3504f3u)}},
+    {"follow camera A 1/4", 0x0003b72fu, 5, {0x68, B4(0x3e800000u)}, {0x68, B4(0x3f000000u)}},
+    {"follow camera B 1/2", 0x0003b9afu, 5, {0x68, B4(0x3f000000u)}, {0x68, B4(0x3f3504f3u)}},
+    {"follow camera B 1/4", 0x0003ba2au, 5, {0x68, B4(0x3e800000u)}, {0x68, B4(0x3f000000u)}},
+    MULSS_XMM0("follow camera A height", 0x0003b718u, K_1_4, K_1_2),
+    MULSS_XMM0("follow camera B height", 0x0003ba09u, K_1_4, K_1_2),
+    /* mov edx,[esp+f]; push edx (the factor pushed for the scale) -> the cave: sqrt of f and of the
+     * height factor g (stored at [esp+8] for A, [esp+0x48] for B), then as shipped. */
+    {"follow camera A distance", 0x0003b580u, 5, {0x8b, 0x54, 0x24, 0x40, 0x52}, {JMP(0x0003b580u, CAVE_CAMMID_A)}},
+    {"follow camera B distance", 0x0003b88du, 5, {0x8b, 0x54, 0x24, 0x44, 0x52}, {JMP(0x0003b88du, CAVE_CAMMID_B)}},
+    /* fstp [esp+o]; mov ecx,[esp+o] (the far factor, pushed next) -> the cave. */
+    {"follow camera A far", 0x0003b63eu, 8, {0xd9, 0x5c, 0x24, 0x44, 0x8b, 0x4c, 0x24, 0x44},
+     {JMP(0x0003b63eu, CAVE_CAMFAR_A), 0x90, 0x90, 0x90}},
+    {"follow camera B far", 0x0003b945u, 8, {0xd9, 0x5c, 0x24, 0x48, 0x8b, 0x4c, 0x24, 0x48},
+     {JMP(0x0003b945u, CAVE_CAMFAR_B), 0x90, 0x90, 0x90}},
+    {"follow camera sqrt", CAVE_CAMSQ, 20, {0},
+     {0xf3, 0x0f, 0x10, 0x01, 0x0f, 0x57, 0xc9, 0xf3, 0x0f, 0x5f, 0xc1, 0xf3, 0x0f, 0x51, 0xc0,
+      0xf3, 0x0f, 0x11, 0x01, 0xc3}},
+    {"follow camera A distance cave", CAVE_CAMMID_A, 28, {0},
+     {0x8d, 0x4c, 0x24, 0x08, CALL(CAVE_CAMMID_A + 4u, CAVE_CAMSQ), 0x8d, 0x4c, 0x24, 0x40,
+      CALL(CAVE_CAMMID_A + 13u, CAVE_CAMSQ), 0x8b, 0x54, 0x24, 0x40, 0x52, JMP(CAVE_CAMMID_A + 23u, 0x0003b585u)}},
+    {"follow camera B distance cave", CAVE_CAMMID_B, 28, {0},
+     {0x8d, 0x4c, 0x24, 0x48, CALL(CAVE_CAMMID_B + 4u, CAVE_CAMSQ), 0x8d, 0x4c, 0x24, 0x44,
+      CALL(CAVE_CAMMID_B + 13u, CAVE_CAMSQ), 0x8b, 0x54, 0x24, 0x44, 0x52, JMP(CAVE_CAMMID_B + 23u, 0x0003b892u)}},
+    {"follow camera A far cave", CAVE_CAMFAR_A, 22, {0},
+     {0xd9, 0x5c, 0x24, 0x44, 0x8d, 0x4c, 0x24, 0x44, CALL(CAVE_CAMFAR_A + 8u, CAVE_CAMSQ), 0x8b, 0x4c, 0x24, 0x44,
+      JMP(CAVE_CAMFAR_A + 17u, 0x0003b646u)}},
+    {"follow camera B far cave", CAVE_CAMFAR_B, 22, {0},
+     {0xd9, 0x5c, 0x24, 0x48, 0x8d, 0x4c, 0x24, 0x48, CALL(CAVE_CAMFAR_B + 8u, CAVE_CAMSQ), 0x8b, 0x4c, 0x24, 0x48,
+      JMP(CAVE_CAMFAR_B + 17u, 0x0003b94du)}},
+    /* Follow camera used in gameplay (vtable 0x41c098, class checked in a --sim60 run: the camera
+     * slot [0x4a7aec] holds it through mission 8). FUN_0004e2e0 runs once per world update with
+     * per-update exponential gains that are not scaled by dt; at 60 Hz each becomes 1 - sqrt(1 - g)
+     * (a fraction kept s becomes sqrt(s)), so two updates move the 30 Hz share.
+     * 1. Position: new = old + (target - old) x g, g = [camera+0x374]: 0.22 (constructor), 0.27 less
+     *    stick input, 0.8 and 0.05 in two states, then eased by 0.005 per update (0x487b1), so it
+     *    is converted where it is read, at the two uses (0x50a44; and 0x50b47 for z, as
+     *    max(g, 0.35)), not at the writers. The caves use xmm3, dead at both sites. */
+    {"follow camera gain A", 0x00050a44u, 8, {0xf3, 0x0f, 0x10, 0x85, B4(0x374)}, {JMP(0x00050a44u, CAVE_CAMGAIN_A), 0x90, 0x90, 0x90}},
+    {"follow camera gain B", 0x00050b5fu, 6, {0xf3, 0x0f, 0x10, 0x44, 0x24, 0x30}, {CALL(0x00050b5fu, CAVE_CAMGAIN_B), 0x90}},
+    {"follow camera gain tail", CAVE_CAMGAIN_T, 24, {0},
+     {0x0f, 0x57, 0xc0, 0xf3, 0x0f, 0x5f, 0xd8, 0xf3, 0x0f, 0x51, 0xdb, 0xf3, 0x0f, 0x10, 0x05, B4(K_ONE),
+      0xf3, 0x0f, 0x5c, 0xc3, 0xc3}},
+    {"follow camera gain A cave", CAVE_CAMGAIN_A, 26, {0},
+     {0xf3, 0x0f, 0x10, 0x1d, B4(K_ONE), 0xf3, 0x0f, 0x5c, 0x9d, B4(0x374), CALL(CAVE_CAMGAIN_A + 16u, CAVE_CAMGAIN_T),
+      JMP(CAVE_CAMGAIN_A + 21u, 0x00050a4cu)}},
+    {"follow camera gain B cave", CAVE_CAMGAIN_B, 27, {0},
+     {0xf3, 0x0f, 0x10, 0x1d, B4(K_ONE), 0xf3, 0x0f, 0x5c, 0xd9, CALL(CAVE_CAMGAIN_B + 12u, CAVE_CAMGAIN_T),
+      0x0f, 0x28, 0xc8, 0xf3, 0x0f, 0x10, 0x44, 0x24, 0x34, 0xc3}},
+    /* 2. Vertical look-at: new = old + (target - old) x [0x384] x f, [0x384] = 1.0 throughout
+     *    gameplay (a 60 Hz mission 8 run); f = 0.3, 0.405 (0x41c3ac), 0.48 (0x41c3a8) load from
+     *    constants other code shares, so the three loads read their own sqrt forms. */
+    OPERAND("follow look f 0.3", 0x0004f94bu, 0xf3, 0x0f, 0x10, 0x0d, 0x0041b1e4u, K_CAMLOOK_1),
+    OPERAND("follow look f 0.405", 0x0004f977u, 0xf3, 0x0f, 0x10, 0x0d, 0x0041c3acu, K_CAMLOOK_2),
+    OPERAND("follow look f 0.48", 0x0004f98du, 0xf3, 0x0f, 0x10, 0x0d, 0x0041c3a8u, K_CAMLOOK_3),
+    {"follow look constants", K_CAMLOOK_1, 12, {0}, {B4(0x3e274298u), B4(0x3e6a1ff8u), B4(0x3e8ecaa3u)}},
+    /* 3. Dead-zone ring relax: one load (0x41040c = 0.01, shared by 80 other sites) feeds the four
+     *    new = (old - bound) x 0.01 + bound steps of the ring (0x5075b, 0x50795, 0x507ce, 0x50807). */
+    OPERAND("follow relax factor", 0x00050745u, 0xf3, 0x0f, 0x10, 0x0d, 0x0041040cu, K_CAMRELAX),
+    {"follow relax constant", K_CAMRELAX, 4, {0}, {B4(0x3dcccccdu)}},
+    /* 4. Look-ahead (0x4e760, 0.4): y = a + 0.4 (a - y_previous) with the previous result kept at
+     *    0x4e941, a recursive filter rather than a per-update delta extrapolation: left as shipped. */
     /* Litter pool 1 (FUN_0008bc00, first call of the world update; 64 pieces of 0x70 bytes):
      * position += velocity (units/s) * 1/30 per update. Everything else is counted in updates and
      * doubles below, so the litter moves, falls, tumbles and respawns as at 30 Hz. The wind kick
@@ -799,4 +892,47 @@ int hle_sim60_install(int enabled) {
         }
     }
     return hle_sim60_active;
+}
+
+/* Camera shake scale. The shake's final offset (FUN_00037330 0x376c7: movss xmm0,[esp+0xc] is the
+ * summed intensity the offset's three components are multiplied by at 0x376ec/0x37700/0x37714)
+ * is multiplied by SCALE by a cave that reloads it and runs mulss with a constant. The rumble
+ * strength (+0x1c0) and the shake timers are not touched. */
+#define K_CAMSHAKE_SCALE 0x00010fc0u
+#define CAVE_CAMSHAKE 0x00010fd0u
+#define CAMSHAKE_SITE 0x000376c7u
+
+int camshake_parse_arg(int argc, char **argv, int *i, float *scale) {
+    if (strcmp(argv[*i], "--camera-shake")) return 0;
+    if (*i + 1 >= argc) return -1;
+    char *end;
+    double v = strtod(argv[*i + 1], &end);
+    if (end == argv[*i + 1] || *end || !(v >= CAMSHAKE_MIN && v <= CAMSHAKE_MAX)) return -1;
+    *scale = (float)v;
+    (*i)++;
+    return 1;
+}
+
+int camshake_apply(float scale, intptr_t bias, char *report, size_t cap) {
+    if (scale == 1.0f) { snprintf(report, cap, "[camshake] 1 (as shipped, nothing written)"); return 0; }
+    uint32_t bits;
+    memcpy(&bits, &scale, 4);
+    const Sim60Patch t[] = {
+        {"camera shake gate", CAMSHAKE_SITE, 6, {0xf3, 0x0f, 0x10, 0x44, 0x24, 0x0c}, {JMP(CAMSHAKE_SITE, CAVE_CAMSHAKE), 0x90}},
+        {"camera shake cave", CAVE_CAMSHAKE, 19, {0},
+         {0xf3, 0x0f, 0x10, 0x44, 0x24, 0x0c, 0xf3, 0x0f, 0x59, 0x05, B4(K_CAMSHAKE_SCALE), JMP(CAVE_CAMSHAKE + 14u, 0x000376cdu)}},
+        {"camera shake scale", K_CAMSHAKE_SCALE, 4, {0}, {B4(bits)}},
+    };
+    char r[1024];
+    int n = sim60_apply(t, 3, 1, bias, r, sizeof r);
+    if (n) snprintf(report, cap, "[camshake] scale %.3g applied", (double)scale);
+    else snprintf(report, cap, "[camshake] scale %.3g not applied (signature mismatch, nothing written)", (double)scale);
+    return n;
+}
+
+int hle_camshake_install(float scale) {
+    char report[1100];
+    int n = camshake_apply(scale, 0, report, sizeof report);
+    printf("%s\n", report);
+    return n;
 }

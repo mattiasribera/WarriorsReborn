@@ -14,6 +14,7 @@
 #include "../src/gamma_ramp.h"
 #include "../src/auto_exposure.h"
 #include "../src/dof.h"
+#include "../src/motion_blur.h"
 #include "../src/filmic.h"
 #include "../src/hdr.h"
 #include "../src/anim_interp.h"
@@ -1994,6 +1995,124 @@ static void test_world_shadow(void) {
     RendererConfig def = {.samples = 1};
     renderer_configure(&def);
 }
+/* --shadow-pcss on the world shadow (RendererConfig.shadow_pcss, RWorldShadow.texel / .depth): the
+ * same caster and receiver as test_world_shadow, the rows set so the caster is `gap` map depth units
+ * nearer the light than the receiver. The map has 8 texels per window column. */
+static uint32_t pcss_px[W * H];
+static uint32_t pcss_frame(uint32_t d, float gap, float texel, float depth, uint32_t *row) {
+    RWorldShadow p;
+    memset(&p, 0, sizeof p);
+    const float rows[3][4] = {{0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}, {0, 0, gap, 0.2f - gap}};   /* caster 0.2, receiver 0.2 + gap */
+    memcpy(p.clip_to_map, rows, sizeof rows);
+    p.fade_near = 10;
+    p.fade_far = 20;
+    p.bias = 0.01f;
+    p.darken = 0.3f;
+    p.baked_lo = 0.05f;
+    p.baked_hi = 0.2f;
+    p.lamp_keep = 0.85f;
+    p.texel = texel;
+    p.depth = depth;
+    ws_frame_p = &p;
+    ws_frame(d, 9, 0xFFFFFFFFu, 0);
+    const int rc = renderer_end(pcss_px, W * 4);
+    for (int x = 0; x < W; x++) row[x] = (pcss_px[(H / 2) * W + x] >> 16) & 0xFF;
+    ws_frame_p = NULL;
+    return rc == 0 && renderer_world_shadow_count() == 1;
+}
+/* Window columns whose red is neither lit (0xFF) nor fully shadowed (0xB3 +- 3). */
+static int pcss_partial(const uint32_t *row) {
+    int n = 0;
+    for (int x = 0; x < W; x++) n += row[x] < 0xFD && row[x] > 0xB7;
+    return n;
+}
+/* --shadow-pcss on the lamp shadows: a profile of the ground's shade across the shadow of the
+ * character of test_lamp_shadows, sideways (y) at distance x from it. */
+static void pcss_lamp_profile(uint32_t d, float x, const RLampShadows *in, uint32_t *out, int n) {
+    for (int i = 0; i < n; i++) out[i] = ls_shade_at(d, x, -1.2f + 2.4f * i / (n - 1), 4, in, 0);
+}
+static void test_shadow_pcss_lamp(void) {
+    float m[4][4];
+    ls_prj(m);
+    const float eye[3] = {0, -10, 3};
+    LampShadowLight lamp = {{-3, 0, 3}, 12, 1};
+    RLampShadows in;
+    lamp_setup25((const float (*)[4])m, &lamp, 1, eye, 0.6f, &in);
+    enum { N = 25 };
+    uint32_t off_near[N], off_far[N], on_near[N], on_far[N];
+    for (int pass = 0; pass < 2; pass++) {
+        RendererConfig c = {.samples = 1, .lamp_shadow = 1, .shadow_pcss = pass ? 1.0f : 0.0f};
+        renderer_configure(&c);
+        if (renderer_init(W, H)) {
+            CHECK(0, "renderer_init (lamp pcss %d): %s", pass, renderer_error());
+            return;
+        }
+        const uint32_t d = ls_caster_box(0x7202, 256, 128, 0.1f, 0.4f);
+        pcss_lamp_profile(d, 0.8f, &in, pass ? on_near : off_near, N);
+        pcss_lamp_profile(d, 3.5f, &in, pass ? on_far : off_far, N);
+        renderer_shutdown();
+    }
+    RendererConfig def = {.samples = 1};
+    renderer_configure(&def);
+    int dnear = 0, far_off = 0, far_on = 0;
+    for (int i = 0; i < N; i++) {
+        const int e = (int)on_near[i] - (int)off_near[i];
+        dnear = e < 0 ? (-e > dnear ? -e : dnear) : (e > dnear ? e : dnear);
+        far_off += off_far[i] > 0x70 && off_far[i] < 0xFC;
+        far_on += on_far[i] > 0x70 && on_far[i] < 0xFC;
+    }
+    CHECK(off_near[N / 2] >= 0x60 && off_near[N / 2] <= 0x6C && on_near[N / 2] == off_near[N / 2], "lamp pcss: the shadow's core near the caster is the plain one (%02x, %02x)",
+          on_near[N / 2], off_near[N / 2]);
+    CHECK(dnear <= 0x0C, "lamp pcss: near the caster the edge is as hard as before (largest difference %d levels)", dnear);
+    CHECK(far_on >= far_off + 3, "lamp pcss: far from the caster the penumbra is wider (%d columns of %d, against %d)", far_on, N, far_off);
+    CHECK(on_far[N / 2] > off_far[N / 2] && on_far[N / 2] < 0xF0, "lamp pcss: a thin caster's far shadow spreads, lighter at its core (%02x against %02x)", on_far[N / 2], off_far[N / 2]);
+}
+static void test_shadow_pcss(void) {
+    uint32_t off_far[W], off_near[W], on_far[W], on_near[W], plain[W];
+    RendererConfig c = {.samples = 1, .world_shadow = 512};
+    renderer_configure(&c);
+    if (renderer_init(W, H)) {
+        CHECK(0, "renderer_init (pcss off): %s", renderer_error());
+        return;
+    }
+    uint32_t d = ls_caster();
+    CHECK(pcss_frame(d, 0.3f, 0.03f, 40.0f, off_far), "pcss off: a map drawn");
+    pcss_frame(d, 0.05f, 0.03f, 40.0f, off_near);
+    pcss_frame(d, 0.3f, 0.0f, 0.0f, plain);
+    CHECK(!memcmp(off_far, plain, sizeof plain), "pcss off: the texel and depth the build gives change nothing");
+    CHECK(off_far[3 * W / 8] >= 0xB0 && off_far[3 * W / 8] <= 0xB6 && off_far[W / 8] == 0xFF, "pcss off: shadow under the caster (%02x), lit beside it (%02x)",
+          off_far[3 * W / 8], off_far[W / 8]);
+    renderer_shutdown();
+    c.shadow_pcss = 1.0f;
+    renderer_configure(&c);
+    if (renderer_init(W, H)) {
+        CHECK(0, "renderer_init (pcss on): %s", renderer_error());
+        return;
+    }
+    d = ls_caster();
+    CHECK(pcss_frame(d, 0.3f, 0.03f, 40.0f, on_far) && pcss_frame(d, 0.05f, 0.03f, 40.0f, on_near), "pcss on: the maps are drawn");
+    const uint32_t mid = 3 * W / 8, edge = W / 4;   /* the caster's shadow covers columns 16..31 */
+    CHECK(on_far[mid] >= 0xB0 && on_far[mid] <= 0xB6 && on_near[mid] >= 0xB0 && on_near[mid] <= 0xB6,
+          "pcss on: deep in the shadow it is as dark as before (%02x, %02x)", on_far[mid], on_near[mid]);
+    CHECK(on_far[W / 8] == 0xFF && on_far[3 * W / 4] == 0xFF && on_near[W / 8] == 0xFF, "pcss on: far from the shadow it is lit (%02x, %02x, %02x)", on_far[W / 8],
+          on_far[3 * W / 4], on_near[W / 8]);
+    CHECK(on_near[edge - 1] == 0xFF && on_near[edge] <= 0xB8, "pcss on, caster at the receiver: a hard edge (%02x | %02x)", on_near[edge - 1], on_near[edge]);
+    CHECK(on_far[edge - 1] < 0xFD && on_far[edge] > 0xB8, "pcss on, caster far: the edge is soft on both sides (%02x | %02x)", on_far[edge - 1], on_far[edge]);
+    CHECK(pcss_partial(on_far) > pcss_partial(on_near), "the penumbra grows with the caster's distance (%d columns far, %d near)", pcss_partial(on_far),
+          pcss_partial(on_near));
+    CHECK(pcss_partial(on_far) > pcss_partial(off_far), "wider than the plain filter (%d against %d columns)", pcss_partial(on_far), pcss_partial(off_far));
+    int mono = 1;
+    for (int x = (int)edge - 3; x < (int)edge + 3; x++) mono &= on_far[x] >= on_far[x + 1];   /* darker towards the caster: never lighter */
+    CHECK(mono, "the soft edge is monotonic (no band, no acne)");
+    CHECK(!memcmp(on_near + 20, off_near + 20, 8 * sizeof on_near[0]) , "pcss on: inside the shadow, away from its edge, the plain shadow (%02x)", on_near[24]);
+    /* No texel / depth from the build: the plain edge, whatever the option. */
+    pcss_frame(d, 0.3f, 0.0f, 0.0f, plain);
+    CHECK(!memcmp(plain, off_far, sizeof plain), "pcss on without the map's texel and depth: the plain edge");
+    ws_frame_p = NULL;
+    renderer_shutdown();
+    RendererConfig def = {.samples = 1};
+    renderer_configure(&def);
+}
 
 /* --world-shadows with the title's own shadow (user: "los NPC's de cierta forma estaban dejando una
  * sombra blanca ... la misma que la 'sombra' pero en blanca y al otro lado"). A world shadow covers
@@ -3793,6 +3912,135 @@ static void test_saturation_hdr(void) {
         const int r = renderer_present();
         CHECK(r == 0 && !renderer_hdr_on() && !strstr(renderer_present_info(), "HDR10"), "hdr %s without HDR10 formats: SDR swapchain (%s)",
               hdr_mode_name(mode), renderer_present_info());
+        renderer_shutdown();
+    }
+    RendererConfig def = {.samples = 1};
+    renderer_configure(&def);
+}
+
+/* --motion-blur (RendererConfig.motion_blur, renderer_motion_blur; src/motion_blur.h): off unless
+ * configured (the call is ignored, the frame is the frame without it); on, a still scene (no
+ * motion) is byte for byte the frame without the call (the pass runs, nothing changes); a box 8
+ * columns of 4 pixels wide, moving sideways over still background stripes, is blurred along its motion
+ * (its stripes mix, its rows stay equal) and only inside its own silhouette (the still background is
+ * the frame's, the near box does not smear it; the far background does not leak into the box), a box
+ * moving along its columns is unchanged, the blur is clamped (a motion past the clamp gives the
+ * clamped blur's frame), reset and no camera give the frame as is, and a HUD drawn after the call is
+ * not blurred; with MSAA too. */
+enum { MW = 640, MH = 360, MB_BOX_X = 200, MB_BOX_W = 64, MB_BOX_Y0 = 120, MB_BOX_Y1 = 240 };
+static void mb_frame(int call, float move_x, float move_y, int valid, int reset, int hud, uint32_t *px) {
+    const RViewport full = {0, 0, MW, MH, 0, 1};
+    const uint32_t qi[6] = {0, 1, 2, 0, 2, 3};
+    RVertex q[4];
+    renderer_begin(NULL, 0);
+    renderer_clear(RENDERER_CLEAR_COLOR | RENDERER_CLEAR_DEPTH, 0, 1.0f);
+    for (int k = 0; k < MW / 8; k++) {   /* background: 2-pixel stripes every 8 pixels, no depth (the far end: still) */
+        const float a = 2.0f * (8 * k) / MW - 1, b = 2.0f * (8 * k + 2) / MW - 1;
+        const float xy[4][2] = {{a, -1}, {b, -1}, {b, 1}, {a, 1}};
+        for (int v = 0; v < 4; v++) q[v] = (RVertex){xy[v][0], xy[v][1], 1.0f, 1, 0x00C0C0C0u, 0, {{0}}, 0};   /* depth 1: the far end */
+        renderer_draw(&full, 0, q, 4, qi, 6);
+    }
+    for (int k = 0; k < MB_BOX_W / 4; k++) {   /* the box: 4-pixel columns, orange and blue, depth 0.5 */
+        const float a = 2.0f * (MB_BOX_X + 4 * k) / MW - 1, b = 2.0f * (MB_BOX_X + 4 * k + 4) / MW - 1;
+        const float y0 = 1 - 2.0f * MB_BOX_Y0 / MH, y1 = 1 - 2.0f * MB_BOX_Y1 / MH;
+        const float xy[4][2] = {{a, y1}, {b, y1}, {b, y0}, {a, y0}};
+        for (int v = 0; v < 4; v++) q[v] = (RVertex){xy[v][0], xy[v][1], 0.5f, 1, k % 2 ? 0x002040E0u : 0x00F08020u, 0, {{0}}, 0};
+        renderer_draw(&full, RENDERER_DEPTH_TEST, q, 4, qi, 6);
+    }
+    if (call) {   /* the camera slides: the box (view distance 0.2) moves move_x, move_y pixels a frame, the far end does not */
+        const float w = 0.1f / (1.0f - 0.5f);
+        RMotionBlur m = {{{1, 0, 0, -2.0f * move_x / MW * w}, {0, 1, 0, 2.0f * move_y / MH * w}, {0, 0, 1, 0}}, 1.0f, 0.1f, {0, 0, MW, MH}, 1.0f, valid, reset};
+        renderer_motion_blur(&m);
+    }
+    if (hud) {   /* a HUD bar over the box, after the call */
+        const float xy[4][2] = {{-0.45f, -0.2f}, {-0.30f, -0.2f}, {-0.30f, 0.2f}, {-0.45f, 0.2f}};
+        for (int v = 0; v < 4; v++) q[v] = (RVertex){xy[v][0], xy[v][1], 0.5f, 1, 0x0000FF00u, 0, {{0}}, 0};
+        renderer_draw(&full, 0, q, 4, qi, 6);
+    }
+    renderer_end(px, MW * 4);
+}
+/* The sum of the horizontal steps between neighbouring pixels of a row, over columns x0..x1. */
+static int mb_steps(const uint32_t *px, int y, int x0, int x1) {
+    int n = 0;
+    for (int x = x0; x < x1; x++) n += dist(px[y * MW + x], px[y * MW + x + 1]);
+    return n;
+}
+static int mb_differ(const uint32_t *a, const uint32_t *b, int x0, int y0, int x1, int y1) {
+    int n = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) n += (a[y * MW + x] & 0xFFFFFFu) != (b[y * MW + x] & 0xFFFFFFu);
+    return n;
+}
+static void test_motion_blur(void) {
+    static uint32_t ref[MW * MH], px[MW * MH], a[MW * MH], b[MW * MH];
+    RendererConfig off = {.samples = 1};
+    renderer_configure(&off);
+    if (renderer_init(MW, MH)) {
+        CHECK(0, "renderer_init: %s", renderer_error());
+        return;
+    }
+    CHECK(!renderer_motion_blur_on(), "motion blur: off unless configured");
+    mb_frame(0, 0, 0, 1, 0, 1, ref);
+    mb_frame(1, 40, 0, 1, 0, 1, px);
+    CHECK(!memcmp(ref, px, sizeof px) && renderer_motion_blur_count() == 0, "motion blur off: renderer_motion_blur is ignored, the frame is unchanged");
+    renderer_shutdown();
+    const int x0 = MB_BOX_X, x1 = MB_BOX_X + MB_BOX_W, y0 = MB_BOX_Y0, y1 = MB_BOX_Y1;
+    for (int ms = 1; ms <= 4; ms *= 4) {
+        RendererConfig c = {.samples = ms, .motion_blur = 1};
+        renderer_configure(&c);
+        if (renderer_init(MW, MH)) {
+            CHECK(0, "renderer_init with motion blur (msaa %d): %s", ms, renderer_error());
+            continue;
+        }
+        CHECK(renderer_motion_blur_on(), "motion blur (msaa %d): in use", ms);
+        mb_frame(0, 0, 0, 1, 0, 1, ref);
+        CHECK(renderer_motion_blur_count() == 0, "motion blur (msaa %d): no call, no pass", ms);
+        mb_frame(1, 0, 0, 1, 0, 1, px);
+        CHECK(renderer_motion_blur_count() == 1 && !memcmp(ref, px, sizeof px),
+              "motion blur (msaa %d): no motion, the pass runs and the frame is byte for byte the frame without it (%d pixels differ)", ms,
+              mb_differ(ref, px, 0, 0, MW, MH));
+        mb_frame(1, 40, 0, 1, 0, 1, a);
+        CHECK(renderer_motion_blur_count() == 1, "motion blur (msaa %d): the pass runs for a moving box", ms);
+        const int row = 130, steps_ref = mb_steps(ref, row, x0 + 8, x1 - 8), steps_blur = mb_steps(a, row, x0 + 8, x1 - 8);
+        CHECK(steps_blur * 3 < steps_ref, "motion blur (msaa %d): the box's stripes mix along its motion (steps %d, blurred %d)", ms, steps_ref, steps_blur);
+        int rows_even = 1;   /* the taps' noise moves with the pixel: the rows' means agree, not every pixel */
+        long row0 = 0;
+        for (int y = y0; y < 143; y++) {
+            long sum = 0;
+            for (int x = x0 + 8; x < x1 - 8; x++) sum += (a[y * MW + x] >> 16) & 0xFF;
+            if (y == y0) row0 = sum;
+            rows_even &= labs(sum - row0) < 10 * (MB_BOX_W - 16);
+        }
+        CHECK(rows_even, "motion blur (msaa %d): the rows of the box blur alike (a horizontal blur)", ms);
+        int outside = mb_differ(ref, a, 0, 0, MW, y0) + mb_differ(ref, a, 0, y1, MW, MH) + mb_differ(ref, a, 0, y0, x0, y1) + mb_differ(ref, a, x1, y0, MW, y1);
+        CHECK(outside == 0, "motion blur (msaa %d): the still background is the frame's, the box does not smear it (%d pixels differ)", ms, outside);
+        int leak = 0;   /* nothing of the far stripes (grey, 0xC0) comes into the box: its colours stay orange/blue mixes */
+        for (int x = x0; x < x1; x++) leak += (a[row * MW + x] & 0xFF) > 0xB0 && ((a[row * MW + x] >> 8) & 0xFF) > 0xB0 && ((a[row * MW + x] >> 16) & 0xFF) > 0xB0;
+        CHECK(leak == 0, "motion blur (msaa %d): the far background does not leak into the moving box (%d grey pixels)", ms, leak);
+        mb_frame(1, 40, 0, 1, 0, 1, px);
+        int hud = 0, hud_n = 0;
+        for (int y = MH / 2 - (int)(0.2f * MH / 2); y < MH / 2 + (int)(0.2f * MH / 2); y++)
+            for (int x = (int)((1 - 0.45f) * MW / 2) + 2; x < (int)((1 - 0.30f) * MW / 2) - 2; x++, hud_n++) hud += (px[y * MW + x] & 0xFFFFFFu) != 0x00FF00u;
+        CHECK(hud_n > 1000 && hud == 0, "motion blur (msaa %d): the HUD drawn after the call is not blurred (%d of %d pixels off)", ms, hud, hud_n);
+        mb_frame(0, 0, 0, 1, 0, 0, ref);
+        mb_frame(1, 0, 40, 1, 0, 0, px);
+        CHECK(!memcmp(ref, px, sizeof px), "motion blur (msaa %d): a box moving along its columns is unchanged (%d pixels differ)", ms,
+              mb_differ(ref, px, 0, 0, MW, MH));
+        /* the clamp: 3% of the height long, 0.5 x motion x strength: a motion of 21.6 pixels is the longest */
+        mb_frame(1, MOTION_BLUR_MAX_FRAC * MH / MOTION_BLUR_SHUTTER, 0, 1, 0, 0, a);
+        mb_frame(1, 400, 0, 1, 0, 0, b);
+        const int clamp_diff = mb_differ(a, b, 0, 0, MW, MH);
+        CHECK(clamp_diff == 0, "motion blur (msaa %d): a motion past the clamp gives the clamped blur's frame (%d pixels differ)", ms, clamp_diff);
+        mb_frame(1, 8, 0, 1, 0, 0, b);
+        CHECK(mb_differ(a, b, 0, 0, MW, MH) > 100 && mb_steps(b, row, x0 + 8, x1 - 8) > mb_steps(a, row, x0 + 8, x1 - 8),
+              "motion blur (msaa %d): a slower box blurs less than the clamp", ms);
+        mb_frame(0, 0, 0, 1, 0, 0, ref);
+        mb_frame(1, 40, 0, 1, 1, 0, px);
+        CHECK(!memcmp(ref, px, sizeof px) && renderer_motion_blur_count() == 0, "motion blur (msaa %d): reset gives the frame as is", ms);
+        mb_frame(1, 40, 0, 0, 0, 0, px);
+        CHECK(!memcmp(ref, px, sizeof px), "motion blur (msaa %d): without a camera the frame as is", ms);
+        mb_frame(1, 0.4f, 0, 1, 0, 0, px);
+        CHECK(!memcmp(ref, px, sizeof px), "motion blur (msaa %d): under half a pixel of blur is none", ms);
         renderer_shutdown();
     }
     RendererConfig def = {.samples = 1};
@@ -8139,6 +8387,75 @@ static void test_volfog_inside_lamp(void) {
     RendererConfig def = {.samples = 1};
     renderer_configure(&def);
 }
+/* --interior-smoke (user: "Interiores con humo de cigarrillo: aire denso
+ * en bares y escondites, con los haces de luz marcados"): RVolfog.smoke adds a hanging haze to the
+ * volume. Checked: smoke 0 is pixel-identical to the plain volume; with smoke and no light the frame
+ * still runs and the haze lifts the wall by a faint warm-grey veil (red over blue, bounded: no fog wall);
+ * the lamp's beam stands out clearly in the smoke (the air under it gains over twice what plain air does);
+ * the haze is thicker above the camera's height than below it (the layer rises to the ceiling). */
+static void test_volfog_smoke(void) {
+    static uint32_t plain[BW * BH], dark[BW * BH], veil[BW * BH];
+    RendererConfig c = {.samples = 1, .volfog = 1, .volfog_quality = VOLFOG_LOW};
+    renderer_configure(&c);
+    if (renderer_init(BW, BH)) {
+        CHECK(0, "renderer_init (volfog smoke): %s", renderer_error());
+        return;
+    }
+    if (!renderer_volfog_on()) {
+        printf("skip volfog smoke: not available\n");
+        renderer_shutdown();
+        return;
+    }
+    RVolfog p;
+    vf_params(&p);
+    p.time = 3.0f;
+    vf_frame(20, &p);
+    memcpy(plain, vf_px, sizeof plain);
+    RVolfog z = p;
+    z.smoke = 0;
+    vf_frame(20, &z);
+    int diff = 0;
+    for (int i = 0; i < BW * BH; i++) diff += vf_px[i] != plain[i];
+    CHECK(diff == 0, "smoke 0: as the plain volume (%d pixels differ)", diff);
+    vf_frame(20, NULL);
+    memcpy(dark, vf_px, sizeof dark);
+    RVolfog v = p;
+    v.n = 0;
+    v.smoke = 0.06f;
+    const uint32_t before = renderer_volfog_count();
+    vf_frame(20, &v);
+    memcpy(veil, vf_px, sizeof veil);
+    CHECK(renderer_volfog_count() == 1 && before == 0, "smoke without a light: the pass runs (%u, %u in the frame before without it)", renderer_volfog_count(), before);
+    double dr = 0, db = 0, top = 0, bottom = 0;
+    int nt = 0, nb = 0, mx = 0;
+    for (int y = 2; y < BH; y++)
+        for (int x = 0; x < BW; x++) {
+            const int i = y * BW + x;
+            const int r = (int)((veil[i] >> 16) & 0xFF) - (int)((dark[i] >> 16) & 0xFF), b = (int)(veil[i] & 0xFF) - (int)(dark[i] & 0xFF);
+            dr += r, db += b;
+            if (r > mx) mx = r;
+            if (y < BH / 4) top += r, nt++;
+            if (y >= 3 * BH / 4) bottom += r, nb++;
+        }
+    const double n = (double)(BW * (BH - 2));
+    dr /= n, db /= n, top /= nt, bottom /= nb;
+    CHECK(dr >= 1 && dr <= 24 && mx <= 40, "smoke: a faint veil over the wall (red +%.1f on average, at most +%d)", dr, mx);
+    CHECK(dr > db, "smoke: warm grey (red +%.1f, blue +%.1f)", dr, db);
+    CHECK(top > bottom + 1, "smoke: thicker above the camera's height than below it (+%.1f over +%.1f)", top, bottom);
+    RVolfog s = p;
+    s.smoke = 0.06f;
+    vf_frame(20, &s);
+    const float beam = vf_at(BW / 2, 160);
+    memcpy(vf_px, plain, sizeof plain);
+    const float beam_plain = vf_at(BW / 2, 160);
+    memcpy(vf_px, veil, sizeof veil);
+    const float beam_veil = vf_at(BW / 2, 160);
+    memcpy(vf_px, dark, sizeof dark);
+    const float beam_dark = vf_at(BW / 2, 160);
+    CHECK(beam - beam_veil > 2 * (beam_plain - beam_dark) + 4, "smoke: the lamp's beam stands out more (+%.1f over the veil, +%.1f in plain air)", beam - beam_veil,
+          beam_plain - beam_dark);
+    renderer_shutdown();
+}
 static void test_volfog(void) {
     static uint32_t off[BW * BH], near_off[BW * BH];
     RendererConfig c0 = {.samples = 1};
@@ -8950,6 +9267,89 @@ static void diff_peak(const uint32_t *a, const uint32_t *b, int *col, int *peak,
         if (d > *peak) *peak = d, *col = i % W;
     }
     for (int i = 0; i < W * H; i++) *half += chan_sum(a[i]) - chan_sum(b[i]) > *peak / 2;
+}
+/* --wet-chars, --fight-sweat (renderer_set_char_sheen): the card of mat_frames (a lit character draw
+ * facing the camera, one white light in front of its centre), with and without --skin's mask (full
+ * skin, the face's sheen weight). Without a mask the card is cloth: wet darkens it and adds a broad
+ * highlight, sweat changes nothing; with the skin mask sweat and wet add a sheen around the light
+ * and wet barely darkens. Both 0 (also after non-zero values) draw exactly as without the call. */
+static void sheen_frames(float skin, int masked, const float *wet, const float *sweat, int nf, uint32_t (*px)[W * H]) {
+    RendererConfig c = {.samples = 1, .char_light = 1, .skin = skin};
+    renderer_configure(&c);
+    if (renderer_init(W, H)) {
+        CHECK(0, "renderer_init (sheen, skin %.1f): %s", skin, renderer_error());
+        RendererConfig def = {.samples = 1};
+        renderer_configure(&def);
+        return;
+    }
+    static uint32_t tex[16], m[64];
+    for (int i = 0; i < 16; i++) tex[i] = 0xFF6A5048u;
+    for (int i = 0; i < 64; i++) m[i] = 0xFFFF00FFu;   /* skin weight 1, thick, sheen weight 1 */
+    const uint32_t st = renderer_texture_create(0x5348454e00000001ull, RENDERER_TEX_BGRA8, 4, 4, 1, tex);
+    const uint32_t mt = masked ? renderer_texture_create(0x5348454e00000002ull, RENDERER_TEX_BGRA8, 8, 8, 1, m) : 0;
+    RVertex q[4];
+    quad(q, 0, 0, 1, 1, 0xFF808080u);
+    const float nrm[4 * 3] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const uint32_t qi[6] = {0, 1, 2, 0, 2, 3};
+    const RViewport fv = {0, 0, W, H, 0, 1};
+    for (int f = 0; f < nf; f++) {
+        RLampLights l;
+        memset(&l, 0, sizeof l);
+        l.px = l.py = 1;
+        l.strength = l.char_gain = 1;
+        l.n = 1;
+        l.l[0] = (RLamp){{0, 0, -0.4f}, 3, {1, 1, 1}, 1};
+        l.up_view[1] = 1;
+        renderer_begin(NULL, 0);
+        renderer_clear(RENDERER_CLEAR_COLOR | RENDERER_CLEAR_DEPTH, 0, 1.0f);
+        renderer_char_lights(&l);
+        renderer_set_pixel_shader(NULL);
+        renderer_set_stage_texture(0, st);
+        for (int s2 = 1; s2 < RENDERER_STAGES; s2++) renderer_set_stage_texture(s2, 0);
+        renderer_set_skin(mt);
+        if (wet[f] >= 0) renderer_set_char_sheen(wet[f], sweat[f]);
+        renderer_draw_lit(&fv, 0, q, 4, qi, 6, nrm);
+        renderer_set_skin(0);
+        CHECK(renderer_end(px[f], W * 4) == 0, "sheen frame %d rendered", f);
+    }
+    renderer_set_char_sheen(0, 0);
+    renderer_shutdown();
+    RendererConfig def = {.samples = 1};
+    renderer_configure(&def);
+}
+static void test_char_sheen(void) {
+    enum { F = 5 };
+    /* -1: no call */
+    const float wet[F] = {-1, 1, 0, 0, 0.5f}, sweat[F] = {0, 0, 1, 0, 0};
+    static uint32_t cl[F][W * H], sk[F][W * H];
+    sheen_frames(0, 0, wet, sweat, F, cl);
+    const int mid = (H / 2) * W + W / 2, corner = 2 * W + 2;
+    int bad = 0;
+    for (int i = 0; i < W * H; i++) bad += cl[2][i] != cl[0][i];
+    CHECK(bad == 0, "sheen: sweat without a skin mask changes nothing (%d pixels differ)", bad);
+    bad = 0;
+    for (int i = 0; i < W * H; i++) bad += cl[3][i] != cl[0][i];
+    CHECK(bad == 0, "sheen: 0, 0 after non-zero values draws exactly as without the call (%d pixels differ)", bad);
+    CHECK(chan_sum(cl[1][corner]) * 100 < chan_sum(cl[0][corner]) * 80, "sheen: wet cloth is darker away from the light (%06x, dry %06x)",
+          cl[1][corner] & 0xFFFFFFu, cl[0][corner] & 0xFFFFFFu);
+    const int half = chan_sum(cl[4][corner]), full = chan_sum(cl[1][corner]), dry = chan_sum(cl[0][corner]);
+    CHECK(half < dry && half > full, "sheen: half wet is between (%d, dry %d, soaked %d)", half, dry, full);
+    int peak = 0;
+    for (int i = 0; i < W * H; i++) {
+        const int d = chan_sum(cl[1][i]) - chan_sum(cl[0][i]) * 70 / 100;   /* over the darkened card (SH_DARK_CLOTH 0.30) */
+        peak = d > peak ? d : peak;
+    }
+    CHECK(peak > 20, "sheen: wet cloth catches the light (+%d over the darkened card)", peak);
+    sheen_frames(1, 1, wet, sweat, F, sk);
+    const int ds = chan_sum(sk[2][mid]) - chan_sum(sk[0][mid]);
+    CHECK(ds > 15, "sheen: sweaty skin shines in front of the light (+%d)", ds);
+    const int dw = chan_sum(sk[1][mid]) - chan_sum(sk[0][mid]);
+    CHECK(dw > 15, "sheen: wet skin shines too (+%d)", dw);
+    CHECK(chan_sum(sk[1][corner]) * 100 >= chan_sum(sk[0][corner]) * 90, "sheen: wet skin is barely darker (%06x, dry %06x)", sk[1][corner] & 0xFFFFFFu,
+          sk[0][corner] & 0xFFFFFFu);
+    bad = 0;
+    for (int i = 0; i < W * H; i++) bad += sk[3][i] != sk[0][i];
+    CHECK(bad == 0, "sheen: skin with 0, 0 draws exactly as without the call (%d pixels differ)", bad);
 }
 static void test_eyes_cloth(void) {
     enum { F = 10 };   /* 0 and 9: no mask, the light right of the centre and in front of it */
@@ -10176,12 +10576,15 @@ int main(void) {
     test_hair();
     test_skin();
     test_eyes_cloth();
+    test_char_sheen();
     test_eyes_blink();
     test_parallax();
     test_shadow_quality();
     test_shadow_range();
     test_lamp_shadows();
     test_world_shadow();
+    test_shadow_pcss();
+    test_shadow_pcss_lamp();
     test_world_shadow_title();
     test_supersample();
     test_taa();
@@ -10196,6 +10599,7 @@ int main(void) {
     test_taa_lite();
     test_taa_skinned();
     test_anim_interp();
+    test_motion_blur();
     test_frame_gen();
     test_frame_gen_edges();
     test_frame_gen_skinned();
@@ -10233,6 +10637,7 @@ int main(void) {
     test_light_walls();
     test_volfog();
     test_volfog_inside_lamp();
+    test_volfog_smoke();
     test_volfog_motion();
     test_pipeline_cache();
     test_same_device();   /* last: after every other renderer_init / renderer_shutdown */

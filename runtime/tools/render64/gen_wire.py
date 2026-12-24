@@ -44,8 +44,9 @@ QUERY = {
     "renderer_skin_count", "renderer_mat_count", "renderer_bloom_on", "renderer_bloom_count", "renderer_taa_on",
     "renderer_taa_count", "renderer_taa_object_draws", "renderer_taa_jitter", "renderer_taa_upscale",
     "renderer_filmic_on", "renderer_filmic_count", "renderer_auto_exposure_on", "renderer_auto_exposure_state",
-    "renderer_dof_on", "renderer_dof_count", "renderer_dof_state", "renderer_rain_on", "renderer_rain_count",
-    "renderer_sky_on", "renderer_sky_count", "renderer_skyline_count", "renderer_rain_splash_on",
+    "renderer_dof_on", "renderer_dof_count", "renderer_dof_state", "renderer_motion_blur_on", "renderer_motion_blur_count", "renderer_camfx_on", "renderer_camfx_count", "renderer_rain_on", "renderer_rain_count",
+    "renderer_sky_on", "renderer_sky_count", "renderer_skyline_count", "renderer_skyline3d_on", "renderer_skyline3d_count",
+    "renderer_rain_splash_on",
     "renderer_rain_splash_count", "renderer_rain_wet_on", "renderer_rain_wet_count", "renderer_wet_sssr_on",
     "renderer_wet_hiz_read", "renderer_material_map_on", "renderer_rain_cover_on", "renderer_rain_cover_count",
     "renderer_rain_chars_on", "renderer_rain_chars_count", "renderer_ssao_on", "renderer_ssao_count",
@@ -55,7 +56,7 @@ QUERY = {
     "renderer_lamp_shadows_on", "renderer_lamp_wall_map_on", "renderer_lamp_shadows_count", "renderer_rt_shadows_on",
     "renderer_world_shadow_on", "renderer_world_shadow_count", "renderer_world_shadow_gate", "renderer_soft_on",
     "renderer_soft_count", "renderer_can_present", "renderer_present_info", "renderer_last_timing",
-    "renderer_pipeline_report", "renderer_pipeline_counts", "renderer_skin_on", "renderer_skin_stats",
+    "renderer_pipeline_report", "renderer_pipeline_counts", "renderer_skin_on", "renderer_skin_stats", "renderer_vsh_native_stats",
     "renderer_debug_vertices", "renderer_debug_normals", "renderer_gamma_ramp_on", "renderer_gamma_ramp_count",
     "renderer_texture_lod_bias", "renderer_taa_fsr3", "renderer_fsr3_masks", "renderer_frame_gen_on", "renderer_frame_gen_count",
     "renderer_frame_gen_present_wait", "renderer_frame_gen_presented", "renderer_wet_glass_on", "renderer_wet_glass_count",
@@ -64,8 +65,10 @@ QUERY = {
     # a synchronous request; master plan 3.2): not part of the stream
     "renderer_frame_gen_pacing", "renderer_frame_gen_readback", "renderer_gpu_passes", "renderer_hdr_readback",
 }
-# Debug hooks of this process: passed through, not recorded and not counted.
-LOCAL = {"renderer_set_vertex_check", "renderer_set_vertex_check_frame", "renderer_set_draw_tag",
+# Debug hooks of this process: passed through, not recorded and not counted. (--tri-check's
+# renderer_set_vertex_check_frame and renderer_set_draw_tag are recorded: the render64 helper checks its
+# device's vertices with them; only the callback stays here.)
+LOCAL = {"renderer_set_vertex_check",
          "renderer_pipeline_cache_save",
          # the recorder's RW_REC_PIPE_PLAN record and the replay (render_rec.c, render64_replay.c)
          "renderer_pipeline_misses", "renderer_pipeline_plan",
@@ -137,7 +140,7 @@ STICKY = {"renderer_configure", "renderer_init", "renderer_set_texture_budget", 
           "renderer_set_parallax", "renderer_set_relief_height", "renderer_set_relief", "renderer_set_emission",
           "renderer_set_hair", "renderer_set_skin", "renderer_set_eye_open", "renderer_gamma_ramp",
           "renderer_fps_overlay_text", "renderer_material_map", "renderer_lamp_wall_map", "renderer_set_relief_glossy",
-          "renderer_set_relief_pbr", "renderer_set_hair_shell",
+          "renderer_set_relief_pbr", "renderer_set_hair_shell", "renderer_set_char_sheen",
           "renderer_taa_render_size", "renderer_taa_sharpness", "renderer_saturation", "renderer_hdr_levels"}
 # Hand-written hooks in render_rec.c around these calls (rr_pre_<name> / rr_post_<name>).
 PRE_HOOK = {"renderer_begin"}
@@ -187,7 +190,7 @@ SNAP_FIELD = {"int": "i", "uint32_t": "u", "float": "f", "int32_t": "i32", "uint
 # frame the game waited for, one or two frames late: master plan 3.4), so the per-frame ones cost no round trip.
 # Before the first ack of a renderer_init (--dynres, the [taa] and [fsr] start lines) a LATE query is one round trip
 # (render_rec.c rr_rq_begin), not a 0 from an empty answer.
-LATE = {"renderer_last_timing", "renderer_frame_gen_pacing", "renderer_fps_overlay_gpu", "renderer_skin_stats",
+LATE = {"renderer_last_timing", "renderer_frame_gen_pacing", "renderer_fps_overlay_gpu", "renderer_skin_stats", "renderer_vsh_native_stats",
         "renderer_taa_upscale", "renderer_fsr", "renderer_memory_budget"}
 # CONST: the same answer for the whole run: asked once, then kept on the game side.
 CONST = {"renderer_default_pixel_shader", "renderer_state_default"}

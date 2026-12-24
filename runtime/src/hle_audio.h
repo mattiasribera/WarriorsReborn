@@ -77,6 +77,9 @@ void hle_audio_set_occluder(int (*walls)(const float lis[3], const float src[3])
 void hle_audio_set_geo_occluder(int (*q)(uint32_t key, const float lis[3], const float src[3], float *gain, float *lp, float pos[3]));
 /* Called every XACTEngineDoWork with the listener's pose (audio axes): --audio-reverb-geo. */
 extern void (*hle_audio_listener_hook)(const float pos[3], const float front[3], const float top[3]);
+/* Called when a 3D cue starts playing on a positioned source: its sound bank index and the source's
+ * position (audio axes), on the title's thread under the audio lock (keep it short): --broken-glass. */
+extern void (*hle_audio_cue_hook)(uint32_t index, const float pos[3]);
 #define HLE_AUDIO_OCCLUSION_TAU 0.12
 /* The title's clock in seconds for the position deltas (main.c: the frame-locked counter the title
  * reads); NULL = the mixed audio clock. */

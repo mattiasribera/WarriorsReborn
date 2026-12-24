@@ -71,6 +71,30 @@ int main(void) {
     grid();
     for (int i = 0; i < NV; i++) v[i].w = 5;   /* flat in w (a billboard facing the camera) */
     CHECK(!tri_check_draw(&v[0].x, st, NV, idx, ni, &r), "a draw flat in w is not flagged");
+
+    /* Device draws (renderer_set_vertex_check, in-process or in the render64 helper): a batch counts every
+     * checked draw and keeps the first TRI_CHECK_BATCH_HITS hits with their tag, path and worst vertex. */
+    static TriCheckBatch b, m;
+    memset(&b, 0, sizeof b);
+    grid();
+    CHECK(!tri_check_batch_add(&b, &v[0].x, st, NV, idx, ni, 5, 0) && b.checked == 1 && !b.hits && !b.n, "batch: a clean draw is counted, not kept");
+    v[mid].y = 400;
+    CHECK(tri_check_batch_add(&b, &v[0].x, st, NV, idx, ni, 0x30007, 1) && b.checked == 2 && b.hits == 1 && b.n == 1 && b.tris == 6 &&
+          b.hit[0].tag == 0x30007 && b.hit[0].native == 1 && b.hit[0].r.worst == mid && b.hit[0].worst[1] == 400 && b.hit[0].worst[3] == v[mid].w,
+          "batch: a spike draw is kept with its tag, native path and worst vertex (%u kept, tag %x, worst %u y %g)", b.n, b.hit[0].tag,
+          b.hit[0].r.worst, b.hit[0].worst[1]);
+    for (int k = 0; k < TRI_CHECK_BATCH_HITS + 3; k++) tri_check_batch_add(&b, &v[0].x, st, NV, idx, ni, (uint32_t)k, 0);
+    CHECK(b.checked == TRI_CHECK_BATCH_HITS + 5 && b.hits == TRI_CHECK_BATCH_HITS + 4 && b.n == TRI_CHECK_BATCH_HITS &&
+          b.tris == 6ull * (TRI_CHECK_BATCH_HITS + 4), "batch: every hit counted (%u), %u kept (cap %d)", b.hits, b.n, TRI_CHECK_BATCH_HITS);
+    memset(&m, 0, sizeof m);
+    tri_check_batch_add(&m, &v[0].x, st, NV, idx, ni, 9, 1);
+    TriCheckBatch small = b;
+    small.n = 2, small.hits = 2, small.checked = 4, small.tris = 12;
+    tri_check_batch_merge(&m, &small);
+    CHECK(m.checked == 5 && m.hits == 3 && m.n == 3 && m.tris == 18 && m.hit[0].tag == 9 && m.hit[1].tag == 0x30007 && m.hit[2].tag == 0,
+          "batch merge: counts summed, details appended in order (%u checked, %u hits, %u kept)", m.checked, m.hits, m.n);
+    tri_check_batch_merge(&m, &b);
+    CHECK(m.n == TRI_CHECK_BATCH_HITS && m.hits == 3 + b.hits, "batch merge: details stop at the cap (%u kept, %u hits)", m.n, m.hits);
     printf(failures ? "%d FAILED\n" : "ALL OK\n", failures);
     return failures != 0;
 }

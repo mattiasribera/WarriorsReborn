@@ -62,6 +62,7 @@ layout(std430, set = 0, binding = 5) readonly buffer LampShadows {
     vec4 rt;            // --rt-shadows: x 1 = trace this frame, yz the frame's light jitter (unit disk), w the light's size
     vec4 rt_row[3];     // clip (x, y, w, 1) -> world
     vec4 rt_vp;         // the scene's viewport: x0, y0, 1 / width, 1 / height (target pixels; z 0: unknown)
+    vec4 rtw;           // --rt-world-shadows: x 1 = the world is in rt_tlas this frame (mask 2)
 #endif
 } lsh;
 #ifdef RT_SHADOWS
@@ -92,6 +93,10 @@ layout(std430, set = 0, binding = 7) readonly buffer WorldShadow {
     vec4 gin;       // the indoor gate's input
     vec4 gfwd;
     vec4 gate;      // x: the indoor gate's level (scales the darkening)
+#ifdef RT_SHADOWS
+    vec4 rt;        // --rt-world-shadows: x 1 = sun rays this frame, y the sun's cone (radians), zw the frame's jitter (unit disk)
+    vec4 sun;       // towards the sun or moon (world, unit), w the rays' length (world units)
+#endif
 } wsh;
 #ifdef SOFT
 // Soft particles (renderer_soft; compiled with -DSOFT, and -DMSAA for a multisampled target): the
@@ -109,10 +114,13 @@ layout(constant_id = 39) const uint SOFT_RGB = 0u;
 #elif defined(CHAR_LIT)
 // Character lighting: word 3 is the world-lit draw's light mask (renderer_draw_world_lit; 0 for
 // the character draws). With EMIT too (a masked lit draw), the emission mask is in set 2 (set 1
-// holds the lights) and the emission words follow, as below.
+// holds the lights) and the emission words follow, as below. Every lit variant reads --wet-chars /
+// --fight-sweat's words 16..19 (renderer_set_char_sheen; char_sheen.glsl).
 #ifdef EMIT
 layout(set = 2, binding = 0) uniform sampler2D emit_mask;
-layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 emit; } draw;
+layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 emit;
+    layout(offset = 64) vec4 sheen;
+} draw;
 #elif defined(RELIEF)
 // Relief (renderer_set_relief; built with -DCHAR_LIT -DRELIEF): the normal map (binding 0) and the
 // specular map (binding 1) in set 2; after the draw's words: normal strength, specular strength,
@@ -126,12 +134,14 @@ layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint progr
 #ifdef HAIR
     layout(offset = 48) vec4 shell;
 #endif
+    layout(offset = 64) vec4 sheen;   // --wet-chars, --fight-sweat (renderer_set_char_sheen): wet, sweat, 0, 0
 } draw;
 #else
 layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint program; uint lights; vec4 relief;
 #ifdef HAIR
     layout(offset = 48) vec4 shell;
 #endif
+    layout(offset = 64) vec4 sheen;   // --wet-chars, --fight-sweat (renderer_set_char_sheen): wet, sweat, 0, 0
 } draw;
 #endif
 #elif defined(MAT)
@@ -139,6 +149,7 @@ layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint progr
 #ifdef HAIR
     layout(offset = 48) vec4 shell;
 #endif
+    layout(offset = 64) vec4 sheen;   // --wet-chars, --fight-sweat (renderer_set_char_sheen): wet, sweat, 0, 0
 } draw;
 #else
 // --char-hair (renderer_set_hair_shell): the hair variants' shell words at push word 12
@@ -146,6 +157,7 @@ layout(push_constant) uniform Draw { uint alpha_func; uint alpha_ref; uint progr
 #ifdef HAIR
     layout(offset = 48) vec4 shell;
 #endif
+    layout(offset = 64) vec4 sheen;   // --wet-chars, --fight-sweat (renderer_set_char_sheen): wet, sweat, 0, 0
 } draw;
 #endif
 #elif defined(EMIT)
@@ -204,6 +216,14 @@ layout(constant_id = 36) const uint SHADOW = 0u;
 layout(constant_id = 37) const uint MASK_CLEAR = 0u;
 // Shadow range (RendererConfig.shadow_range, view units of the light; used with SHADOW bit 13).
 layout(constant_id = 38) const float SHADOW_RANGE = 0.0;
+// --shadow-pcss (RendererConfig.shadow_pcss, src/shadow_pcss.h; used with SHADOW bit 16): the light's
+// size, the lamp march's penumbra growth per unit of the ray's length.
+layout(constant_id = 40) const float PCSS_SIZE = 0.0;
+// Tap bounds (src/shadow_pcss.h SHADOW_PCSS_*): the world shadow's blocker search and filter, the lamp
+// march's extra taps per step.
+#define PCSS_SEARCH 4
+#define PCSS_TAPS 16
+#define PCSS_LAMP_TAPS 4
 
 layout(location = 0) in vec4 v_d0;
 layout(location = 1) in vec4 v_d1;
@@ -221,6 +241,14 @@ layout(location = 0) out vec4 out_color;
 // parity at 1x1.
 vec2 quad_step = vec2(1.0);
 uvec2 quad_pos() { return uvec2(floor(gl_FragCoord.xy / quad_step)) & 1u; }
+// --shadow-pcss: the rotation of the taps' disc, per pixel (interleaved gradient noise of the pixel,
+// the same every frame: TAA's jitter moves the sample inside the pixel only, so the pattern is
+// stable and the history resolves it), and the k-th of n taps on a unit disc (Vogel's spiral).
+float pcss_rotation() { return 6.2831853 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy / quad_step), vec2(0.06711056, 0.00583715)))); }
+vec2 pcss_disc(int k, int n, float rot) {
+    float a = float(k) * 2.39996323 + rot;
+    return sqrt((float(k) + 0.5) / float(n)) * vec2(cos(a), sin(a));
+}
 #ifdef CHAR_LIT
 // Character lighting (renderer_draw_lit; built with -DCHAR_LIT): the interpolated view position and
 // normal light the fragment as the lamp pass would (lamp.frag light(): falloff, wrapped Lambert,
@@ -432,6 +460,7 @@ vec3 relief_specular(uint lights) {
 #include "mat.glsl"
 #endif
 #include "char_pbr.glsl"
+#include "char_sheen.glsl"
 vec3 char_light() {
     vec3 n = v_nrm;
     float nn = dot(n, n);
@@ -488,6 +517,7 @@ vec3 char_light() {
 #ifdef MAT
         if (m_any) mat_light(lit.col[i].rgb, f * wl, v * inversesqrt(max(d2, 1e-8)), ndl);
 #endif
+        if (sh_on) sheen_light(lit.col[i].rgb, f * wl, v * inversesqrt(max(d2, 1e-8)), n);   // --wet-chars, --fight-sweat
     }
     sum = sum / (1.0 + 0.5 * sum);   // the lamp pass's soft knee
     return sum * lit.cam.w;
@@ -622,6 +652,20 @@ float lamp_occ_tap(uint i, vec2 st, float ref, float maxd, out float top) {
     vec2 f = fract(st * stage_size(i) - 0.5);
     return mix(mix(c.w, c.z, f.x), mix(c.x, c.y, f.x), f.y);
 }
+// --shadow-pcss: lamp_occ_tap widened to a disc of radius rad (texture coordinates of the stage): the
+// centre tap and PCSS_LAMP_TAPS more on the disc, rotated per pixel, averaged. top: the nearest stored
+// depth of the occluding texels of every tap. A radius under a texel is the single tap.
+float lamp_occ_pcss(uint i, vec2 st, float ref, float maxd, float rad, out float top) {
+    float sum = lamp_occ_tap(i, st, ref, maxd, top);
+    if (rad * stage_size(i).x < 0.75) return sum;
+    float rot = pcss_rotation();
+    for (int k = 0; k < PCSS_LAMP_TAPS; k++) {
+        float t2;
+        sum += lamp_occ_tap(i, st + pcss_disc(k, PCSS_LAMP_TAPS, rot) * rad, ref, maxd, t2);
+        top = min(top, t2);
+    }
+    return sum / float(PCSS_LAMP_TAPS + 1);
+}
 // The lamp's brightness at a point v away from it (the lamp falloff, LSH_FALLOFF_K) for a light of
 // radius r and weight wt.
 float lamp_bright(vec3 v, float r, float wt) {
@@ -719,7 +763,7 @@ float rt_occ(int j, vec3 p, ivec2 wsize) {
     float dist = length(dir);
     dir /= dist;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_tlas, gl_RayFlagsOpaqueEXT, 0xFF, p, 0.02, dir, dist * 0.999);
+    rayQueryInitializeEXT(q, rt_tlas, gl_RayFlagsOpaqueEXT, 0x01, p, 0.02, dir, dist * 0.999);   // the characters (mask 1)
     while (rayQueryProceedEXT(q)) {
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 0.0;
@@ -742,6 +786,34 @@ float rt_occ(int j, vec3 p, ivec2 wsize) {
         }
     }
     return o * share;
+}
+#define RT_LAMP_CLEAR 0.5   // rt_shadows.h RT_LAMP_CLEAR
+// The per-pixel turn of the frame's jitter (interleaved gradient noise), as in rt_occ.
+vec2 rt_turn(vec2 jit) {
+    float ang = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return mat2(cos(ang), sin(ang), -sin(ang), cos(ang)) * jit;
+}
+// Whether the world (mask 2) blocks a ray from p along dir between tmin and tmax.
+bool rt_world_hit(vec3 p, vec3 dir, float tmin, float tmax) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, rt_tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x02, p, tmin, dir, tmax);
+    while (rayQueryProceedEXT(q)) {
+    }
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+// --rt-world-shadows: whether the world (buildings, scenery) stands between the receiver point p and
+// light j (the same point of the light as rt_occ's ray); the ray stops RT_LAMP_CLEAR short of the
+// light, whose own fixture would block it.
+float rt_world_occ(int j, vec3 p) {
+    vec3 to = lsh.pos[j].xyz - p;
+    vec3 a = normalize(to);
+    vec3 t1 = normalize(cross(a, abs(a.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 t2 = cross(a, t1);
+    vec2 d = rt_turn(lsh.rt.yz * lsh.rt.w);
+    vec3 dir = to + d.x * t1 + d.y * t2;
+    float dist = length(dir);
+    if (dist <= RT_LAMP_CLEAR + 0.1) return 0.0;
+    return rt_world_hit(p, dir / dist, 0.05, dist - RT_LAMP_CLEAR) ? 1.0 : 0.0;
 }
 #endif
 
@@ -817,7 +889,9 @@ float lamp_shadow(uint i, vec4 t, float lit, vec3 face, out float title) {
         if (horiz <= lsh.shape.z) continue;
 #ifdef RT_SHADOWS
         if (lsh.rt.x > 0.5) {   // --rt-shadows: one ray instead of the march
-            dark = max(dark, w * rt_occ(j, prt, wsize));
+            float o = rt_occ(j, prt, wsize);
+            if (lsh.rtw.x > 0.5 && o < 1.0) o = max(o, rt_world_occ(j, prt));   // --rt-world-shadows: the world too
+            dark = max(dark, w * o);
             continue;
         }
 #endif
@@ -837,7 +911,15 @@ float lamp_shadow(uint i, vec4 t, float lit, vec3 face, out float title) {
             if (h.w <= 0.0) break;
             vec2 st = h.xy / h.w;
             float top;
-            float o = lamp_occ_tap(i, st, h.z / h.w, maxd, top);
+            float o;
+            if ((SHADOW & 0x10000u) != 0u) {
+                // --shadow-pcss: the penumbra grows with the distance from the receiver along the ray
+                // (a light PCSS_SIZE x 0.08 across): the ray's span in the stage's coordinates
+                // (the receiver to the light) times s, at most 6 texels.
+                float rad = min(PCSS_SIZE * 0.08 * s * length(lt.xy / lt.w - t.xy / t.w), 6.0 / stage_size(i).x);
+                o = lamp_occ_pcss(i, st, h.z / h.w, maxd, rad, top);
+            } else
+                o = lamp_occ_tap(i, st, h.z / h.w, maxd, top);
             if (o <= occ) continue;
             // A wall (the level's collision, lsh_walls) at a point of the ray blocks the light from
             // there on: a character beyond a wall or closed door casts nothing on this side, while what the ray already met keeps its occlusion (a
@@ -895,6 +977,39 @@ float quad_mean(float v) {
 // percentage-closer taps a texel apart (a soft edge about three texels wide); faded with the
 // distance from the camera, towards the map's edges, near lamps and where the baked colour is
 // already dark.
+// --shadow-pcss: the world shadow of a point at map coordinates uv, depth zr (the bias taken off),
+// by contact-hardening filtering. A bounded blocker search (PCSS_SEARCH taps of the 2 x 2 texel
+// gather on a disc of the widest penumbra) gives the mean depth of the blockers; no blocker is lit
+// at once, all of them (the point deep in a shadow) full shadow. Else the penumbra radius, in texels
+// 1 + (receiver - blocker depth) x wsh.gin.w up to wsh.gfwd.z, is the radius of PCSS_TAPS bilinear
+// percentage-closer taps on a disc, rotated per pixel. A tap at radius r (texels) takes off r / 2 x the
+// bias (two texels) more than the centre: the receiver's slope over the disc, no acne on a sloped ground.
+float world_shadow_pcss(vec2 uv, float zr, float fade) {
+    float per_depth = wsh.gin.w, widest = wsh.gfwd.z;   // (the map's parameters; widest 0: no PCSS for it)
+    float texel = 1.0 / wsh.k.w;
+    float rot = pcss_rotation();
+    float sum = 0.0, count = 0.0;
+    for (int k = 0; k < PCSS_SEARCH; k++) {
+        vec2 o = pcss_disc(k, PCSS_SEARCH, rot);
+        float r = length(o) * widest;
+        vec4 d = textureGather(wsh_map, uv + o * widest * texel, 0);
+        vec4 b = step(d, vec4(zr - wsh.k.y * (0.5 * r)));
+        count += b.x + b.y + b.z + b.w;
+        sum += dot(b, d);
+    }
+    if (count == 0.0) return 1.0;
+    if (count == 4.0 * float(PCSS_SEARCH)) return 1.0 - wsh.k.z * fade;
+    float radius = clamp(per_depth * max(zr - sum / count, 0.0), 1.0, widest);
+    float occ = 0.0;
+    for (int k = 0; k < PCSS_TAPS; k++) {
+        vec2 o = pcss_disc(k, PCSS_TAPS, rot) * radius;
+        vec2 st = uv + o * texel;
+        vec4 c = step(textureGather(wsh_map, st, 0), vec4(zr - wsh.k.y * 0.5 * length(o)));
+        vec2 f = fract(st * wsh.k.w - 0.5);
+        occ += mix(mix(c.w, c.z, f.x), mix(c.x, c.y, f.x), f.y);
+    }
+    return 1.0 - wsh.k.z * fade * occ / float(PCSS_TAPS);
+}
 float world_shadow(float back, vec3 baked) {
     if (wsh.k.x < 0.5 || back >= 0.5) return 1.0;
     float w = 1.0 / gl_FragCoord.w;
@@ -917,6 +1032,19 @@ float world_shadow(float back, vec3 baked) {
     if (fade <= 0.0) return 1.0;
     vec2 uv = m.xy * 0.5 + 0.5;
     float zr = m.z - wsh.k.y;
+#ifdef RT_SHADOWS
+    if (wsh.rt.x > 0.5) {   // --rt-world-shadows: one ray towards a point of the sun's disk instead of the map
+        vec3 a = wsh.sun.xyz;
+        vec3 t1 = normalize(cross(a, abs(a.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(a, t1);
+        vec2 d = rt_turn(wsh.rt.zw * wsh.rt.y);
+        vec3 dir = normalize(a + d.x * t1 + d.y * t2);
+        // the receiver's position comes from its depth: start clear of its own surface
+        float tmin = 0.05 + 0.002 * distance(P, wsh.eye.xyz);
+        return rt_world_hit(P, dir, tmin, wsh.sun.w) ? 1.0 - wsh.k.z * fade : 1.0;
+    }
+#endif
+    if ((SHADOW & 0x10000u) != 0u && wsh.gfwd.z > 0.0) return world_shadow_pcss(uv, zr, fade);
     // The 2 x 2 texels around the point first: all lit or all blocked (most of the frame) is the
     // answer; at a shadow's edge the four taps follow.
     vec4 c0 = step(textureGather(wsh_map, uv, 0), vec4(zr));
@@ -1247,6 +1375,7 @@ void main() {
     // World draws: the added share of the lit colour comes from `open`.
     if (draw.lights == 0u) {
         if (lit.pbr.x > 0.0) pbr_material();
+        sheen_setup();   // --wet-chars, --fight-sweat (draw.sheen; nothing without them)
         const vec3 L = char_light();
         if (lit.pbr.x > 0.0) out_color.rgb = pbr_shade(c.rgb, open.rgb, p_alb, L, in_v0.rgb);   // --char-pbr
         else out_color.rgb = out_color.rgb * (1.0 + L) + (open.rgb - c.rgb) * L;
@@ -1259,6 +1388,7 @@ void main() {
 #ifdef MAT
         out_color.rgb = mat_apply(out_color.rgb, c.rgb);
 #endif
+        out_color.rgb = sheen_apply(out_color.rgb, in_v0.rgb);
     } else {
         out_color.rgb += (open.rgb - c.rgb) * added;
     }

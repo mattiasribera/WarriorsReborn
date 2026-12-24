@@ -98,6 +98,7 @@ struct Profile {
     bool dynres_saved = false;       /* the profile file had dynres (not written; parse_ini's migration) */
     bool vrs = false;                /* --vrs auto: variable rate shading, flat or blurred parts of the world shaded at a coarser rate */
     bool vrs_saved = false;          /* the profile file had vrs (not written; parse_ini's migration) */
+    float camera_shake = 1;          /* --camera-shake 0-2 (scale of the camera shake: footfalls, landings, hits, finishers; 1 = as shipped, left out) */
     float saturation = 1;            /* --saturation 0.5-2 (the final grade; 1 = unchanged, left out) */
     std::string hdr = "off";         /* --hdr off|auto|on (HDR10 output when the display offers it; off left out) */
     int hdr_peak = 1000;             /* --hdr-peak 400-10000 nits with --hdr (1000 left out) */
@@ -106,6 +107,10 @@ struct Profile {
     bool rain_puddles = false;       /* --rain-hd-puddles after --rain-hd (puddles with drop ripples on the wet ground) */
     bool wet_light_streaks = false;  /* --wet-light-streaks after --rain-hd (lamps and fires mirrored in the wet ground as long streaks) */
     bool wet_light_streaks_saved = false; /* the profile file had wet_light_streaks (not written; parse_ini's migration) */
+    bool rain_water = false;         /* --rain-water after --rain-hd (water running along the kerbs, drips from awnings and ledges) */
+    bool rain_water_saved = false;   /* the profile file had rain_water (not written; parse_ini's migration) */
+    bool wet_footprints = false;     /* --wet-footprints after --rain-hd and --rain-hd-puddles (wet footprints out of the puddles) */
+    bool wet_footprints_saved = false; /* the profile file had wet_footprints (not written; parse_ini's migration) */
     bool materials = false;          /* --materials after --rain-hd (the wet ground takes each surface's material: asphalt glossy, dirt mud, grass barely wet) */
     bool materials_saved = false;    /* the profile file had materials (not written; parse_ini's migration) */
     bool damp_streets = false;       /* --damp-streets (dry night streets: a faint damp sheen on asphalt, with or without --rain-hd) */
@@ -123,6 +128,8 @@ struct Profile {
     bool contact_shadows = false;    /* --contact-shadows (the ground right under people and props darkens) */
     bool lamp_lights = false;        /* --lamp-lights (lamps, fire and neon light the world around them) */
     float lamp_lights_strength = -1; /* --lamp-lights-strength 0.1-3 after --lamp-lights, < 0 = left out (runtime default 1) */
+    bool lamp_flicker = false;       /* --lamp-flicker (a few street lamps flicker now and then; with the lamp lighting effects) */
+    bool lamp_flicker_saved = false; /* the profile file had lamp_flicker (not written; parse_ini's migration) */
     bool char_lighting = false;      /* --char-lighting (lamp light on characters per pixel, following their shape) */
     bool char_lighting_saved = false; /* the profile file had char_lighting (not written; parse_ini's migration) */
     bool hair = false;               /* --hair (better hair: strand highlights on the characters' hair; with char_lighting) */
@@ -150,15 +157,37 @@ struct Profile {
     bool level_lights_cheap = false; /* --level-lights-max 12 after --level-lights (fewer lights for integrated GPUs) */
     bool fire_light = false;         /* --fire-light (burning fire barrels light walls, floor and people with a flickering glow) */
     bool fire_light_saved = false;   /* the profile file had fire_light (not written; parse_ini's migration) */
+    bool fight_fx = false;           /* --fight-fx (fight details: hit sparks, dust when someone falls, glossy HD blood) */
+    bool fight_fx_saved = false;     /* the profile file had fight_fx (not written; parse_ini's migration) */
+    bool hit_impact = false;         /* --hit-impact (strong blows: an instant of colour separation and a slight image jolt) */
+    bool hit_impact_saved = false;   /* the profile file had hit_impact (not written; parse_ini's migration) */
+    bool lens_flares = false;        /* --lens-flares (anamorphic streaks from street lamps, neon and fires) */
+    bool lens_flares_saved = false;  /* the profile file had lens_flares (not written; parse_ini's migration) */
+    bool wet_chars = false;          /* --wet-chars (characters wet in the rain; with char_lighting) */
+    bool wet_chars_saved = false;    /* the profile file had wet_chars (not written; parse_ini's migration) */
+    bool fight_sweat = false;        /* --fight-sweat (fighters' skin sweats in long fights; with char_lighting and skin) */
+    bool fight_sweat_saved = false;  /* the profile file had fight_sweat (not written; parse_ini's migration) */
+    bool fire_smoke = false;         /* --fire-smoke (smoke over the burning fires, lit by their flames) */
+    bool fire_smoke_saved = false;   /* the profile file had fire_smoke (not written; parse_ini's migration) */
+    bool fresh_paint = false;         /* --fresh-paint (a tag the player sprays looks wet, drips and dries) */
+    bool fresh_paint_saved = false;   /* the profile file had fresh_paint (not written; parse_ini's migration) */
+    bool broken_glass = false;        /* --broken-glass (broken bottle glass on the street, glinting under the lamps) */
+    bool broken_glass_saved = false;  /* the profile file had broken_glass (not written; parse_ini's migration) */
     bool lamp_shadows = false;       /* --lamp-shadows (characters near a lit lamp or fire cast a shadow away from it) */
     bool lamp_shadows_saved = false; /* the profile file had lamp_shadows (not written; parse_ini's migration) */
     bool rt_shadows = false;         /* --rt-shadows (ray-traced lamp shadows of the characters; with lamp_shadows and render64,
                                         RT hardware only, the game keeps the old shadows otherwise); off in every preset, not part of the match */
+    bool rt_world_shadows = false;   /* --rt-world-shadows on (buildings and scenery join the ray-traced shadows; with rt_shadows);
+                                        off in every preset, not part of the match */
+    bool rt_reflections = false;     /* --rt-reflections (ray-traced reflections in wet ground and glass; with rt_shadows, the SSSR
+                                        reflections and rain_hd or damp_streets); off in every preset, not part of the match */
     bool world_shadows = false;      /* --world-shadows (buildings, props and cars cast shadows along the level's moonlight) */
     bool world_shadows_saved = false; /* the profile file had world_shadows (not written; parse_ini's migration) */
     bool world_shadows_low = false;  /* --world-shadows-size 1024 after --world-shadows (a smaller, cheaper map for integrated
                                       * GPUs) */
     bool world_shadows_low_saved = false; /* the profile file had world_shadows_low (not written; parse_ini's migration) */
+    bool shadow_pcss = false;        /* --shadow-pcss (contact-hardening edges for the lamp and world shadows; passed only with one of
+                                        them on); off in every preset, not part of the match; the light's size stays in Extra arguments */
     bool light_shafts = false;       /* --light-shafts (street lamps hang a visible cone of light in the air, thicker in the rain) */
     bool light_shafts_saved = false; /* the profile file had light_shafts (not written; parse_ini's migration) */
     bool light_shafts_cheap = false; /* --light-shafts-cheap after --light-shafts (a coarser, cheaper pass for integrated GPUs);
@@ -166,6 +195,8 @@ struct Profile {
     bool volfog = false;             /* --volfog (froxel volumetric fog: lamp, fire and neon light seen in the night air; it
                                       * replaces the light shafts in the runtime) */
     bool volfog_saved = false;       /* the profile file had volfog (not written; parse_ini's migration) */
+    bool interior_smoke = false;     /* --interior-smoke after --volfog (a hanging cigarette haze indoors that shows the lamps' beams) */
+    bool interior_smoke_saved = false; /* the profile file had interior_smoke (not written; parse_ini's migration) */
     std::string volfog_quality;      /* --volfog-quality low|medium|high after --volfog; empty = high; not part of preset
                                       * matching */
     bool soft_particles = false;     /* --soft-particles (smoke, fire and dust fade where they meet the ground and walls); opt-in:
@@ -180,7 +211,11 @@ struct Profile {
                                       * exposure-only pass without it) */
     bool cutscene_dof = false;       /* --cutscene-dof (depth of field while the cutscene letterbox bars show; in the
                                       * filmic pass, or a small pass of its own without it) */
+    bool motion_blur = false;        /* --motion-blur (per-pixel blur along the camera's motion and, with TAA, the characters';
+                                      * a strength stays typed as --motion-blur=F); off in every preset, not part of the match */
     bool sky_hd = false;             /* --sky-hd (procedural night sky, moon, skyline windows and haze) */
+    bool skyline_3d = false;         /* --skyline-3d (with sky_hd: a 3D New York skyline with lit windows that shifts as the camera moves) */
+    bool skyline_3d_saved = false;   /* the profile file had skyline_3d (not written; parse_ini's migration) */
     bool sharp_fonts = true;         /* false: --no-sharp-fonts (the runtime's 4x font atlases are on by default; on in
                                       * every preset) */
     bool neon_glow = false;          /* --neon-glow (lit and neon signs glow at night: needs emission masks, neon_masks) */
@@ -217,9 +252,8 @@ struct Profile {
                                       * every preset, not part of the preset match) */
     bool enemy_tactics = false;      /* --enemy-tactics: enemies take turns, surround and punish passivity (Game page;
                                       * off in every preset, not part of the preset match) */
-    std::string gpu_vertex_programs = "auto"; /* auto|on|off: --gpu-vertex-programs / --no-gpu-vertex-programs; auto = off on
-                                                 a T0 card (integrated graphics), else the runtime default (on); command.h
-                                                 add_auto_gpu_vertex_programs */
+    std::string gpu_vertex_programs = "auto"; /* auto|on|off: --gpu-vertex-programs / --no-gpu-vertex-programs; auto = the
+                                                 runtime default (on) on every card */
     std::string preset = "custom";   /* laptop|balanced|gaming|ultra|custom: detect_preset() when saved */
     std::string extra_args;          /* appended as typed (split like a shell, no escapes) */
     std::vector<std::pair<std::string, std::string>> unknown;
@@ -246,6 +280,7 @@ struct LauncherSettings {
     std::string ui_language;         /* the launcher's own language: en|es, empty = the system's */
     bool backup_saves = true;        /* copy the save before each PLAY (backup.h) */
     int backup_count = 5;            /* backups kept per save folder, 1-20 */
+    bool start_directly = false;     /* #19: opening the launcher starts the selected profile (autostart.h) */
     bool perf_overlay_asked = false; /* the one-time on-screen counter question was answered (wizard or Display page card) */
     std::string ui_scale;            /* interface size: auto (or empty)|1|1.25|1.5 (uiscale.h) */
     GpuDetection gpu;
@@ -291,7 +326,7 @@ int merge_pending(ProfileFile &file, const std::string &text, std::vector<std::s
 
 /* Moves the options a control now covers (--sim60/--no-sim60, --hud-hd-glass, --supersample N,
  * --shadow-scale N, --shadow-soft, --shadow-range / --no-shadow-range, --frames-in-flight N, --sharpen N, --bloom / --no-bloom,
- * --bloom-strength F, --rain-hd / --no-rain-hd, --rain-hd-puddles / --no-rain-hd-puddles, --wet-light-streaks / --no-wet-light-streaks, --materials / --no-materials, --damp-streets / --no-damp-streets, --neon-reflections / --no-neon-reflections, --dry-highlights / --no-dry-highlights, --parallax / --no-parallax, --ssao / --no-ssao, --contact-shadows / --no-contact-shadows, --ssao-strength F, --ssao-mode classic|gtao, --gtao-quality low|medium|high, --world-shadows / --no-world-shadows, --world-shadows-size 1024 / 2048, --lamp-lights / --no-lamp-lights, --lamp-lights-strength F, --neon-glow / --no-neon-glow, --neon-glow-strength F, --char-lighting / --no-char-lighting, --hair / --no-hair, --skin / --no-skin, --eyes / --no-eyes, --cloth / --no-cloth, --char-pbr / --no-char-pbr, --world-lighting / --no-world-lighting, --normal-maps / --no-normal-maps, --soft-particles / --no-soft-particles, --fps-overlay / --no-fps-overlay, --fps-overlay-items LIST, --fps-overlay-corner C, --sharp-fonts / --no-sharp-fonts, --filmic / --no-filmic, --auto-exposure / --no-auto-exposure, --cutscene-dof / --no-cutscene-dof, --sky-hd / --no-sky-hd, --sharp-faces / --no-sharp-faces, --sharp-faces-over-pack / --no-sharp-faces-over-pack, --fx-scale N (1-4), --spray-time N, --dialogue-volume DB, --music-volume DB, --sfx-volume DB, --text-fixes / --no-text-fixes, --script-fixes / --no-script-fixes, --skip-intro / --no-skip-intro) from extra_args into their fields, so the command line stays the same: the
+ * --bloom-strength F, --rain-hd / --no-rain-hd, --rain-hd-puddles / --no-rain-hd-puddles, --wet-light-streaks / --no-wet-light-streaks, --materials / --no-materials, --damp-streets / --no-damp-streets, --neon-reflections / --no-neon-reflections, --dry-highlights / --no-dry-highlights, --parallax / --no-parallax, --fight-fx / --no-fight-fx, --hit-impact / --no-hit-impact, --lens-flares / --no-lens-flares, --wet-chars / --no-wet-chars, --fight-sweat / --no-fight-sweat, --ssao / --no-ssao, --contact-shadows / --no-contact-shadows, --ssao-strength F, --ssao-mode classic|gtao, --gtao-quality low|medium|high, --world-shadows / --no-world-shadows, --world-shadows-size 1024 / 2048, --lamp-lights / --no-lamp-lights, --lamp-lights-strength F, --neon-glow / --no-neon-glow, --neon-glow-strength F, --char-lighting / --no-char-lighting, --hair / --no-hair, --skin / --no-skin, --eyes / --no-eyes, --cloth / --no-cloth, --char-pbr / --no-char-pbr, --world-lighting / --no-world-lighting, --normal-maps / --no-normal-maps, --soft-particles / --no-soft-particles, --fps-overlay / --no-fps-overlay, --fps-overlay-items LIST, --fps-overlay-corner C, --sharp-fonts / --no-sharp-fonts, --filmic / --no-filmic, --auto-exposure / --no-auto-exposure, --cutscene-dof / --no-cutscene-dof, --motion-blur / --no-motion-blur, --sky-hd / --no-sky-hd, --sharp-faces / --no-sharp-faces, --sharp-faces-over-pack / --no-sharp-faces-over-pack, --fx-scale N (1-4), --spray-time N, --dialogue-volume DB, --music-volume DB, --sfx-volume DB, --text-fixes / --no-text-fixes, --script-fixes / --no-script-fixes, --skip-intro / --no-skip-intro) from extra_args into their fields, so the command line stays the same: the
  * fields come before extra_args and the runtime keeps the last value of each. A value the runtime
  * would reject stays typed, and so does --hud-hd-glass after another --hud option (its order
  * matters) or on top of the glass style (--soft-particles-distance F stays typed). parse_ini calls it
@@ -317,6 +352,11 @@ bool perf_overlay_offer(const ProfileFile &file, const Profile &p);
 bool sharp_faces_over_pack_offered(const Profile &p);
 /* Bounce lighting is passed (--ssgi): on, with ambient occlusion in GTAO mode (it rides on its passes). */
 bool ssgi_used(const Profile &p);
+/* The ray-traced reflections can work (the toggle is enabled): the 64-bit renderer, the lamp shadows
+ * and their rays, the SSSR reflections and wet ground (better rain or damp streets). */
+bool rt_reflections_offered(const Profile &p);
+/* --rt-reflections is passed: offered and on. */
+bool rt_reflections_used(const Profile &p);
 
 /* Display > Image's upscaling pills, one upscaler at a time. FSR 1 (choose_fsr) turns temporal
  * upscaling off; a temporal upscaling mode (choose_taa_upscale) turns FSR 1 off. The temporal
@@ -330,7 +370,7 @@ const char *upscaler_shown(const Profile &p);
 
 /* Graphics presets. Each sets the covered fields: resolution, widescreen, fullscreen, msaa,
  * supersample, aniso, shadow_scale, shadow_soft, shadow_range, frames_in_flight, sim60, hud_style (the HUD
- * overrides cleared), bloom (its strength cleared), rain_hd, rain_puddles, wet_light_streaks (Quality), materials (Quality), damp_streets (Quality), neon_reflections (Quality), hair, skin, eyes and cloth (Quality), char_pbr and char_hair (Balanced and Quality), normal_maps and, dry_highlights and parallax (Quality), ssao (its strength cleared), contact_shadows, lamp_lights (its strength cleared), level_lights (Quality; level_lights_cheap off in every preset), neon_glow (its strength cleared; on in Balanced and Quality), char_lighting, world_lighting, fire_light and light_shafts (Quality and Ultra; light_shafts_cheap off in every preset, not part of the match), world_shadows (Quality; world_shadows_low off in every preset, matched only while world_shadows is on), soft_particles (off in every preset: opt-in), sharp_fonts (on in every preset), filmic, auto_exposure and cutscene_dof (with the filmic look: Balanced and Quality), sky_hd and sharp_faces, sharp_faces_over_pack and fps_overlay (off in every preset, not part of the match), and skip_intro (on in every preset; a Game option, not part of the match), plus install_dir/texpack-v3 as the texture
+ * overrides cleared), bloom (its strength cleared), rain_hd, rain_puddles, wet_light_streaks (Quality), materials (Quality), damp_streets (Quality), neon_reflections (Quality), hair, skin, eyes and cloth (Quality), char_pbr and char_hair (Balanced and Quality), normal_maps and, dry_highlights and parallax (Quality), ssao (its strength cleared), contact_shadows, lamp_lights (its strength cleared), lamp_flicker (Quality, Ultra and Integrated), level_lights (Quality; level_lights_cheap off in every preset), neon_glow (its strength cleared; on in Balanced and Quality), char_lighting, world_lighting, fire_light and light_shafts (Quality and Ultra; fight_fx in Quality, Ultra and Integrated; wet_chars and fight_sweat in Quality, Ultra and Integrated; hit_impact in Quality, Ultra and Integrated; lens_flares in Quality and Ultra; light_shafts_cheap off in every preset, not part of the match), fire_smoke, rain_water, wet_footprints and interior_smoke (Quality, Ultra and Integrated), world_shadows (Quality; world_shadows_low off in every preset, matched only while world_shadows is on), soft_particles and motion_blur (off in every preset: opt-in, motion_blur not part of the match), sharp_fonts (on in every preset), filmic, auto_exposure and cutscene_dof (with the filmic look: Balanced and Quality), sky_hd and skyline_3d (Quality, Ultra, Balanced and Integrated) and sharp_faces, sharp_faces_over_pack and fps_overlay (off in every preset, not part of the match), and skip_intro (on in every preset; a Game option, not part of the match), plus install_dir/texpack-v3 as the texture
  * pack when that folder exists and none is chosen. Laptop (Performance): 1920x1080 fullscreen
  * widescreen, aniso 4, 2 frames in flight, sim60, hd-glass HUD, no bloom, no better rain, no puddles, no ambient
  * occlusion, no contact shadows, no lamp lights, no character lighting, no filmic look, no enhanced sky, and draw distance and effect pools back to as shipped (1).

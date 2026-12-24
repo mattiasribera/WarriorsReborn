@@ -86,3 +86,28 @@ int tri_check_draw(const float *xyzw, size_t stride, uint32_t nv, const uint32_t
     if (bad != stackbuf) free(bad);
     return r->tris != 0;
 }
+
+void (*tri_check_remote)(const TriCheckBatch *b);
+
+int tri_check_batch_add(TriCheckBatch *b, const float *xyzw, size_t stride, uint32_t nv, const uint32_t *idx, uint32_t ni, uint32_t tag,
+                        uint32_t native) {
+    TriCheckResult r;
+    b->checked++;
+    if (!tri_check_draw(xyzw, stride, nv, idx, ni, &r)) return 0;
+    b->hits++;
+    b->tris += r.tris;
+    if (b->n < TRI_CHECK_BATCH_HITS) {
+        TriCheckHit *h = &b->hit[b->n++];
+        h->tag = tag;
+        h->native = native;
+        h->r = r;
+        memcpy(h->worst, xyzw + (size_t)r.worst * stride, sizeof h->worst);
+    }
+    return 1;
+}
+void tri_check_batch_merge(TriCheckBatch *dst, const TriCheckBatch *src) {
+    dst->checked += src->checked;
+    dst->hits += src->hits;
+    dst->tris += src->tris;
+    for (uint32_t i = 0; i < src->n && dst->n < TRI_CHECK_BATCH_HITS; i++) dst->hit[dst->n++] = src->hit[i];
+}

@@ -245,6 +245,8 @@ const GcOptInfo gc_options[] = {
     {"char-pbr", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "--char-pbr's shading on / off (A/B of one frame; the session must start with --char-pbr)"},
     {"char-hair", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "--char-hair's shells and strand shading on / off (A/B of one frame; the session must start with --char-hair)"},
     {"rt-shadows", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "--rt-shadows' ray-traced lamp shadows on / off, the march when off (A/B of one frame; the session must start with --rt-shadows)"},
+    {"rt-world-shadows", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "--rt-world-shadows' ray-traced world (buildings, scenery) on / off, the characters only when off (A/B of one frame; the session must start with --rt-shadows --rt-world-shadows on)"},
+    {"rt-reflections", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "--rt-reflections' ray-traced reflections on / off, the screen-space reflections alone when off (A/B of one frame; the session must start with --rt-shadows --rt-reflections)"},
     {"mesh-pack-lod", GC_OPT_LIVE, GC_VAL_FLOAT, 0, 1000, "--mesh-pack-lod's distance in metres from the next frame, 0 = off (A/B of one frame; with --mesh-pack)"},
     {"spin", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "turn the left stick round (the car-theft spin)"},
     {"mash", GC_OPT_LIVE, GC_VAL_BOOL, 0, 1, "tap A 12 times a second (gym, minigames)"},

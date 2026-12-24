@@ -139,6 +139,7 @@ VramEstimate estimate_vram(const Profile &p, const VramEnv &env) {
     if (p.frame_gen) screen += 2 * 4 * P + (4 * 4 + 2 * 8 + 2 * 4) * F;
     if (tup) screen += 4 * P + (p.rain_hd || p.lamp_lights || p.contact_shadows || p.cutscene_dof ? 4 * P : 0);   /* the output-size depth (R32F), the character mask's copy */
     if (p.cutscene_dof) screen += 8 * P + (p.filmic || p.auto_exposure ? 0 : 4 * P);   /* its result, two half-size RGBA16F images (and its own scene copy) */
+    if (p.motion_blur) screen += 2 * 4 * P;   /* --motion-blur: its copy of the scene and its result (BGRA8) at the internal size */
     const uint64_t half = px((ow + 2 * ss - 1) / (2 * ss), (oh + 2 * ss - 1) / (2 * ss));   /* half the output size */
     if (p.ssao) screen += 2 * 4 * half;          /* two RG16F images */
     if (p.ssao && p.ssao_mode == "gtao") screen += (4 * 4 / 3 + 4 * 8) * half;   /* XeGTAO: R32F depth MIPs, two RGBA16F working images, two RGBA16F histories (TAA) */

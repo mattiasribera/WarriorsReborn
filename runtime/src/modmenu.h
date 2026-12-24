@@ -11,7 +11,7 @@
 #define MODMENU_H
 #include <stdint.h>
 
-#define MODMENU_ITEMS_MAX 64
+#define MODMENU_ITEMS_MAX 96      /* the settings menu's Effects tab holds over 60 rows */
 #define MODMENU_TEXT_MAX 96       /* bytes per line, NUL included */
 #define MODMENU_ROWS 9            /* list rows shown at once */
 #define MODMENU_DEBOUNCE_MS 150.0 /* the selection rests this long before a hover event */

@@ -26,6 +26,7 @@ const char *xbe_status_text(XbeStatus s);
 
 struct CopyCheck {
     bool xbrun_ok = false, disc_ok = false;
+    bool xbrun_is_launcher = false;   /* the game program field names the launcher itself (#14): never ok */
     bool hdd_ok = false;      /* folder exists (an empty hdd field is ok: xbrun uses ./hdd) */
     bool texpack_ok = false;  /* folder exists, or none set */
     bool sndpack_ok = false;  /* folder exists, or none set */
@@ -90,6 +91,13 @@ std::string first_run_game_exe(const std::string &ini_dir, const std::string &la
  * name. The image's mount folder changes on every start, so the user cannot choose it. Returns
  * whether the profile changed. */
 bool adopt_bundled_xbrun(Profile &p, const std::string &launcher_dir, bool windows);
+/* The launcher's own executable (warriors-launcher or warriors-launcher.exe, any case), picked by
+ * mistake as the game program (#14): Play would start the launcher again with the game's arguments. */
+bool is_launcher_exe(const std::string &path);
+/* When the profile's game program is the launcher: point it at the game program (find_game_exe) in
+ * the same folder, else next to the running launcher (launcher_dir). A relative path stays relative
+ * when the game program is the one next to the launcher. Returns whether the profile changed. */
+bool repair_launcher_as_game(Profile &p, const std::string &launcher_dir, bool windows);
 CopyCheck check_copy(const Profile &p);
 
 /* ---- Portable folders (#9) ----
@@ -108,7 +116,7 @@ bool make_paths_portable(Profile &p, bool windows);
 /* The command line Play starts (the GUI's launch_argv): build_argv with the resolved button icons,
  * the auto PlayStation icons, argv[0] = xbrun_path, the characters-hd mesh pack next to the
  * launcher (in the data folder in the AppImage), the relief pack next to the game (ini_dir when no
- * game program is set) and the auto GPU vertex programs. It runs in game_dir(p). */
+ * game program is set). It runs in game_dir(p); gpu is unused (no launch rule reads the tier now). */
 std::vector<std::string> game_launch_argv(const Profile &p, const std::vector<ControllerPref> &controllers,
                                           const GpuDetection &gpu, bool playstation_pad, const std::string &ini_dir);
 

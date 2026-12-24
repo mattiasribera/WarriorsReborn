@@ -99,6 +99,9 @@ static const SmSetting rows[] = {
     ROW("vrs", SM_BOOL, "false", "", SM_REINIT, D, MP, "", "vrs", "vrs_desc", SM_ARG_ON, "--vrs", "auto", ""),
     /* the final grade's saturation and the HDR10 output */
     ROW("saturation", SM_FLOAT, "1", "0.5..2", SM_LIVE, D, SM_MENU, "", "saturation", "saturation_desc", SM_ARG_FLOAT_NE, "--saturation", "", ""),
+    /* hle_sim60.c camshake_parse_arg: the scale is patched in at start-up */
+    ROW("camera_shake", SM_FLOAT, "1", "0..2", SM_RESTART, D, SM_MENU, "", "camera_shake", "camera_shake_desc", SM_ARG_FLOAT_NE,
+        "--camera-shake", "", ""),
     ROW("hdr", SM_ENUM, "off", "off|auto|on", SM_RESTART, D, SM_MENU, "", "hdr", "hdr_desc", SM_ARG_VALUE, "--hdr", "off", ""),
     ROW("hdr_peak", SM_INT, "1000", "400..10000", SM_LIVE, D, SM_MENU, "hdr!=off", "hdr_peak", "hdr_peak_desc", SM_ARG_INT_NE, "--hdr-peak", "",
         "hdr!=off"),
@@ -114,6 +117,8 @@ static const SmSetting rows[] = {
     ON("rain_hd", "false", SM_PASS, E, MP | SM_DEPTH, "", "rain_hd", "rain_hd_desc", "--rain-hd"),
     ON("rain_puddles", "false", SM_PASS, E, MP, "rain_hd", "rain_puddles", "rain_puddles_desc", "--rain-hd-puddles"),
     ON("wet_light_streaks", "false", SM_PASS, E, MP, "rain_hd", "wet_light_streaks", "wet_light_streaks_desc", "--wet-light-streaks"),
+    ON("rain_water", "false", SM_PASS, E, MP, "rain_hd", "rain_water", "rain_water_desc", "--rain-water"),
+    ON("wet_footprints", "false", SM_PASS, E, MP, "rain_hd&rain_puddles", "wet_footprints", "wet_footprints_desc", "--wet-footprints"),
     ON("materials", "false", SM_PASS, E, MP, "rain_hd", "materials", "materials_desc", "--materials"),
     ON("damp_streets", "false", SM_PASS, E, MP | SM_DEPTH, "", "damp_streets", "damp_streets_desc", "--damp-streets"),
     ROW("reflections", SM_ENUM, "classic", "classic|sssr", SM_PASS, E, MP, "rain_hd|damp_streets", "reflections", "reflections_desc",
@@ -135,6 +140,9 @@ static const SmSetting rows[] = {
     ON("lamp_lights", "false", SM_PASS, E, MP | SM_DEPTH, "", "lamp_lights", "lamp_lights_desc", "--lamp-lights"),
     FLT("lamp_lights_strength", "0.1..3", SM_PASS, E, MP, "lamp_lights", "lamp_lights_strength", "lamp_lights_strength_desc",
         "--lamp-lights-strength", "lamp_lights"),
+    /* the flicker rides on the halo lights, which any of these effects builds (runtime lamp_lights.h) */
+    ROW("lamp_flicker", SM_BOOL, "false", "", SM_LIVE, E, MP, "lamp_lights|char_lighting|world_lighting|lamp_shadows|light_shafts|volfog",
+        "lamp_flicker", "lamp_flicker_desc", SM_ARG_ON, "--lamp-flicker", "", ""),
     ON("neon_glow", "false", SM_PASS, E, MP | SM_BOOT_PACK, "", "neon_glow", "neon_glow_desc", "--neon-glow"),
     FLT("neon_glow_strength", "0.1..3", SM_LIVE, E, MP, "neon_glow", "neon_glow_strength", "neon_glow_strength_desc", "--neon-glow-strength",
         "neon_glow"),
@@ -144,6 +152,9 @@ static const SmSetting rows[] = {
     ON("skin", "false", SM_PASS, E, MP, "char_lighting", "skin", "skin_desc", "--skin"),
     ON("eyes", "false", SM_PASS, E, MP, "char_lighting", "eyes", "eyes_desc", "--eyes"),
     ON("cloth", "false", SM_PASS, E, MP, "char_lighting", "cloth", "cloth_desc", "--cloth"),
+    /* --wet-chars, --fight-sweat: shaded by the lit character draws (char_sheen.h), read every frame: live */
+    ON("wet_chars", "false", SM_LIVE, E, MP, "char_lighting", "wet_chars", "wet_chars_desc", "--wet-chars"),
+    ON("fight_sweat", "false", SM_LIVE, E, MP, "char_lighting&skin", "fight_sweat", "fight_sweat_desc", "--fight-sweat"),
     /* realistic lighting: its char-maps pack and --normal-maps are added at launch (launcher add_char_maps_pack) */
     ROW("char_pbr", SM_BOOL, "false", "", SM_RESTART, E, MP, "char_lighting", "char_pbr", "char_pbr_desc", SM_ARG_ON, "--char-pbr", "",
         "char_lighting"),
@@ -157,6 +168,15 @@ static const SmSetting rows[] = {
         "--dry-highlights", "", ""),
     ROW("parallax", SM_BOOL, "false", "", SM_LIVE, E, MP, "normal_maps", "parallax", "parallax_desc", SM_ARG_ON, "--parallax", "", ""),
     ON("fire_light", "false", SM_PASS, E, MP, "", "fire_light", "fire_light_desc", "--fire-light"),
+    /* hooks the title's contact and damage entries at start-up (hle_fightfx.h) */
+    ON("fight_fx", "false", SM_RESTART, E, MP, "", "fight_fx", "fight_fx_desc", "--fight-fx"),
+    /* --hit-impact: the title's shake entry hook is installed at start, as --fight-fx's */
+    ON("hit_impact", "false", SM_RESTART, E, MP, "", "hit_impact", "hit_impact_desc", "--hit-impact"),
+    /* --lens-flares: the streak images are made at renderer_init, as bloom's levels: a pass setting */
+    ON("lens_flares", "false", SM_PASS, E, MP, "", "lens_flares", "lens_flares_desc", "--lens-flares"),
+    ON("fire_smoke", "false", SM_PASS, E, MP, "", "fire_smoke", "fire_smoke_desc", "--fire-smoke"),
+    ON("fresh_paint", "false", SM_PASS, E, MP, "", "fresh_paint", "fresh_paint_desc", "--fresh-paint"),
+    ON("broken_glass", "false", SM_PASS, E, MP, "", "broken_glass", "broken_glass_desc", "--broken-glass"),
     ON("level_lights", "false", SM_PASS, E, MP, "", "level_lights", "level_lights_desc", "--level-lights"),
     ROW("level_lights_cheap", SM_BOOL, "false", "", SM_PASS, E, MP, "level_lights", "level_lights_cheap", "level_lights_cheap_desc",
         SM_ARG_ON, "--level-lights-max", "12", "level_lights"),   /* profile.h LEVEL_LIGHTS_CHEAP_MAX */
@@ -164,15 +184,24 @@ static const SmSetting rows[] = {
     /* ray-traced lamp shadows: the 64-bit helper only (runtime rt_shadows.h decides at start) */
     ROW("rt_shadows", SM_BOOL, "false", "", SM_RESTART, E, SM_MENU, "lamp_shadows&render64", "rt_shadows", "rt_shadows_desc", SM_ARG_ON,
         "--rt-shadows", "", "lamp_shadows&render64"),
+    /* ray-traced world shadows: buildings and scenery join the rays (runtime rt_shadows.h, phase 2) */
+    ROW("rt_world_shadows", SM_BOOL, "false", "", SM_RESTART, E, SM_MENU, "rt_shadows&lamp_shadows&render64", "rt_world_shadows",
+        "rt_world_shadows_desc", SM_ARG_ON, "--rt-world-shadows", "on", "rt_shadows&lamp_shadows&render64"),
+    /* ray-traced reflections: the SSSR rays of the wet ground and the glass continue as ray queries (runtime rt_shadows.h) */
+    ROW("rt_reflections", SM_BOOL, "false", "", SM_RESTART, E, SM_MENU, "rt_shadows&lamp_shadows&render64&reflections=sssr&rain_hd|damp_streets",
+        "rt_reflections", "rt_reflections_desc", SM_ARG_ON, "--rt-reflections", "", "rt_shadows&lamp_shadows&render64&reflections=sssr&rain_hd|damp_streets"),
     ON("world_shadows", "false", SM_PASS, E, MP, "", "world_shadows", "world_shadows_desc", "--world-shadows"),
     ROW("world_shadows_low", SM_BOOL, "false", "", SM_PASS, E, MP, "world_shadows", "world_shadows_low", "world_shadows_low_desc",
         SM_ARG_ON, "--world-shadows-size", "1024", "world_shadows"),
+    /* contact-hardening edges for the lamp and world shadows (runtime shadow_pcss.h); the light's size stays a command line option */
+    ON("shadow_pcss", "false", SM_RESTART, E, SM_MENU, "lamp_shadows|world_shadows", "shadow_pcss", "shadow_pcss_desc", "--shadow-pcss"),
     ON("light_shafts", "false", SM_PASS, E, MP | SM_DEPTH, "", "light_shafts", "light_shafts_desc", "--light-shafts"),
     ON("light_shafts_cheap", "false", SM_PASS, E, SM_MENU, "light_shafts", "light_shafts_cheap", "light_shafts_cheap_desc",
        "--light-shafts-cheap"),
     ON("volfog", "false", SM_PASS, E, MP | SM_DEPTH, "", "volfog", "volfog_desc", "--volfog"),
     ROW("volfog_quality", SM_ENUM, "", "|low|medium|high", SM_PASS, E, MP, "volfog", "volfog_quality", "volfog_quality_desc", SM_ARG_ALWAYS,
         "--volfog-quality", "low|medium|high", "volfog"),   /* empty = high: the launcher's default, not the runtime's */
+    ON("interior_smoke", "false", SM_PASS, E, MP, "volfog", "interior_smoke", "interior_smoke_desc", "--interior-smoke"),
     ON("soft_particles_opt_in", "false", SM_PASS, E, MP | SM_DEPTH, "", "soft_particles", "soft_particles_desc", "--soft-particles"),
     ON("fps_overlay", "false", SM_PASS, D, MP, "", "perf_overlay_show", "perf_overlay_show_desc", "--fps-overlay"),
     ROW("fps_overlay_items", SM_STR, "", "", SM_PASS, D, SM_MENU, "fps_overlay", "perf_overlay_section", NULL, SM_ARG_FPS_ITEMS,
@@ -182,7 +211,10 @@ static const SmSetting rows[] = {
     ON("filmic", "false", SM_PASS, E, MP, "", "filmic", "filmic_desc", "--filmic"),
     ON("auto_exposure", "false", SM_PASS, E, MP, "", "auto_exposure", "auto_exposure_desc", "--auto-exposure"),
     ON("cutscene_dof", "false", SM_PASS, E, MP | SM_DEPTH, "", "cutscene_dof", "cutscene_dof_desc", "--cutscene-dof"),
+    /* opt-in: no preset sets it (launcher profile.h motion_blur); strength stays typed (--motion-blur=F) */
+    ON("motion_blur", "false", SM_PASS, E, SM_MENU | SM_DEPTH, "", "motion_blur", "motion_blur_desc", "--motion-blur"),
     ON("sky_hd", "false", SM_PASS, E, MP, "", "sky_hd", "sky_hd_desc", "--sky-hd"),
+    ON("skyline_3d", "false", SM_PASS, E, MP, "sky_hd", "skyline_3d", "skyline_3d_desc", "--skyline-3d"),
     OFF("sharp_fonts", SM_PASS, D, MP, "sharp_fonts", "sharp_fonts_desc", "--no-sharp-fonts"),
     ON("sharp_faces", "false", SM_PASS, D, MP, "", "sharp_faces", "sharp_faces_desc", "--sharp-faces"),
     ON("sharp_faces_over_pack", "false", SM_PASS, D, MP, "sharp_faces&texture_pack!=", "sharp_faces_over_pack", "sharp_faces_over_pack_desc",
@@ -216,7 +248,7 @@ static const SmSetting rows[] = {
  * create_targets: the depth target is sampleable only with one of them on at start; the colour
  * target is TRANSIENT without bloom or a glass HUD). */
 static const char DEPTH_READERS[] =
-    "ssao|rain_hd|damp_streets|soft_particles_opt_in|lamp_lights|contact_shadows|light_shafts|volfog|cutscene_dof|taa|frame_gen|"
+    "ssao|rain_hd|damp_streets|soft_particles_opt_in|lamp_lights|contact_shadows|light_shafts|volfog|cutscene_dof|motion_blur|taa|frame_gen|"
     "taa_upscale!=off";
 static const char COLOR_READERS[] = "bloom|hud_style=glass/hd-glass";
 

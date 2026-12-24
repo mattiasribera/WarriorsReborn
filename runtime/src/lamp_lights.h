@@ -21,8 +21,12 @@ typedef struct {
      * on the player's disc (materials.h mat_wall_map_build, the lamp shadows' wall map), stop the
      * light the port adds (lamp, level, fire, character and world lighting); 0: it passes walls. */
     int walls;
+    /* --lamp-flicker / --no-lamp-flicker (default off): a few lamps
+     * (about 1 in LAMP_FLICKER_ONE_IN) flicker now and then (lamp_flicker), in every effect their
+     * light feeds and in their own halo. */
+    int flicker;
 } LampLightsConfig;
-#define LAMP_LIGHTS_DEFAULTS {0, LAMP_STRENGTH_DEFAULT, 1}
+#define LAMP_LIGHTS_DEFAULTS {0, LAMP_STRENGTH_DEFAULT, 1, 0}
 
 /* Parses one option (val: the next argument or NULL). Returns the arguments consumed (1 or 2), 0
  * when opt is not a lamp-lights option, -1 for a missing or out-of-range value (c unchanged). */
@@ -113,4 +117,50 @@ uint32_t lamp_track_update(LampTracker *k, const LampSprite *s, uint32_t n, cons
  * them flat). */
 #define LAMP_CHAR_GAIN 1.35f
 float lamp_falloff(float d, float r);
+
+/* ---- --lamp-flicker ----
+ * A lamp is picked by the hash of its position (lamp_flicker_seed, on a LAMP_FLICKER_CELL grid):
+ * about 1 in LAMP_FLICKER_ONE_IN seeds flicker (lamp_flicker_chosen), the same lamps on every run.
+ * lamp_flicker(seed, t) is the brightness factor at time t (seconds), a pure function of t (frame-
+ * rate independent): 1 for a lamp that is not picked; for a picked one a faint hum (within
+ * LAMP_FLICKER_HUM of 1), now and then a brief dip (LAMP_FLICKER_DIP_MS long at most, about once
+ * every 8 s) and rarely a short "dying lamp" stutter (LAMP_FLICKER_STUTTER_DIPS dips at least
+ * LAMP_FLICKER_STUTTER_GAP_MS apart: under 3 per second, never a full blackout), never below
+ * LAMP_FLICKER_MIN. Events live inside slots of LAMP_FLICKER_SLOT_S seconds, each slot rolled from
+ * the seed and its index. */
+#define LAMP_FLICKER_CELL 1.0f
+#define LAMP_FLICKER_ONE_IN 8u
+#define LAMP_FLICKER_MIN 0.3f
+#define LAMP_FLICKER_HUM 0.04f
+#define LAMP_FLICKER_SLOT_S 1.5
+#define LAMP_FLICKER_DIP_MS 250
+#define LAMP_FLICKER_STUTTER_DIPS 3
+#define LAMP_FLICKER_STUTTER_GAP_MS 400
+uint32_t lamp_flicker_seed(const float pos[3]);
+int lamp_flicker_chosen(uint32_t seed);
+float lamp_flicker(uint32_t seed, double t);
+
+/* The flickering lamps of the last frame, for everything that follows a lamp: its light (halo or
+ * level light), shadow, shafts, fog and halo quads. lamp_flicker_update takes the frame's halo
+ * lights (lamp_track_update output) and keeps those whose seed is picked as spots; a light's seed
+ * is taken from its position the first time its id is seen and kept for that id (a halo's centre
+ * moves a little: a lamp near a cell edge must not switch). lamp_flicker_at gives the factor at a
+ * point: the nearest spot within its reach (max(LAMP_MATCH_MIN, 0.5 x radius)), else 1.
+ * lamp_flicker_apply scales the lights' intensities by it, in place. */
+typedef struct {
+    float pos[3], reach;
+    uint32_t seed;
+} LampFlickerSpot;
+typedef struct {
+    struct {
+        uint32_t id, seed;
+    } ids[LAMP_TRACK_MAX];
+    uint32_t nids, next;   /* the id -> seed cache: a ring, the oldest entry replaced */
+    LampFlickerSpot s[LAMP_MAX_LIGHTS];
+    uint32_t n;
+} LampFlicker;
+void lamp_flicker_reset(LampFlicker *f);
+void lamp_flicker_update(LampFlicker *f, const LampLight *l, uint32_t n);
+float lamp_flicker_at(const LampFlicker *f, const float pos[3], double t);
+void lamp_flicker_apply(const LampFlicker *f, LampLight *l, uint32_t n, double t);
 #endif

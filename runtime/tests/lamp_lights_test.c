@@ -244,6 +244,145 @@ static void test_cap(void) {
     CHECK(k.n <= LAMP_TRACK_MAX, "tracks bounded (%u)", k.n);
 }
 
+
+/* --lamp-flicker: the option, which lamps flicker, the curve and the
+ * spots that carry a lamp's flicker to its light, level light and halo. */
+static void test_flicker_options(void) {
+    LampLightsConfig c = LAMP_LIGHTS_DEFAULTS;
+    CHECK(!c.flicker, "flicker: off by default");
+    CHECK(lamp_lights_arg(&c, "--lamp-flicker", NULL) == 1 && c.flicker && !c.on, "--lamp-flicker turns the flicker on only");
+    CHECK(lamp_lights_arg(&c, "--no-lamp-flicker", NULL) == 1 && !c.flicker, "--no-lamp-flicker turns it off");
+    CHECK(lamp_lights_arg(&c, "--lamp-flickers", NULL) == 0, "flicker: a near name is not consumed");
+}
+
+/* A position on the grid whose lamp is picked (want 1) or not (want 0), the k-th of them. */
+static void grid_lamp(int want, int k, float pos[3]) {
+    for (int i = 0;; i++) {
+        pos[0] = 3.0f * (i % 97) + 0.5f, pos[1] = 3.0f * (i / 97) + 0.5f, pos[2] = 4.5f;
+        if (lamp_flicker_chosen(lamp_flicker_seed(pos)) == want && k-- == 0) return;
+    }
+}
+
+static void test_flicker_choice(void) {
+    int picked = 0, n = 0;
+    for (int x = 0; x < 80; x++)
+        for (int y = 0; y < 50; y++, n++) {
+            const float p[3] = {2.5f * x + 0.3f, 2.5f * y + 0.3f, 5.2f};
+            const uint32_t s = lamp_flicker_seed(p);
+            CHECK(s == lamp_flicker_seed(p), "flicker: the seed is deterministic");
+            picked += lamp_flicker_chosen(s);
+        }
+    const float share = (float)picked / n;
+    CHECK(share > 0.09f && share < 0.16f, "flicker: about 1 in 8 lamps picked (%.3f of %d)", share, n);
+    const float a[3] = {10.2f, 20.3f, 4.1f}, b[3] = {10.7f, 20.9f, 4.6f};   /* the same cell */
+    CHECK(lamp_flicker_seed(a) == lamp_flicker_seed(b), "flicker: a lamp's seed is its cell's");
+    float q[3];
+    grid_lamp(0, 0, q);
+    float maxd = 0;
+    for (int i = 0; i < 20000; i++) maxd = fmaxf(maxd, fabsf(lamp_flicker(lamp_flicker_seed(q), i * 0.037) - 1.0f));
+    CHECK(maxd == 0, "flicker: a lamp not picked stays at 1 (max diff %.4f)", maxd);
+}
+
+static void test_flicker_curve(void) {
+    int seeds = 0, stutters = 0;
+    float diff = 0;
+    for (int k = 0; k < 6; k++) {
+        float p[3];
+        grid_lamp(1, k, p);
+        const uint32_t s = lamp_flicker_seed(p);
+        seeds++;
+        /* 30 minutes at 1 kHz */
+        const int N = 30 * 60 * 1000;
+        float lo = 2, hi = -1, maxstep = 0, prev = lamp_flicker(s, 0);
+        int below = 0, dips = 0, in_dip = 0, max_per_s = 0, deep_long = 0;
+        int window[1000] = {0}, per_s = 0;   /* deep dips started in the last second (1 ms bins) */
+        for (int i = 0; i < N; i++) {
+            const double t = i / 1000.0;
+            const float f = lamp_flicker(s, t);
+            lo = fminf(lo, f), hi = fmaxf(hi, f);
+            maxstep = fmaxf(maxstep, fabsf(f - prev));
+            prev = f;
+            below += f < 0.9f;
+            per_s -= window[i % 1000];
+            window[i % 1000] = 0;
+            if (!in_dip && f < 0.6f) in_dip = 1, dips++, window[i % 1000] = 1, per_s++;
+            else if (in_dip && f > 0.8f) in_dip = 0;
+            if (per_s > max_per_s) max_per_s = per_s;
+            deep_long += f < 0.6f;
+            if (k < 2 && i % 7 == 0) diff += fabsf(f - lamp_flicker(lamp_flicker_seed((float[3]){p[0] + 30, p[1], p[2]}), t));
+        }
+        CHECK(lo >= LAMP_FLICKER_MIN - 1e-6f && hi <= 1.0f + 1e-6f, "flicker %d: within [min, 1] (%.3f .. %.3f)", k, lo, hi);
+        CHECK(hi - lo > 0.3f, "flicker %d: it does dip (%.3f .. %.3f)", k, lo, hi);
+        CHECK(maxstep < 0.06f, "flicker %d: continuous, no jump between frames at any rate (max 1 ms step %.3f)", k, maxstep);
+        CHECK((float)below / N < 0.08f, "flicker %d: mostly steady (%.1f%% of the time under 0.9)", k, 100.0f * below / N);
+        CHECK(max_per_s <= 3, "flicker %d: at most 3 deep dips in any second (%d)", k, max_per_s);
+        CHECK(dips > 100 && dips < 1200, "flicker %d: occasional deep dips (%d in 30 min)", k, dips);
+        CHECK((float)deep_long / N < 0.02f, "flicker %d: deep dips are brief (%.2f%% of the time)", k, 100.0f * deep_long / N);
+        /* a stutter: 3 deep dips within 1.2 s */
+        int st = 0;
+        for (double t0 = 0; t0 < 1800 && !st; t0 += LAMP_FLICKER_SLOT_S) {
+            int d = 0, in = 0;
+            for (double t = t0; t < t0 + LAMP_FLICKER_SLOT_S; t += 0.002) {
+                const float f = lamp_flicker(s, t);
+                if (!in && f < 0.6f) in = 1, d++;
+                else if (in && f > 0.8f) in = 0;
+            }
+            st = d >= LAMP_FLICKER_STUTTER_DIPS;
+        }
+        stutters += st;
+    }
+    CHECK(stutters >= seeds - 1, "flicker: the rare stutter shows up within 30 minutes (%d of %d lamps)", stutters, seeds);
+    CHECK(diff > 50, "flicker: two lamps do not dip in step (%.1f)", diff);
+    /* frame-rate independent: a pure function of the time */
+    float p[3];
+    grid_lamp(1, 0, p);
+    const uint32_t s = lamp_flicker_seed(p);
+    int same = 1;
+    for (int i = 0; i < 9000; i++) same &= lamp_flicker(s, i / 30.0) == lamp_flicker(s, (2 * i) / 60.0);
+    CHECK(same, "flicker: 30 and 60 fps see the same curve");
+    CHECK(lamp_flicker(s, 3.6e6) >= LAMP_FLICKER_MIN && lamp_flicker(s, 3.6e6) <= 1, "flicker: bounded after an hour");
+}
+
+static void test_flicker_spots(void) {
+    LampFlicker f;
+    lamp_flicker_reset(&f);
+    float on[3], off[3];
+    grid_lamp(1, 0, on);
+    grid_lamp(0, 0, off);
+    LampLight l[3] = {{{on[0], on[1], on[2]}, 6, {1, 1, 1}, 1, 7}, {{off[0], off[1], off[2]}, 6, {1, 1, 1}, 1, 8},
+                      {{on[0] + 0.2f, on[1], on[2]}, 6, {1, 1, 1}, 0.5f, 7}};
+    lamp_flicker_update(&f, l, 2);
+    CHECK(f.n == 1, "spots: only the picked lamp (%u)", f.n);
+    const uint32_t seed = lamp_flicker_seed(on);
+    double t = -1;   /* a moment of a dip */
+    for (int i = 0; i < 600000 && t < 0; i++)
+        if (lamp_flicker(seed, i / 1000.0) < 0.6f) t = i / 1000.0;
+    CHECK(t >= 0, "spots: the picked lamp dips within 10 minutes");
+    const float want = lamp_flicker(seed, t);
+    CHECK(fabsf(lamp_flicker_at(&f, on, t) - want) < 1e-6f, "spots: the lamp's own point has its factor");
+    const float near[3] = {on[0] + 1.5f, on[1] - 1, on[2] - 0.5f};   /* a level light of the same lamp */
+    CHECK(fabsf(lamp_flicker_at(&f, near, t) - want) < 1e-6f, "spots: a point within reach follows the lamp");
+    const float far[3] = {on[0] + 20, on[1], on[2]};
+    CHECK(lamp_flicker_at(&f, far, t) == 1.0f && lamp_flicker_at(&f, off, t) == 1.0f, "spots: elsewhere 1");
+    LampLight a[2] = {l[0], l[1]};
+    lamp_flicker_apply(&f, a, 2, t);
+    CHECK(fabsf(a[0].intensity - want) < 1e-6f && a[1].intensity == 1.0f, "apply: the picked lamp's intensity x factor (%.3f), the other unchanged",
+          a[0].intensity);
+    /* the seed stays with the id: the same light moved into the next cell keeps flickering */
+    LampLight moved = l[0];
+    moved.pos[0] = floorf(on[0] / LAMP_FLICKER_CELL) * LAMP_FLICKER_CELL + 1.01f * LAMP_FLICKER_CELL;
+    lamp_flicker_update(&f, &moved, 1);
+    CHECK(f.n == 1 && f.s[0].seed == seed, "spots: a light keeps its seed by id when its centre crosses a cell");
+    lamp_flicker_update(&f, NULL, 0);
+    CHECK(f.n == 0 && lamp_flicker_at(&f, on, t) == 1.0f, "spots: none without lights");
+    /* the cache holds more ids than a frame's lights: an old id is dropped only after LAMP_TRACK_MAX others */
+    for (uint32_t i = 0; i < 3 * LAMP_TRACK_MAX; i++) {
+        LampLight x = {{off[0], off[1], off[2]}, 6, {1, 1, 1}, 1, 1000 + i};
+        lamp_flicker_update(&f, &x, 1);
+    }
+    CHECK(f.nids == LAMP_TRACK_MAX, "spots: the id cache is bounded (%u)", f.nids);
+}
+
 int main(void) {
     test_options();
     test_sprite();
@@ -253,6 +392,10 @@ int main(void) {
     test_track();
     test_hold();
     test_cap();
+    test_flicker_options();
+    test_flicker_choice();
+    test_flicker_curve();
+    test_flicker_spots();
     if (fails) {
         printf("%d FAILED\n", fails);
         return 1;

@@ -419,6 +419,8 @@ static int start(uint32_t n) {
         else if (!strcmp(o->name, "char-pbr")) hle_d3d_char_pbr.on = v[0] != 0;
         else if (!strcmp(o->name, "char-hair")) hle_d3d_char_hair.on = v[0] != 0;
         else if (!strcmp(o->name, "rt-shadows")) hle_d3d_rt_shadows.live = v[0] != 0;
+        else if (!strcmp(o->name, "rt-world-shadows")) hle_d3d_rt_shadows.world_live = v[0] != 0;
+        else if (!strcmp(o->name, "rt-reflections")) hle_d3d_rt_shadows.refl_live = v[0] != 0;
         else if (!strcmp(o->name, "mesh-pack-lod")) {
             if (v[0] >= 0.5f) hle_d3d_mesh_lod.dist = v[0];
             hle_d3d_mesh_lod.on = v[0] >= 0.5f;
@@ -734,6 +736,24 @@ static void serve(int fd) {
             req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
                                              ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"rt-shadows\",\"value\":\"%s\"}\n"
                                                 : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"rt-shadows takes 0 or 1, not '%s'\"}\n", v);
+        } else if (!strncmp(req.line, "opt rt-world-shadows ", 21)) {
+            /* --rt-world-shadows' A/B switch, likewise (off: the characters only, the world shadows' map) */
+            req.line[strcspn(req.line, "\r")] = 0;
+            const char *v = req.line + 21;
+            const int ok = !strcmp(v, "0") || !strcmp(v, "1");
+            if (ok) hle_d3d_rt_shadows.world_live = v[0] == '1';
+            req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
+                                             ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"rt-world-shadows\",\"value\":\"%s\"}\n"
+                                                : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"rt-world-shadows takes 0 or 1, not '%s'\"}\n", v);
+        } else if (!strncmp(req.line, "opt rt-reflections ", 19)) {
+            /* --rt-reflections' A/B switch, likewise (off: the screen-space reflections alone) */
+            req.line[strcspn(req.line, "\r")] = 0;
+            const char *v = req.line + 19;
+            const int ok = !strcmp(v, "0") || !strcmp(v, "1");
+            if (ok) hle_d3d_rt_shadows.refl_live = v[0] == '1';
+            req.reply_len = (size_t)snprintf(req.reply, sizeof req.reply,
+                                             ok ? "{\"ok\":true,\"cmd\":\"opt\",\"name\":\"rt-reflections\",\"value\":\"%s\"}\n"
+                                                : "{\"ok\":false,\"cmd\":\"opt\",\"error\":\"rt-reflections takes 0 or 1, not '%s'\"}\n", v);
         } else if (!strncmp(req.line, "photo", 5) && (!req.line[5] || req.line[5] == ' ')) {
             /* photo mode (hle_photo.h): answered here, not at a Swap (the game is frozen in photo mode) */
             req.line[strcspn(req.line, "\r")] = 0;

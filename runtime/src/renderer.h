@@ -65,6 +65,7 @@ typedef struct {
 #define RENDERER_WORLD_SHADOW 16u /* renderer_draw flag: also drawn into the world shadow map (renderer_world_shadow) */
 #define RENDERER_PARTICLE 32u    /* renderer_draw flag: a world particle draw (smoke, fire, sparks, halos): --upscaler fsr3's reactive mask */
 #define RENDERER_RT_CASTER 64u   /* renderer_draw flag: a character the ray-traced lamp shadows trace (renderer_rt_frame) */
+#define RENDERER_RT_WORLD 128u   /* renderer_draw flag: opaque world the ray-traced world shadows keep (RRtFrame.world) */
 
 /* Output state of the following draws, in the values the title sends to the NV2A (methods and GL
  * enums of xemu hw/xbox/nv2a/nv2a_regs.h). The target has
@@ -205,6 +206,13 @@ typedef struct {
      * between shadow_range and 1.5 x shadow_range (smoothstep); needs the draw's
      * RPixelShader.shadow_depth. */
     float shadow_range;
+    /* Contact-hardening soft shadows (--shadow-pcss, src/shadow_pcss.h; > 0 = the light's size, 1 =
+     * the default look; 0 = off: every pipeline, buffer and frame exactly as without it): the world
+     * shadow's edge is filtered over a disc that widens with the distance from the blocker, and the
+     * lamp shadows' march takes wider taps the farther along the ray the caster is. Only where
+     * world_shadow / lamp_shadow are on; the ray-traced lamp shadows (rt_shadows) keep their own
+     * edge. Needs RWorldShadow.texel and .depth for the world shadow (without them it stays plain). */
+    float shadow_pcss;
     /* Contrast-adaptive sharpening of the finished frame (0-100; 0 = off: the frame is exactly as
      * without it): a pass over the output-size image (after the supersampling downsample) that
      * renderer_end reads back and renderer_present blits. AMD FidelityFX CAS's filter, own code
@@ -332,12 +340,23 @@ typedef struct {
      * = off: nothing is created and every frame is exactly as without it. Without the filmic look
      * and auto exposure the anchor runs only in those frames. Read at renderer_init (copied). */
     const RDof *dof;
+    /* Per-pixel motion blur (renderer_motion_blur; src/motion_blur.h). 0 = off: nothing is created,
+     * renderer_motion_blur is ignored and every frame is exactly as without it. Reads the depth target
+     * (and, with taa, the TAA velocity target) at the filmic anchor's place. */
+    int motion_blur;
     /* Procedural sky and skyline (renderer_sky, renderer_skyline). 0 = off: no pipeline is created
      * and both are ignored, so every frame is exactly as without it. */
     int sky;
+    /* --skyline-3d: with sky, the 3D skyline (renderer_skyline3d): its mesh (src/skyline3d.h) is built
+     * and uploaded once here and its pipeline created. 0 = off: nothing is created and
+     * renderer_skyline3d is ignored. */
+    int skyline3d;
     /* GPU vertex programs (renderer_draw_skinned). 0 = off: no pipeline is created and
      * renderer_skin_on() is 0. */
     int gpu_skin;
+    /* With it, --vsh-native off: every program on the interpreter shader (vsh_skin.comp) instead of
+     * the programs' translated pipelines (src/renderer/vsh_native.h). 0 = translated. */
+    int no_vsh_native;
     /* Vertices written straight into the frame's mapped geometry buffer instead of a host copy
      * uploaded at the end of the frame (the same bytes at the same offsets; one copy of every
      * vertex less). 0 = off: the host copy, as before. */
@@ -439,7 +458,24 @@ typedef struct {
      * whether it is on and why not. 0 = off: the instance, device, layouts and shaders are exactly as
      * without it. */
     int rt_shadows;
+    /* --rt-world-shadows on (docs/RT_SHADOWS.md, phase 2; with rt_shadows on): frames whose
+     * RRtFrame.world is set also trace the world: its RENDERER_RT_WORLD draws, kept per level in a
+     * cached bottom-level structure (rt_shadows.h RtWorldCache), block the lamp shadows' lights and
+     * the sun or moon of world_shadow (rays instead of its map lookup). 0 = off: as without it. */
+    int rt_world_shadows;
+    /* --rt-reflections (docs/RT_REFLECTIONS.md; with rt_shadows on, the wet ground pass and
+     * --reflections sssr): in frames whose RRtFrame.refl is set, the wet ground's and the glass's
+     * screen-space rays that find nothing trusted on screen continue as ray queries against the
+     * characters and the world (kept as for rt_world_shadows), the hit's colour read from the frame
+     * where the screen shows it, otherwise lit by the wet pass's lights. A "[rt-reflections]" line at
+     * renderer_init says whether it is on and why not. 0 = off: as without it. */
+    int rt_reflections;
+    /* --lens-flares / --hit-impact (renderer_camfx; src/cam_fx.h): RENDERER_CAMFX_PASS creates the
+     * scene-end camera pass (colour split, image jolt), RENDERER_CAMFX_FLARES also the streak images.
+     * 0 = off: nothing is created, renderer_camfx is ignored and every frame is exactly as without it. */
+    int camfx;
 } RendererConfig;
+enum { RENDERER_CAMFX_PASS = 1, RENDERER_CAMFX_FLARES = 2 };
 #define RENDERER_HDR_TEST 3
 enum { RENDERER_PRESENT_AUTO, RENDERER_PRESENT_FIFO, RENDERER_PRESENT_MAILBOX, RENDERER_PRESENT_IMMEDIATE };
 void renderer_configure(const RendererConfig *c);
@@ -730,6 +766,16 @@ uint32_t renderer_skin_count(void);
  * default; 0 shut, mid-blink): it scales their eye shading (a shut lid is drawn over the eye's
  * texels, as skin). Read by the material variants only. */
 void renderer_set_eye_open(float open);
+/* --wet-chars, --fight-sweat (src/char_sheen.h): the wetness and the sweat (each 0-1, clamped) of the
+ * following draws, sticky as renderer_set_hair, read by every lit character variant (push words
+ * 16..19; not world-lit draws). shaders/char_sheen.glsl: wet darkens the cloth texels (all texels
+ * that are neither skin nor hair by the --skin / --hair masks; without masks the whole draw), the
+ * hair a little and the skin barely, and gives skin, hair and (less) cloth a wet sheen: a highlight
+ * of each of the frame's renderer_char_lights plus a Fresnel reflection of the sky from above scaled
+ * by the draw's own baked light; sweat gives the skin texels (by the skin mask; none without one)
+ * the same sheen, the face most (the mask's sheen weight). Both 0, the default: the variants skip
+ * it and draw exactly as before. */
+void renderer_set_char_sheen(float wet, float sweat);
 /* --eyes, --cloth (RendererConfig.eyes / .cloth > 0): renderer_set_skin then takes the skin's three
  * masks stacked in one texture three masks tall (hair.h hair_cache_mat_with: the skin mask, zero
  * without --skin, then the eyes, then the cloth), for the same lit character draws; such a draw
@@ -929,6 +975,50 @@ int renderer_dof_on(void);
 uint32_t renderer_dof_count(void);
 int renderer_dof_state(float out[4]);
 
+/* Per-pixel motion blur (RendererConfig.motion_blur; src/motion_blur.h, shaders/mblur.frag), at the
+ * place of renderer_filmic (before it: after the 3D scene and its effects, before the HUD): the frame
+ * is gathered along each pixel's motion since the last frame. A pixel's previous position comes as
+ * renderer_frame_gen's: from its depth through the reprojection map (taa_reprojection), or, on a skinned
+ * character drawn with renderer_set_draw_identity under TAA, from its own previous pose. `strength`
+ * (0.1-2) is the shutter (1: half the motion); pixels outside the 3D viewport vp (back-buffer pixels)
+ * and a frame with no motion are the frame as it is; reset (a cut, the cutscene bars appearing or
+ * going, no previous frame) and valid = 0 (no camera) skip the pass. At most one per frame; ignored
+ * while an offscreen target is set and when off or unavailable. */
+typedef struct {
+    float reproject[3][4];   /* taa_reprojection (current to previous clip x, y, w) */
+    float depth_a, depth_b;  /* the scene's depth projection: NDC depth = depth_a - depth_b / w */
+    float vp[4];             /* the 3D viewport: x, y, width, height in back-buffer pixels */
+    float strength;          /* 0.1-2 */
+    int valid;               /* reproject is usable (else no motion is assumed) */
+    int reset;               /* no blur this frame (a cut, a level load) */
+} RMotionBlur;
+void renderer_motion_blur(const RMotionBlur *p);
+/* Motion blur in use (configured and the device runs it) and the passes executed by the last frame. */
+int renderer_motion_blur_on(void);
+uint32_t renderer_motion_blur_count(void);
+
+/* Camera effects at the scene's end (RendererConfig.camfx; src/cam_fx.h), in order with the draws on the frame target at the filmic anchor (after renderer_filmic: after
+ * the 3D scene, its bloom, halos, wet ground, rain and filmic look; before the HUD). The render pass
+ * is split (MSAA resolved first), the scene copied, and every pixel replaced by shaders/camfx.frag:
+ * - streaks > 0 (--lens-flares, its strength; needs RENDERER_CAMFX_FLARES): the brightest pixels of
+ *   the copy (with a bloom split this frame weighted by its light mask in the alpha), at 1/4 x 1/8 of
+ *   the size, smeared along X (camfx_pre.frag, four camfx_blur.frag passes), tinted slightly blue and
+ *   screened on;
+ * - ca > 0 (--hit-impact): radial chromatic aberration, red out and blue in by ca (uv) at the edge;
+ * - shake (--hit-impact): the image offset by it (uv), zoomed in just enough to keep the edges filled.
+ * All zero: the call is ignored (no pass). At most one per frame; ignored while an offscreen target is
+ * set and when unavailable. The alpha (light mask) is kept. */
+typedef struct {
+    float streaks;    /* --lens-flares strength (0: none) */
+    float ca;         /* colour split at the screen's edge, uv (0: none) */
+    float shake[2];   /* image offset, uv (0, 0: none) */
+} RCamFx;
+void renderer_camfx(const RCamFx *p);
+/* The pass in use (configured and the device runs it; with the streaks when RENDERER_CAMFX_FLARES)
+ * and the passes executed by the last frame. */
+int renderer_camfx_on(void);
+uint32_t renderer_camfx_count(void);
+
 /* Procedural rain slices (renderer_rain): streaks in depth slices, drawn back to front over the
  * frame target. Each slice is a full-target layer at NDC depth `depth`, depth tested (less or
  * equal) against what is drawn so far and not written, so the scene hides the slice where it is
@@ -1026,6 +1116,35 @@ typedef struct {
 void renderer_skyline(const RViewport *vp, const RVertex *v, uint32_t nv, const uint32_t *idx, uint32_t ni, const RSkyline *p);
 uint32_t renderer_skyline_count(void);
 
+/* 3D skyline (RendererConfig.skyline3d, --skyline-3d), in order with the draws on the frame target, in
+ * place of the title's flat skyline draw (viewport vp in back-buffer pixels, as that draw's): the
+ * renderer's own mesh (src/skyline3d.h, design metres, built once at renderer_init) drawn with depth
+ * test and writes (it sorts within the sky stage; the title clears depth before the world, so every
+ * world surface stays in front of it). Per vertex, clip = (x, y, z, 1) x clip (row vectors, D3D clip
+ * space, y up, 0 <= z <= w; clip includes the placement in the level and a depth range of its own:
+ * sky.h sky_city_build), so the rings shift with the camera's translation (parallax). Per pixel:
+ *   - walls: facade (XRGB) varied per building and face, lit toward the top by glow (XRGB, the
+ *     horizon); a window grid in world units (facade coordinates x scale_u across, x scale_v up;
+ *     skyline3d.h SKY3D_CELL_U x SKY3D_CELL_V cells) with skyline3d.h's lit-window rule at share
+ *     `windows` (0-1), a rare lit window flickering for a few seconds (`seconds`), warm tones; cells
+ *     under about two pixels fade to their average (no shimmer);
+ *   - roofs a little lighter, beacons a slow red blink, plain faces (bridge, spires) the facade;
+ *   - haze: toward haze (XRGB) by haze_max x (1 - exp(-distance / haze_dist)) (view distance), lit
+ *     windows a little less;
+ *   - the target's alpha (the bloom light mask) gets the lit windows and beacons, faded by the haze.
+ * Ignored when sky or skyline3d is off or unavailable, and while an offscreen target is set. */
+typedef struct {
+    float clip[16];
+    uint32_t facade, glow, haze;
+    float haze_max, haze_dist;
+    float scale_u, scale_v;
+    float windows, seconds;
+} RSkyline3d;
+void renderer_skyline3d(const RViewport *vp, const RSkyline3d *p);
+/* The 3D skyline in use (configured, mesh and pipeline ready), and its operations of the last frame. */
+int renderer_skyline3d_on(void);
+uint32_t renderer_skyline3d_count(void);
+
 /* Rain splashes and ripples (with RendererConfig.rain), in order with the draws on the frame target:
  * after the opaque world (where renderer_ssao runs; both share one pass split when this follows it
  * directly), the depth drawn so far is read and every pixel of an upward-facing surface (normal
@@ -1056,6 +1175,10 @@ typedef struct {
     float flat;                        /* 0-1: their flat colour, a share of that brightening added as is */
     float fade;                        /* view distance where they are gone */
     uint32_t color;                    /* ARGB8888 (alpha ignored) */
+    /* Drip lines (--rain-water): 0 = none (the splashes exactly as without them). Above 0 (0-1, with
+     * the rain cover map), open ground right beside an edge of the cover map 1.2-7 world units above
+     * it (an awning, a ledge) gets denser, heavier drops: the water dripping from that edge. */
+    float drips;
 } RRainSplash;
 void renderer_rain_splash(const RRainSplash *p);
 /* Splashes in use (rain configured and the device samples the depth), and those of the last frame. */
@@ -1149,6 +1272,11 @@ typedef struct {
     /* 1: a dry frame (no rain, no damp streets): only the glass reflects, the ground stays as it is
      * (reflect, darken, puddles, streaks unused). 0: the wet or damp ground as above. */
     int dry;
+    /* Gutter streams (--rain-water): 0 = none (the wet ground exactly as without them). Above 0 (with
+     * the puddles, not in a dry or damp frame), their strength (0-1): where the ground rises on one
+     * side only (a kerb, a wall's foot: the cover map's and the material map's surfaces around the
+     * pixel) a ribbon of standing-water look whose ripples run along the kerb at `time`. */
+    float flow;
 } RRainWet;
 void renderer_rain_wet(const RRainWet *p);
 /* Wet ground in use (rain and rain_wet configured, the device samples the depth), and that of the last frame. */
@@ -1398,7 +1526,7 @@ uint32_t renderer_light_shafts_count(void);
  * (rgb; alpha, the light mask, unchanged) to colour x lerp(1, T, VOLFOG_EXTINCTION_MIX) + S,
  * dithered; pixels with no light keep their exact colour. Draws after it (effects, halos, rain,
  * HUD) are drawn over it. At most one per frame (later ones are ignored); a frame without one, or
- * with n = 0, is recorded exactly as without volumetric fog (the history is dropped). Ignored when
+ * with n = 0 and no smoke, is recorded exactly as without volumetric fog (the history is dropped). Ignored when
  * volfog is off or unavailable (the device cannot sample the depth or store to RGBA16F 3D images)
  * and while an offscreen target is set. */
 #define RENDERER_VOLFOG_MAX 48
@@ -1427,6 +1555,10 @@ typedef struct {
     float ground;             /* the ground's height along up from the camera (view units; 0: the air thins from the camera's height) */
     float mist;               /* the ground mist's density at the ground, share of density (0: none; volfog_mist_density) */
     float rain;               /* the rain's level (0-1): more in-scatter near the lights, lamps scatter forward (volfog_rain_scatter) */
+    float smoke;              /* --interior-smoke: the indoor haze's scattering per view unit under the ceiling (0: none, the
+                               * volume exactly as without it; interior_smoke.h ismoke_density): a second layer thicker from head
+                               * height up (ismoke_layer), drifting and curling with time, lit by the lights and a dim warm-grey
+                               * share of the room's light; with it a frame may run without lights (n = 0) */
     uint32_t n;               /* lights in l */
     RVolfogLight l[RENDERER_VOLFOG_MAX];
 } RVolfog;
@@ -1573,6 +1705,18 @@ uint32_t renderer_lamp_shadows_count(void);
  * renderer_rt_shadows_on(). */
 typedef struct {
     float clip_to_world[3][4];
+    /* --rt-world-shadows (RendererConfig.rt_world_shadows): 1 = this frame's RENDERER_RT_WORLD draws
+     * are the world (the renderer keeps its static meshes; the frame may have no lamp lights), 0 =
+     * characters only, as phase 1. level: the game's level generation (a change empties the kept
+     * world). wvp: the camera's world -> clip rows (clip = wvp (x, y, z, 1)), to tell a kept mesh
+     * in view that is no longer drawn. */
+    uint32_t world, level;
+    float wvp[4][4];
+    /* --rt-reflections (RendererConfig.rt_reflections): 1 = the frame reflects by rays: its
+     * RENDERER_RT_CASTER draws (the characters) are in the structure even without lamp shadow lights,
+     * and its RENDERER_RT_WORLD draws are the world even without rt_world_shadows (they then join the
+     * reflections' rays only); 0 = no reflection rays this frame. */
+    uint32_t refl;
 } RRtFrame;
 void renderer_rt_frame(const RRtFrame *p);
 /* Ray-traced lamp shadows in use (configured, a 64-bit renderer, the device has them, created). */
@@ -1614,6 +1758,8 @@ typedef struct {
     float ahead[2];              /* the camera's view direction along the ground (unit; the indoor gate) */
     float clearance;             /* map depth units: the indoor gate's cover test */
     float dt;                    /* seconds since the previous frame (the indoor gate's fade) */
+    float texel;                 /* world units per map texel (RendererConfig.shadow_pcss; 0 = unknown: plain edge) */
+    float depth;                 /* world units over the map's whole depth range 0-1 (the same) */
 } RWorldShadow;
 void renderer_world_shadow(const RWorldShadow *p);
 /* World shadows in use (configured and created), and the maps drawn in the last frame. */
@@ -1741,20 +1887,27 @@ void renderer_set_draw_identity(uint64_t id);
 /* The device time of the last completed frame's pre-pass (ms; 0 without timestamps) and its draw
  * and vertex counts. */
 void renderer_skin_stats(float *gpu_ms, uint32_t *draws, uint32_t *vertices);
+/* --vsh-native: of those, the draws and vertices the last recorded frame ran through translated
+ * pipelines, and the pipelines built since renderer_init. */
+void renderer_vsh_native_stats(uint32_t *draws, uint32_t *vertices, uint32_t *pipelines);
 /* RendererConfig.pass_stats: the average GPU time per completed frame of each pass since the
  * last call for the same window (0: the periodic --stats line, 1: the level summary), as text
  * ("total T ms: scene A, shadows B, ...", largest first; passes under 0.005 ms left out), and
  * that window reset. Returns the number of frames averaged (0: nothing written to buf). */
 uint32_t renderer_gpu_passes(int window, char *buf, size_t len);
 /* --tri-check: a GPU-skinned draw of a completed frame (renderer_draw_skinned): its nv vertices
- * from vertex first, ni indices (relative to first) from index first_index, and the tag set by
- * renderer_set_draw_tag before it was drawn. */
+ * from vertex first, ni indices (relative to first) from index first_index, the tag set by
+ * renderer_set_draw_tag before it was drawn, and native: 1 when a translated pipeline (--vsh-native)
+ * computed its vertices, 0 the interpreter (shaders/vsh_skin.comp). */
 typedef struct {
-    uint32_t first, nv, first_index, ni, tag;
+    uint32_t first, nv, first_index, ni, tag, native;
 } RVertexCheckDraw;
 /* Called on the renderer's thread once a frame's fence has been waited (renderer_begin frames in
  * flight later, or renderer_end on the readback path), with the vertices and indices as the device
- * left them; NULL (the default) turns it off and records nothing. */
+ * left them; NULL (the default) turns it off and records nothing. With --render-process helper the
+ * renderer is in the helper: any non-NULL check turns on the helper's own (tri_check_batch_add), whose
+ * hits reach the game side in its acks (tri_check.h tri_check_remote); renderer_set_draw_tag and
+ * renderer_set_vertex_check_frame are recorded calls, so they reach the helper in the stream. */
 typedef void (*RVertexCheck)(const RVertex *verts, const uint32_t *indices, const RVertexCheckDraw *draws, uint32_t n);
 void renderer_set_vertex_check(RVertexCheck check);
 void renderer_set_draw_tag(uint32_t tag);

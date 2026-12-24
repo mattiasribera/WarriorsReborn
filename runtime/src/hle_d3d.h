@@ -16,15 +16,18 @@
 #include "hdr.h"         /* HdrConfig */
 #include "auto_exposure.h"   /* AutoExposureConfig */
 #include "dof.h"         /* DofConfig */
+#include "motion_blur.h" /* MotionBlurConfig */
 #include "shadow_range.h" /* ShadowRangeConfig */
 #include "lamp_shadow.h" /* LampShadowConfig */
 #include "rt_shadows.h" /* RtShadowConfig */
 #include "world_shadow.h" /* WorldShadowConfig */
+#include "shadow_pcss.h" /* ShadowPcssConfig */
 #include "rain.h"        /* RainConfig */
 #include "ssao.h"        /* SsaoConfig */
 #include "lamp_lights.h" /* LampLightsConfig */
 #include "light_shafts.h" /* LightShaftsConfig */
 #include "volfog.h"       /* VolfogConfig */
+#include "interior_smoke.h" /* InteriorSmokeConfig */
 #include "wet_streaks.h"  /* WetStreaksConfig */
 #include "materials.h"    /* MaterialsConfig */
 #include "damp.h"         /* DampConfig */
@@ -37,6 +40,11 @@
 #include "hats.h"        /* HatConfig */
 #include "world_light.h" /* WorldLightConfig */
 #include "fire_light.h"  /* FireLightConfig */
+#include "fire_smoke.h"  /* FireSmokeConfig */
+#include "fresh_paint.h"  /* FreshPaintConfig */
+#include "rain_water.h"  /* RainWaterConfig */
+#include "broken_glass.h" /* BrokenGlassConfig */
+#include "char_sheen.h"  /* CharSheenConfig */
 #include "level_lights.h" /* LevelLightsConfig */
 #include "gpu_skin.h"    /* GpuSkinConfig */
 #include "soft_particles.h"   /* SoftConfig */
@@ -44,6 +52,7 @@
 #include "sky.h"         /* SkyConfig */
 #include "sharp_faces.h" /* SharpFacesConfig */
 #include "neon_glow.h"   /* NeonGlowConfig */
+#include "cam_fx.h"      /* CamFxConfig */
 #include <stdint.h>
 
 /* Patches the D3D entry points (same rules as hle_audio_install: an entry is patched only when
@@ -161,6 +170,9 @@ extern AutoExposureConfig hle_d3d_auto_exposure;
 /* --cutscene-dof, --cutscene-dof-strength (src/dof.h; off by default): depth of field at the filmic
  * anchor while the title's cutscene letterbox bars show. */
 extern DofConfig hle_d3d_dof;
+/* --motion-blur, --motion-blur=F, --motion-blur-strength F (src/motion_blur.h; off by default): per-pixel motion blur of the
+ * 3D scene along the motion TAA and frame generation already build, at the filmic anchor, before the HUD. */
+extern MotionBlurConfig hle_d3d_motion_blur;
 /* --rain-hd, --rain-hd-density (src/rain.h; off by default): while the title draws its rain layers,
  * they are replaced by the renderer's procedural rain (renderer_rain) in their place. */
 extern RainConfig hle_d3d_rain;
@@ -191,6 +203,10 @@ extern LightShaftsConfig hle_d3d_shafts;
  * --neon-reflections) seen in the night air through a froxel volume (renderer_volfog); while on,
  * --light-shafts is skipped. */
 extern VolfogConfig hle_d3d_volfog;
+/* --interior-smoke (src/interior_smoke.h; off by default): with --volfog, a hanging tobacco haze
+ * indoors (no rain layers, and no sky dome or a roof all round the camera), thicker under the
+ * ceiling and drifting slowly, which shows the lamps' beams (RVolfog.smoke); eased in and out. */
+extern InteriorSmokeConfig hle_d3d_ismoke;
 /* --wet-light-streaks, --wet-light-streaks-strength, --wet-light-streaks-cap (src/wet_streaks.h; off
  * by default): with --rain-hd's wet ground, the frame's lights (the lighting's list: the level's
  * lights or the lamp halos, and the fires of --fire-light; none of those options is needed) are
@@ -255,6 +271,35 @@ extern WorldLightConfig hle_d3d_world_light;
  * light list of --world-lighting, --char-lighting and --lamp-lights; without one of them it does
  * nothing. */
 extern FireLightConfig hle_d3d_fire;
+/* --fire-smoke, --fire-smoke-density (src/fire_smoke.h; off by default): smoke rising from the
+ * burning fires (the flame draws of --fire-light, found and followed on their own), lit by their
+ * flames, and a short burst of smoke where flames flare up; drawn after the opaque world, soft
+ * against the scene. */
+extern FireSmokeConfig hle_d3d_smoke;
+/* --fresh-paint, --fresh-paint-dry (src/fresh_paint.h; off by default): a graffiti tag the player
+ * sprays this session is wet and glossy (the lamps glint in it), a few drips run down from it, and
+ * it dries back to the title's look over the dry time (game seconds). */
+extern FreshPaintConfig hle_d3d_paint;
+/* --rain-water, --wet-footprints (src/rain_water.h; off by default): with --rain-hd, streams along the
+ * kerbs (in the wet ground's pass, with the puddles) and drips from the edges of awnings and ledges
+ * (the level's collision map); and footprints out of the puddles (with the puddles). */
+extern RainWaterConfig hle_d3d_rain_water;
+/* --broken-glass (src/broken_glass.h; off by default): broken bottle glass scattered on the street
+ * ground (the level's collision map: kerbs and wall feet), glinting under the lamp halos, and a fresh
+ * cluster where a bottle breaks (hle_d3d_bglass_cue, fed by the bottle cues of hle_d3d_bglass_cues). */
+extern BrokenGlassConfig hle_d3d_bglass;
+/* The sound bank's cue indices of a bottle breaking (broken_glass.h bg_bottle_cues; at most 32). */
+void hle_d3d_bglass_cues(const uint32_t *index, int n);
+/* hle_audio.h hle_audio_cue_hook: a 3D cue starts at pos (the title's audio axes); a bottle cue
+ * leaves fresh glass on the ground under it. Any thread. */
+void hle_d3d_bglass_cue(uint32_t index, const float pos[3]);
+/* --wet-chars, --fight-sweat (src/char_sheen.h; both off by default; need --char-lighting): characters
+ * soak in the rain (wet, darker clothes, glistening hair and skin) and dry under cover; fighters'
+ * skin gains a sweat sheen the longer they fight (needs --skin's mask for the skin texels). */
+extern CharSheenConfig hle_d3d_sheen;
+/* --lens-flares, --hit-impact (src/cam_fx.h; both off by default): anamorphic streaks from the strong
+ * lights on screen, and a short colour split with an image jolt on strong blows (hle_hitimpact.h). */
+extern CamFxConfig hle_d3d_camfx;
 /* --level-lights, --level-lights-max (src/level_lights.h; off by default): the light list of
  * --lamp-lights, --char-lighting, --world-lighting and --lamp-shadows comes from the level's own
  * lights (the title's LightManager, read every frame) instead of the lamp halos, which stay the
@@ -284,6 +329,9 @@ extern void (*hle_d3d_audio_doors)(uint32_t gen, const uint16_t *open, uint32_t 
  * shadow light c90 into the world draws that receive the title's character shadow
  * (renderer_world_shadow), faded out indoors by the renderer's indoor gate. */
 extern WorldShadowConfig hle_d3d_world_shadow;
+/* --shadow-pcss, --shadow-pcss-size (src/shadow_pcss.h; off by default): contact-hardening edges for
+ * the world shadows and the lamp shadows (RendererConfig.shadow_pcss). */
+extern ShadowPcssConfig hle_d3d_shadow_pcss;
 /* --gpu-skinning / --no-gpu-skinning (src/gpu_skin.h; on by default): the character vertex programs
  * the matcher knows run on the GPU (renderer_draw_skinned) instead of the CPU interpreter, with the
  * same output; other programs, and devices without it, stay on the CPU. With it,

@@ -100,6 +100,30 @@ vec3 hash3(uvec3 v) {
 
 vec3 world_dir(vec3 v) { return v.x * pc.cam[1].xyz + v.y * pc.cam[2].xyz + v.z * pc.cam[3].xyz; }
 
+#ifdef RAIN_COVER
+// --rain-water (pc.cam[3].w > 0 in mode 1; 0: the mask exactly as without it): drip lines. Open ground
+// (view position P) right beside an edge of the cover map whose surface lies DRIP_LOW-DRIP_HIGH world
+// units above it (an awning, a ledge: four taps DRIP_REACH away) is where the water drips from that
+// edge: 0-1. There the drops land far more often (drip_drops: cells of DRIP_CELL, one heavy drop per
+// DRIP_PERIOD each), so a line of splashes marks the edge's drip line.
+const float DRIP_REACH = 0.22, DRIP_LOW = 1.2, DRIP_HIGH = 7.0, DRIP_CELL = 0.11, DRIP_PERIOD = 0.4;
+float drip_line(vec3 P) {
+    const vec2 off[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+    float line = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec3 w = vec3(off[i] * DRIP_REACH, 0.0);
+        vec4 Q = vec4(P + vec3(dot(w, pc.cam[1].xyz), dot(w, pc.cam[2].xyz), dot(w, pc.cam[3].xyz)), 1.0);
+        vec3 m = vec3(dot(cover.row[0], Q), dot(cover.row[1], Q), dot(cover.row[2], Q));
+        if (m.x <= 0.0 || m.y <= 0.0 || m.x >= 1.0 || m.y >= 1.0) continue;
+        float g = textureLod(cover_map, m.xy, 0.0).r;
+        if (g >= 0.99998) continue;
+        float above = (m.z - g) * cover.k.y;
+        line = max(line, smoothstep(DRIP_LOW, DRIP_LOW + 0.3, above) * (1.0 - smoothstep(DRIP_HIGH - 1.0, DRIP_HIGH, above)));
+    }
+    return line;
+}
+#endif
+
 float splash() {
     ivec2 mx = ivec2(pc.size.xy) - 1, p = min(ivec2(gl_FragCoord.xy * pc.dir.w), mx);
     float z = depth_at(p);
@@ -165,6 +189,31 @@ float splash() {
             }
         }
     }
+#ifdef RAIN_COVER
+    if (pc.cam[3].w > 0.0 && cover.k.x >= 0.5) {   // --rain-water: the drip lines' heavier, denser drops
+        float line = drip_line(P) * pc.cam[3].w;
+        if (line > 0.0) {
+            ivec2 db = ivec2(floor(W.xy / DRIP_CELL - 0.5));
+            for (int j = 0; j < 4; j++) {
+                ivec2 c = db + ivec2(j & 1, j >> 1);
+                uvec2 uc = uvec2(c);
+                float ph = t / DRIP_PERIOD + hash3(uvec3(uc, 0x51ED270Bu)).x;
+                float ev = floor(ph), age = (ph - ev) * DRIP_PERIOD;
+                if (age >= RIPPLE_TIME) continue;
+                vec3 h = hash3(uvec3(uc, uint(int(ev)) ^ 0x2545F491u));
+                vec2 I = (vec2(c) + h.xy) * DRIP_CELL;
+                float dist = length(W.xy - I);
+                float a = age / RIPPLE_TIME, grow = 1.0 - (1.0 - a) * (1.0 - a);
+                float w0 = 0.004 + 0.005 * a, w = max(w0, 0.75 * pw), e1 = (dist - 0.09 * (0.7 + 0.6 * h.z) * grow) / w;
+                rings += 1.5 * line * exp(-e1 * e1) * (w0 / w) * (1.0 - a) * (1.0 - a);
+                if (age < SPLASH_TIME) {   // a crown: a bright spot thrown up where it lands
+                    float s = age / SPLASH_TIME, r = 0.02 + 0.05 * s;
+                    drops += 0.6 * line * (1.0 - smoothstep(0.5 * r, r, dist)) * (1.0 - s);
+                }
+            }
+        }
+    }
+#endif
     float sum = (pc.dir.x * drops + pc.dir.y * rings) * fade;
     if (sum <= 1e-3) return 0.0;
     // The surface: upward-facing (rings: flatter still) and flat.

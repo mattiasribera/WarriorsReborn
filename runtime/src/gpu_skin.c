@@ -16,6 +16,13 @@ int gpu_skin_arg(GpuSkinConfig *c, const char *opt) {
     return 0;
 }
 
+int gpu_skin_native_arg(GpuSkinConfig *c, const char *opt, const char *val) {
+    if (strcmp(opt, "--vsh-native")) return 0;
+    if (!val || (strcmp(val, "on") && strcmp(val, "off"))) return -1;
+    c->native = !strcmp(val, "on");
+    return 2;
+}
+
 uint64_t gsk_program_hash(const uint32_t *function, uint32_t ndwords) {
     uint64_t h = 14695981039346656037ull;
     const uint8_t *p = (const uint8_t *)function;

@@ -281,6 +281,28 @@ class BatchPlan(unittest.TestCase):
             os.utime(outs[0], (1, 1))
             self.assertFalse(batch.up_to_date(outs, [src]))
 
+    def test_no_hair_needs_only_the_lighting_maps(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            models, pack, out = (os.path.join(d, n) for n in ("models", "pack", "out"))
+            self._models(models)
+            os.makedirs(pack)
+            os.makedirs(out)
+            open(os.path.join(pack, "00000000000000bb.png"), "wb").close()
+            for suffix in "ns":
+                open(os.path.join(out, "00000000000000bb_%s.png" % suffix), "wb").close()
+            args = ["--models", models, "--pack", pack, "--pack-out", out, "--select", "00000000000000bb", "--dry-run",
+                    "--keep-free-gb", "0"]
+            said = {}
+            for extra in ([], ["--no-hair"]):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(batch.main(args + extra), 0)
+                said[bool(extra)] = buf.getvalue()
+            self.assertIn("0 up to date, 1 to build", said[False])    # the _h is missing
+            self.assertIn("1 up to date, 0 to build", said[True])
+
     def test_disk_guard(self):
         self.assertIsNone(batch.disk_check(free=100 << 30, jobs=10, per_skin=1 << 30, keep=30 << 30))
         msg = batch.disk_check(free=40 << 30, jobs=20, per_skin=1 << 30, keep=30 << 30)

@@ -1,4 +1,5 @@
 #include "gui.h"
+#include "autostart.h"
 #include "command.h"
 #include "home_scene.h"
 #include "imgui.h"
@@ -80,6 +81,9 @@ void app_load(App &app, const std::string &ini_path, const std::string &log_dir)
     /* The AppImage: a saved game program that is not found (a Windows copy's, an earlier mount's)
      * takes the one inside the image, which the user cannot choose (#9). */
     for (Profile &p : app.file.profiles) adopt_bundled_xbrun(p, exe_dir(), WINDOWS_HOST);
+    /* #14: a game program set to the launcher itself starts the launcher again on Play; take the
+     * game program next to it when there is one (else the Game page says what to choose). */
+    for (Profile &p : app.file.profiles) repair_launcher_as_game(p, exe_dir(), WINDOWS_HOST);
     /* Portable folders (#9): paths inside the launcher's or the game's folder are shown and saved
      * relative to it, so the folder keeps working when it is moved (another drive, user or PC). */
     for (Profile &p : app.file.profiles) make_paths_portable(p, WINDOWS_HOST);
@@ -290,7 +294,15 @@ static bool app_launch(App &app, bool bench, std::string *err, bool no_mods = fa
     apply_env(sync_env(app.ini_path, p.name, lang_key(ui_lang()), waits));
     if (relaunch) head += "# in-game settings: restart requested, relaunched with --skip-intro\n";
     write_file(app.log_path, head);
-    if (!child_spawn(app.child, argv, game_dir(p), app.log_path, err)) return false;
+    /* the game inherits the lock, so it stays held after this launcher closes (platform.h GameLock);
+     * another launcher's game holding it does not stop PLAY */
+    game_lock_release(app.game_lock);
+    game_lock_acquire(app.game_lock, game_lock_name());
+    if (!child_spawn(app.child, argv, game_dir(p), app.log_path, err)) {
+        game_lock_release(app.game_lock);
+        return false;
+    }
+    game_lock_keep_private(app.game_lock);
     app.run_watch = true;
     app.run_start = sync_clock();
     app.launched = true;
@@ -312,6 +324,7 @@ void app_sync_startup(App &app) {
 
 bool app_after_exit(App &app, std::string *err) {
     app.run_watch = false;
+    game_lock_release(app.game_lock);
     const double ran = sync_clock() - app.run_start;
     app.sync_note.clear();
     for (Profile &p : app.file.profiles) make_paths_portable(p, WINDOWS_HOST);   /* saved relative, as app_save does */
@@ -360,6 +373,7 @@ struct Problem {
 
 static Problem copy_problem(const CopyCheck &c) {
     const char *NOT_FOUND = tr(S::files_not_found), *INSTALL = tr(S::install_game), *FIX = tr(S::fix_game_page);
+    if (c.xbrun_is_launcher) return {tr(S::exe_is_launcher_head), trf(S::exe_is_launcher, GAME_EXE_NAME), tr(S::choose_program), Page::Game};
     if (!c.xbrun_ok) return {NOT_FOUND, trf(S::cannot_find_exe, GAME_EXE_NAME), tr(S::choose_program), Page::Game};
     if (!c.disc_ok)
         return {NOT_FOUND, tr(S::install_detail), INSTALL, Page::Game};
@@ -583,7 +597,8 @@ static bool field_game_exe(App &app, Profile &p, bool with_hint = true) {
     label(tr(S::game_program));
     bool ch = path_field("exe", p.xbrun, trf(S::path_to, GAME_EXE_NAME).c_str(), false, trf(S::choose_x, GAME_EXE_NAME).c_str());
     if (path_message(app.check.xbrun_ok))
-        status_tag(app.check.xbrun_ok, tr(S::found), p.xbrun.empty() ? tr(S::not_chosen) : tr(S::not_found));
+        status_tag(app.check.xbrun_ok, tr(S::found),
+                   p.xbrun.empty() ? tr(S::not_chosen) : app.check.xbrun_is_launcher ? tr(S::is_launcher) : tr(S::not_found));
     if (with_hint) hint(trf(S::exe_hint_wizard, GAME_EXE_NAME).c_str());
     return ch;
 }
@@ -1378,13 +1393,28 @@ static void log_view_card(App &app, const std::string &path);
 
 /* After a crash with mods on (the last log's crash dump lists them, mods.h crash_mods): which mods,
  * Play once without mods (--no-mods) and Dismiss; either answer hides it for that log. */
+static std::vector<std::string> crash_mods_of(const std::string &log) {
+    std::vector<std::string> tail;
+    return !log.empty() && read_log_tail(log, 400, tail) ? crash_mods(tail) : std::vector<std::string>();
+}
+
+bool app_autostart_checks_ok(App &app) {
+    AutostartChecks c;
+    c.wizard = app.wizard;
+    c.ready = app.check.ready();
+    const LauncherSettings &st = app.file.settings;
+    c.crash_notice = crash_notice_due(false, st.last_log, st.crash_seen, crash_mods_of(st.last_log));
+    c.load_problem = !app.message.empty() || !app.warnings.empty();
+    c.game_running = game_lock_taken(game_lock_name());
+    return autostart_checks_ok(c);
+}
+
 static void crash_notice_card(App &app, bool running) {
     LauncherSettings &st = app.file.settings;
     const std::string &last = app.log_path.empty() ? st.last_log : app.log_path;
     if (last != app.crash_log || running != app.crash_running) {
         app.crash_log = last, app.crash_running = running;
-        std::vector<std::string> tail;
-        app.crash_list = !running && !last.empty() && read_log_tail(last, 400, tail) ? crash_mods(tail) : std::vector<std::string>();
+        app.crash_list = running ? std::vector<std::string>() : crash_mods_of(last);
         std::string dir = mods_path(*app_profile(app));
         if (!app.crash_list.empty() && dir != app.mods_dir)   /* the mods' names (the Mods page rescans on its own) */
             app.mods = mods_scan(dir), app.mods_dir = dir, app.mods_time = ImGui::GetTime();
@@ -1970,6 +2000,7 @@ static bool page_display(App &app, Profile &p) {
             row(tr(S::vrs), tr(S::vrs_desc));
             ch |= toggle("##vrs", p.vrs);
             ch |= hud_slider(tr(S::saturation), "##saturation", p.saturation, 1.0f, 0.5f, 2.0f, "%.2f", tr(S::saturation_desc));
+            ch |= hud_slider(tr(S::camera_shake), "##camera-shake", p.camera_shake, 1.0f, 0.0f, 2.0f, "%.2f", tr(S::camera_shake_desc));
             static const char *const hdr_values[] = {"off", "auto", "on"};
             const char *const hdr_labels[] = {tr(S::off), tr(S::hdr_auto), tr(S::hdr_on)};
             row(tr(S::hdr), tr(S::hdr_desc));
@@ -2013,6 +2044,8 @@ static bool page_display(App &app, Profile &p) {
             if (p.lamp_lights)
                 ch |= hud_slider(tr(S::lamp_lights_strength), "##lamp-lights-strength", p.lamp_lights_strength, 1.0f, 0.1f, 3, "%.1f",
                                  tr(S::lamp_lights_strength_desc));
+            row(tr(S::lamp_flicker), tr(S::lamp_flicker_desc));
+            ch |= toggle("##lamp-flicker", p.lamp_flicker);
             /* Bounce lighting: rides on GTAO's passes, so it says so when that is off. */
             row(tr(S::ssgi), tr(S::ssgi_desc), p.ssgi && !ssgi_used(p) ? tr(S::ssgi_needs_gtao) : nullptr);
             ch |= toggle("##ssgi", p.ssgi);
@@ -2031,6 +2064,16 @@ static bool page_display(App &app, Profile &p) {
             }
             row(tr(S::fire_light), tr(S::fire_light_desc));
             ch |= toggle("##fire-light", p.fire_light);
+            row(tr(S::fight_fx), tr(S::fight_fx_desc));
+            ch |= toggle("##fight-fx", p.fight_fx);
+            row(tr(S::hit_impact), tr(S::hit_impact_desc));
+            ch |= toggle("##hit-impact", p.hit_impact);
+            row(tr(S::fire_smoke), tr(S::fire_smoke_desc));
+            ch |= toggle("##fire-smoke", p.fire_smoke);
+            row(tr(S::fresh_paint), tr(S::fresh_paint_desc));
+            ch |= toggle("##fresh-paint", p.fresh_paint);
+            row(tr(S::broken_glass), tr(S::broken_glass_desc));
+            ch |= toggle("##broken-glass", p.broken_glass);
             row(tr(S::neon_glow), tr(S::neon_glow_desc));
             ch |= toggle("##neon-glow", p.neon_glow);
             if (p.neon_glow)
@@ -2047,6 +2090,10 @@ static bool page_display(App &app, Profile &p) {
                 ch |= toggle("##eyes", p.eyes);
                 row(tr(S::cloth), tr(S::cloth_desc));
                 ch |= toggle("##cloth", p.cloth);
+                row(tr(S::wet_chars), tr(S::wet_chars_desc));
+                ch |= toggle("##wet-chars", p.wet_chars);
+                row(tr(S::fight_sweat), tr(S::fight_sweat_desc));
+                ch |= toggle_if("##fight-sweat", p.fight_sweat, p.skin);
                 /* realistic lighting needs the char-maps folder next to the game (add_char_maps_pack) */
                 row(tr(S::char_pbr), tr(S::char_pbr_desc), g_char_maps ? nullptr : tr(S::char_maps_missing));
                 ch |= toggle_if("##char-pbr", p.char_pbr, g_char_maps);
@@ -2077,6 +2124,8 @@ static bool page_display(App &app, Profile &p) {
                 row(tr(S::volfog_quality), tr(S::volfog_quality_desc));
                 std::string q = p.volfog_quality.empty() ? "high" : p.volfog_quality;
                 if (pills_str("volfog-quality", q, vf_values, vf_labels, 3)) p.volfog_quality = q == "high" ? "" : q, ch = true;
+                row(tr(S::interior_smoke), tr(S::interior_smoke_desc));
+                ch |= toggle("##interior-smoke", p.interior_smoke);
             }
             end_rows();
         }
@@ -2114,12 +2163,23 @@ static bool page_display(App &app, Profile &p) {
             if (p.lamp_shadows) {
                 row(tr(S::rt_shadows), tr(S::rt_shadows_desc), p.render64 ? nullptr : tr(S::rt_shadows_needs_render64));
                 ch |= toggle_if("##rt-shadows", p.rt_shadows, p.render64);
+                if (p.rt_shadows && p.render64) {
+                    row(tr(S::rt_world_shadows), tr(S::rt_world_shadows_desc));
+                    ch |= toggle("##rt-world-shadows", p.rt_world_shadows);
+                    const bool refl = rt_reflections_offered(p);
+                    row(tr(S::rt_reflections), tr(S::rt_reflections_desc), refl ? nullptr : tr(S::rt_reflections_needs_sssr));
+                    ch |= toggle_if("##rt-reflections", p.rt_reflections, refl);
+                }
             }
             row(tr(S::world_shadows), tr(S::world_shadows_desc));
             ch |= toggle("##world-shadows", p.world_shadows);
             if (p.world_shadows) {
                 row(tr(S::world_shadows_low), tr(S::world_shadows_low_desc));
                 ch |= toggle("##world-shadows-low", p.world_shadows_low);
+            }
+            if (p.lamp_shadows || p.world_shadows) {
+                row(tr(S::shadow_pcss), tr(S::shadow_pcss_desc));
+                ch |= toggle("##shadow-pcss", p.shadow_pcss);
             }
             end_rows();
         }
@@ -2134,6 +2194,12 @@ static bool page_display(App &app, Profile &p) {
                 ch |= toggle("##rain-puddles", p.rain_puddles);
                 row(tr(S::wet_light_streaks), tr(S::wet_light_streaks_desc));
                 ch |= toggle("##wet-light-streaks", p.wet_light_streaks);
+                row(tr(S::rain_water), tr(S::rain_water_desc));
+                ch |= toggle("##rain-water", p.rain_water);
+                if (p.rain_puddles) {
+                    row(tr(S::wet_footprints), tr(S::wet_footprints_desc));
+                    ch |= toggle("##wet-footprints", p.wet_footprints);
+                }
                 row(tr(S::materials), tr(S::materials_desc));
                 ch |= toggle("##materials", p.materials);
             }
@@ -2153,14 +2219,20 @@ static bool page_display(App &app, Profile &p) {
             ch |= toggle("##bloom", p.bloom);
             if (p.bloom)
                 ch |= hud_slider(tr(S::bloom_strength), "##bloom-strength", p.bloom_strength, 0.6f, 0.1f, 3, "%.1f", tr(S::bloom_strength_desc));
+            row(tr(S::lens_flares), tr(S::lens_flares_desc));
+            ch |= toggle("##lens-flares", p.lens_flares);
             row(tr(S::filmic), tr(S::filmic_desc));
             ch |= toggle("##filmic", p.filmic);
             row(tr(S::auto_exposure), tr(S::auto_exposure_desc));
             ch |= toggle("##auto-exposure", p.auto_exposure);
             row(tr(S::cutscene_dof), tr(S::cutscene_dof_desc));
             ch |= toggle("##cutscene-dof", p.cutscene_dof);
+            row(tr(S::motion_blur), tr(S::motion_blur_desc));
+            ch |= toggle("##motion-blur", p.motion_blur);
             row(tr(S::sky_hd), tr(S::sky_hd_desc));
             ch |= toggle("##sky-hd", p.sky_hd);
+            row(tr(S::skyline_3d), tr(S::skyline_3d_desc), p.sky_hd ? nullptr : tr(S::skyline_3d_needs_sky));
+            ch |= toggle_if("##skyline-3d", p.skyline_3d, p.sky_hd);
             row(tr(S::soft_particles), tr(S::soft_particles_desc));
             ch |= toggle("##soft-particles", p.soft_particles);
             static const int fx_values[] = {1, 2, 4};
@@ -3343,6 +3415,8 @@ static bool page_options(App &app, Profile &p, bool running) {
         }
         row(tr(S::close_on_play), tr(S::close_on_play_desc));
         if (toggle("##close", app.file.settings.close_on_start)) app.dirty = true;
+        row(tr(S::start_directly), tr(WINDOWS_HOST ? S::start_directly_desc : S::start_directly_desc_cli)); /* Shift: Windows only */
+        if (toggle("##direct", app.file.settings.start_directly)) app.dirty = true;
         row(tr(S::show_advanced), tr(S::show_advanced_desc));
         if (toggle("##advanced", app.file.settings.show_advanced)) app.dirty = true;
         end_rows();

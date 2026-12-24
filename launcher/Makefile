@@ -20,8 +20,8 @@ SDL2_INCLUDE = $(SDL2_DEVEL)/include/SDL2
 SDL2_LINUX_LIB ?= /usr/lib/i386-linux-gnu/libSDL2-2.0.so.0
 SDL2_WIN_LIB = $(SDL2_DEVEL)/lib/libSDL2.dll.a
 
-CORE_SRCS = src/profile.cpp src/command.cpp src/xbe_check.cpp src/iso.cpp src/platform.cpp src/png.cpp src/titleimage.cpp src/i18n.cpp src/keymap.cpp src/backup.cpp src/report.cpp src/uiscale.cpp src/uirules.cpp src/padmap.cpp src/gpu.cpp src/vram.cpp src/mods.cpp src/settings_sync.cpp src/scn.cpp src/xlev.cpp src/coney.cpp src/home_scene.cpp src/kit_layout.cpp
-CORE_HDRS = src/profile.h src/command.h src/xbe_check.h src/iso.h src/platform.h src/png.h src/titleimage.h src/i18n.h src/i18n_strings.h src/keymap.h src/backup.h src/report.h src/uiscale.h src/uirules.h src/padmap.h src/gpu.h src/vram.h src/async.h src/mods.h src/settings_sync.h src/scn.h src/xlev.h src/coney.h src/home_scene.h src/kit_layout.h ../runtime/src/modini.h ../runtime/src/modcheck.h ../runtime/src/settings_model.h
+CORE_SRCS = src/profile.cpp src/autostart.cpp src/command.cpp src/xbe_check.cpp src/iso.cpp src/prepare.cpp src/platform.cpp src/png.cpp src/titleimage.cpp src/i18n.cpp src/keymap.cpp src/backup.cpp src/report.cpp src/uiscale.cpp src/uirules.cpp src/padmap.cpp src/gpu.cpp src/vram.cpp src/mods.cpp src/settings_sync.cpp src/scn.cpp src/xlev.cpp src/coney.cpp src/home_scene.cpp src/kit_layout.cpp
+CORE_HDRS = src/profile.h src/autostart.h src/command.h src/xbe_check.h src/iso.h src/prepare.h src/platform.h src/png.h src/titleimage.h src/i18n.h src/i18n_strings.h src/keymap.h src/backup.h src/report.h src/uiscale.h src/uirules.h src/padmap.h src/gpu.h src/vram.h src/async.h src/mods.h src/settings_sync.h src/scn.h src/xlev.h src/coney.h src/home_scene.h src/kit_layout.h ../runtime/src/modini.h ../runtime/src/modcheck.h ../runtime/src/settings_model.h
 # The runtime's mod.ini parser and mod safety checks (C), shared so both read mods the same way (src/mods.h).
 CC = zig cc -target x86-linux-gnu.2.34
 WCC = zig cc -target x86-windows-gnu
@@ -159,7 +159,7 @@ $(B)/imgui_%.o: $(IMGUI)/%.cpp $(IMGUI)/*.h | $(B)
 WRC = src/launcher.rc $(ICON)
 $(B)/warriors-launcher.exe: $(GUI_SRCS) $(GUI_HDRS) $(CORE_SRCS) $(CORE_HDRS) $(TIERS) $(WIMGUI_OBJS) $(WB)/fonts.o $(WB)/modini.o $(WB)/modcheck.o $(WB)/settings_model.o $(WENGINE_OBJS) $(WRC) | $(WB)
 	$(WCXX) $(WCXXFLAGS) $(GUI_FLAGS) -Wl,--subsystem,windows -o $@ $(GUI_SRCS) $(CORE_SRCS) $(TIERS) $(WIMGUI_OBJS) $(WB)/fonts.o $(WB)/modini.o $(WB)/modcheck.o $(WB)/settings_model.o $(WENGINE_OBJS) src/launcher.rc \
-	    $(SDL2_WIN_LIB) -lc++ -lshell32 -lole32 -luuid
+	    $(SDL2_WIN_LIB) -lc++ -lshell32 -lole32 -luuid -luser32
 
 $(WB)/imgui_%.o: $(IMGUI)/%.cpp $(IMGUI)/*.h | $(WB)
 	$(SDL2_CHECK)

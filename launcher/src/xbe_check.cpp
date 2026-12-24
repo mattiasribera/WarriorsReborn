@@ -100,6 +100,20 @@ bool adopt_bundled_xbrun(Profile &p, const std::string &launcher_dir, bool windo
     return true;
 }
 
+bool is_launcher_exe(const std::string &path) {
+    std::string name = path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1);
+    for (char &ch : name) ch = (char)std::tolower((unsigned char)ch);
+    return name == "warriors-launcher" || name == "warriors-launcher.exe";
+}
+
+bool repair_launcher_as_game(Profile &p, const std::string &launcher_dir, bool windows) {
+    if (!is_launcher_exe(p.xbrun)) return false;
+    std::string found = find_game_exe({path_dir(xbrun_path(p)), launcher_dir}, windows);
+    if (found.empty()) return false;
+    p.xbrun = !is_absolute(p.xbrun) && path_dir(found) == launcher_dir ? found.substr(found.find_last_of("/\\") + 1) : found;
+    return true;
+}
+
 std::string first_run_game_exe(const std::string &ini_dir, const std::string &launcher_dir, bool windows) {
     std::string found = find_game_exe({ini_dir, path_dir(ini_dir)}, windows);
     if (!found.empty() || data_dir_env().empty()) return found;
@@ -176,7 +190,8 @@ std::string pad_db_path(const Profile &p) {
 
 CopyCheck check_copy(const Profile &p) {
     CopyCheck c;
-    c.xbrun_ok = !p.xbrun.empty() && is_file(xbrun_path(p));
+    c.xbrun_is_launcher = is_launcher_exe(p.xbrun);
+    c.xbrun_ok = !p.xbrun.empty() && !c.xbrun_is_launcher && is_file(xbrun_path(p));
     c.disc_ok = !p.disc.empty() && is_dir(from_xbrun(p, p.disc));
     c.hdd_ok = p.hdd.empty() || is_dir(from_xbrun(p, p.hdd));
     c.texpack_ok = p.texture_pack.empty() || is_dir(from_xbrun(p, p.texture_pack));
@@ -235,7 +250,7 @@ bool make_paths_portable(Profile &p, bool windows) {
 }
 
 std::vector<std::string> game_launch_argv(const Profile &p, const std::vector<ControllerPref> &controllers,
-                                          const GpuDetection &gpu, bool playstation_pad, const std::string &ini_dir) {
+                                          const GpuDetection & /*gpu: no launch rule reads it now*/, bool playstation_pad, const std::string &ini_dir) {
     /* a ps-* folder or the folder holding glyph-packs picked: the one holding the packs; no pack for
      * the chosen style: the runtime's own PlayStation icons */
     Profile q = resolve_button_icons(p);
@@ -251,7 +266,6 @@ std::vector<std::string> game_launch_argv(const Profile &p, const std::vector<Co
      * --normal-maps without it */
     std::string relief = path_join(argv[0].empty() && data.empty() ? ini_dir : game_dir(p), RELIEF_PACK_DIR); /* install_dir */
     add_relief_pack(argv, relief, is_dir(relief));
-    add_auto_gpu_vertex_programs(argv, p, gpu);
     return argv;
 }
 

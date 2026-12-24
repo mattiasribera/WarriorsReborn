@@ -22,6 +22,7 @@
 #include "platform.h"
 #include "mem_map.h"
 #include "render_ipc.h"
+#include "tri_check.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,7 +124,7 @@ static int rr_remote;    /* the game side of --render-process helper: queries an
 typedef struct { uint32_t type, len; } R64Msg;   /* a BACK ring message: len payload bytes follow */
 enum { R64M_REPLY = 1, R64M_QREPLY, R64M_ACK };
 /* Remote requests beyond the queries (RW_REC_QUERY's index). */
-enum { RQ_CACHE_SAVE = RW_QUERY_COUNT, RQ_SNAP, RQ_TEX, RQ_ALL };
+enum { RQ_CACHE_SAVE = RW_QUERY_COUNT, RQ_SNAP, RQ_TEX, RQ_VCHECK, RQ_ALL };
 static RwWriter *rr_rq_begin(int qi, int kind);
 static RwReader *rr_rq_call(int qi, int kind);
 static void rr_rq_out(RwReader *r, void *dst, size_t bytes);
@@ -133,8 +134,6 @@ static size_t rr_rq_rows(void);
 static uint64_t rr_ga_renderer_texture_bytes(void);
 static void rr_rl_renderer_pipeline_cache_save(void);
 static void rr_rl_renderer_set_vertex_check(RVertexCheck check);
-static void rr_rl_renderer_set_draw_tag(uint32_t tag);
-static void rr_rl_renderer_set_vertex_check_frame(int on);
 static uint32_t rr_rl_renderer_pipeline_misses(uint32_t *out, uint32_t cap);
 static void rr_rl_renderer_pipeline_plan(const uint32_t *misses, uint32_t n);
 static double rr_rl_renderer_frame_time(void);
@@ -1742,7 +1741,7 @@ typedef struct {
 } HAck;
 static struct {
     R64Ipc *x;
-    int dead, closed, rq_open, tri_warned;
+    int dead, closed, rq_open;
     uint8_t *bk;   /* the last message read from the BACK ring */
     size_t bk_n, bk_cap;
     uint32_t bk_type;
@@ -1774,6 +1773,7 @@ static struct {
     uint32_t ndelay, nackw;
     double srv_ms_sum;
     uint32_t srv_n;
+    TriCheckBatch tc;              /* --tri-check: the helper's device checks from the acks since the last frame end */
 } H = {.mark_end = -1, .mark_rec = -1, .mark_stop = -1, .mark_res = -1};
 #define H_SAMPLES (1u << 16)
 
@@ -1839,6 +1839,53 @@ static void tee_frame_done(const HAck *a) {
     }
     tee_write_to(t->stop);
 }
+/* --tri-check: an ack's device checks (serve_ack, vc_put): u32 draws checked, then when non-zero u32 hits, u64
+ * spike triangles, u32 kept hits and each kept hit field by field. Added to H.tc; returns -1 when short. */
+static void vc_put(RwWriter *w, TriCheckBatch *b) {
+    rw_u32(w, b->checked);
+    if (!b->checked) return;
+    rw_u32(w, b->hits);
+    rw_u64(w, b->tris);
+    rw_u32(w, b->n);
+    for (uint32_t i = 0; i < b->n; i++) {
+        const TriCheckHit *h = &b->hit[i];
+        rw_u32(w, h->tag);
+        rw_u32(w, h->native);
+        rw_u32(w, h->r.nonfinite);
+        rw_u32(w, h->r.outliers);
+        rw_u32(w, h->r.tris);
+        rw_u32(w, h->r.worst);
+        rw_f32(w, h->r.ratio);
+        for (int k = 0; k < 3; k++) rw_f32(w, h->r.lo[k]), rw_f32(w, h->r.hi[k]);
+        for (int k = 0; k < 4; k++) rw_f32(w, h->worst[k]);
+    }
+    b->checked = b->hits = b->n = 0;
+    b->tris = 0;
+}
+static int ack_vcheck(RwReader *r) {
+    TriCheckBatch b;
+    b.checked = rw_ru32(r);
+    if (!b.checked) return r->bad ? -1 : 0;
+    b.hits = rw_ru32(r);
+    b.tris = rw_ru64(r);
+    b.n = rw_ru32(r);
+    if (b.n > TRI_CHECK_BATCH_HITS) return -1;
+    for (uint32_t i = 0; i < b.n; i++) {
+        TriCheckHit *h = &b.hit[i];
+        h->tag = rw_ru32(r);
+        h->native = rw_ru32(r);
+        h->r.nonfinite = rw_ru32(r);
+        h->r.outliers = rw_ru32(r);
+        h->r.tris = rw_ru32(r);
+        h->r.worst = rw_ru32(r);
+        h->r.ratio = rw_rf32(r);
+        for (int k = 0; k < 3; k++) h->r.lo[k] = rw_rf32(r), h->r.hi[k] = rw_rf32(r);
+        for (int k = 0; k < 4; k++) h->worst[k] = rw_rf32(r);
+    }
+    if (r->bad) return -1;
+    tri_check_batch_merge(&H.tc, &b);
+    return 0;
+}
 static void ack_take(void) {
     RwReader r;
     rw_reader(&r, H.bk, H.bk_n);
@@ -1881,6 +1928,8 @@ static void ack_take(void) {
     a->nmiss = rw_ru32(&r);
     a->miss_off = (size_t)(r.p - a->buf);
     if (r.bad || (size_t)(a->buf + a->n - r.p) < (size_t)a->nmiss * 4) loop_fatal("a short ack from the helper", 0);
+    r.p += (size_t)a->nmiss * 4;
+    if (ack_vcheck(&r)) loop_fatal("a short ack from the helper (--tri-check)", 0);
     if (a->frame != H.acked + 1) printf("[render64] helper: ack of frame %u after %u\n", a->frame, H.acked);
     H.acked = a->frame;
     if (contradicted > H.contradicted) H.contradicted = contradicted;
@@ -2116,6 +2165,11 @@ static void helper_snap(int frame_end, int present) {
         if (H.ackw && H.nackw < H_SAMPLES && rate > 0) H.ackw[H.nackw++] = (float)((double)(tsc() - t0) / rate);
     } else if (H.ackw && H.nackw < H_SAMPLES) H.ackw[H.nackw++] = 0;
     back_poll();
+    if (H.tc.checked) {   /* --tri-check: the helper's device checks of the frames acknowledged since the last frame end */
+        if (tri_check_remote) tri_check_remote(&H.tc);
+        H.tc.checked = H.tc.hits = H.tc.n = 0;
+        H.tc.tris = 0;
+    }
     if (!target || H.acked < target) return;
     const HAck *a = &H.ack[target % H_ACKS];
     if (a->frame != target) return;
@@ -2239,11 +2293,15 @@ static size_t rr_rq_rows(void) {
 static void rr_rl_renderer_pipeline_cache_save(void) {
     if (rr_rq_begin(RQ_CACHE_SAVE, 0)) rr_rq_call(RQ_CACHE_SAVE, 0);
 }
+/* --tri-check: the helper checks its device's vertices with its own callback
+ * (serve_vcheck, turned on or off here: one round trip); its hits come back in its acks (ack_vcheck) and reach
+ * tri_check_remote at a frame end (helper_snap). The draw tags and the sampled frames travel in the stream. */
 static void rr_rl_renderer_set_vertex_check(RVertexCheck check) {
-    if (check && !H.tri_warned++) printf("[render64] helper: --tri-check runs with the in-process renderer only (--render-process off)\n");
+    RwWriter *w = rr_rq_begin(RQ_VCHECK, 0);
+    if (!w) return;
+    rw_u32(w, check != NULL);
+    rr_rq_call(RQ_VCHECK, 0);
 }
-static void rr_rl_renderer_set_draw_tag(uint32_t tag) { (void)tag; }
-static void rr_rl_renderer_set_vertex_check_frame(int on) { (void)on; }
 static uint32_t rr_rl_renderer_pipeline_misses(uint32_t *out, uint32_t cap) { (void)out; (void)cap; return 0; }
 static void rr_rl_renderer_pipeline_plan(const uint32_t *misses, uint32_t n) { (void)misses; (void)n; }
 static double rr_rl_renderer_frame_time(void) { return now_ms(); }
@@ -2302,7 +2360,7 @@ static void helper_exit(void) {
         for (int i = 0; i < RQ_ALL; i++)
             if (H.rq_n[i] && (best < 0 || H.rq_n[i] > H.rq_n[best])) best = i;
         if (best < 0) break;
-        const char *nm = best < RW_QUERY_COUNT ? rw_query_name[best] + 9 : best == RQ_CACHE_SAVE ? "pipeline_cache_save" : best == RQ_SNAP ? "snapshot" : "texture_state";
+        const char *nm = best < RW_QUERY_COUNT ? rw_query_name[best] + 9 : best == RQ_CACHE_SAVE ? "pipeline_cache_save" : best == RQ_SNAP ? "snapshot" : best == RQ_TEX ? "texture_state" : "vertex_check";
         k += snprintf(line + k, sizeof line - (size_t)k, "%s %s %llu", shown ? "," : "", nm, (unsigned long long)H.rq_n[best]);
         H.rq_n[best] = 0;
     }
@@ -2376,7 +2434,15 @@ static struct {
     uint64_t hash, ghash, tex0, tex_add, t_begin;
     uint32_t frame_lost, lost_since_ask;
     uint64_t replies, queries, acks, frames_shown;
+    TriCheckBatch tc;      /* --tri-check: this process's device checks since the last ack (serve_vcheck) */
 } S = {.qi_can_present = -1};
+/* --tri-check in the helper: the device's vertices of a completed frame's GPU draws (renderer_set_vertex_check, on
+ * while the game has a check: RQ_VCHECK), checked here; serve_ack sends the batch. */
+static void serve_vcheck(const RVertex *v, const uint32_t *idx, const RVertexCheckDraw *d, uint32_t n) {
+    for (uint32_t k = 0; k < n; k++)
+        tri_check_batch_add(&S.tc, &v[d[k].first].x, sizeof(RVertex) / sizeof(float), d[k].nv, idx + d[k].first_index, d[k].ni, d[k].tag,
+                            d[k].native);
+}
 static void serve_send(uint32_t type, const void *a, size_t an, const void *b, size_t bn) {
     if (S.dead) return;
     const R64Msg m = {type, (uint32_t)(an + bn)};
@@ -2467,6 +2533,7 @@ static void serve_ack(void) {
     }
     rw_u32(a, n);
     rw_bytes(a, miss, (size_t)n * 4);
+    vc_put(a, &S.tc);
     if (a->bad) loop_fatal("out of memory: an ack", RW_ID_END);
     serve_send(R64M_ACK, a->buf, a->n, NULL, 0);
     S.acks++;
@@ -2512,6 +2579,10 @@ static void serve_query(RwReader *r) {
         S.lost_since_ask = 0;
         rw_u64(o, renderer_texture_bytes());
         rw_u32(o, renderer_texture_count());
+    } else if (qi == RQ_VCHECK) {
+        renderer_set_vertex_check(rw_ru32(r) ? serve_vcheck : NULL);
+        S.tc.checked = S.tc.hits = S.tc.n = 0;
+        S.tc.tris = 0;
     } else r64_log("an unknown remote request %u", qi);
     if (o->bad) loop_fatal("out of memory: a reply", RW_REC_QUERY);
     serve_send(R64M_QREPLY, o->buf, o->n, NULL, 0);

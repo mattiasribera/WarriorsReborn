@@ -23,11 +23,17 @@ typedef struct {
     int on;      /* --gpu-skinning (default) / --no-gpu-skinning */
     int world;   /* with it, --gpu-vertex-programs (default) / --no-gpu-vertex-programs: the world and
                     object programs gsk_world_program_eligible accepts too */
+    int native;  /* --vsh-native on (default) | off: the programs that run on the device (character,
+                    world and object) run as translated compute pipelines
+                    (src/renderer/vsh_native.h) instead of the interpreter shader */
 } GpuSkinConfig;
-#define GPU_SKIN_DEFAULTS {1, 1}
+#define GPU_SKIN_DEFAULTS {1, 1, 1}
 /* Consumes --gpu-skinning / --no-gpu-skinning and --gpu-vertex-programs / --no-gpu-vertex-programs
  * (returns 1), else 0. */
 int gpu_skin_arg(GpuSkinConfig *c, const char *opt);
+/* Consumes --vsh-native on|off (val: the next argument, may be NULL): 2, or -1 for a missing or
+ * invalid value (c unchanged); 0 for other options. */
+int gpu_skin_native_arg(GpuSkinConfig *c, const char *opt, const char *val);
 
 /* FNV-1a 64 over the program's bytes (header and instruction dwords). */
 uint64_t gsk_program_hash(const uint32_t *function, uint32_t ndwords);

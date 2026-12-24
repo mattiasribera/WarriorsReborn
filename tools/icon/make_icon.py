@@ -10,7 +10,15 @@ assets/icon/wonder-wheel.svg (the detailed level), drawn from the same shapes; -
 writes each size as a PNG there, to look at. Small sizes use fewer, thicker parts so they stay
 readable: 16 px is ring, hub and A-frame only.
 
-The ICO holds 32-bit DIBs (with the 1-bit AND mask) below 256 px and a PNG at 256 px, the usual
+    uv run --with pillow python tools/icon/make_icon.py --wr
+
+writes assets/icon/wr-tile.ico and wr-bare.ico instead (the spray-painted WR icons of TheWarriors.exe
+and the launcher) from the 1024 px sources assets/icon/wr-tile-1024.png and wr-bare-1024.png. The
+sizes from 40 px up are palette PNGs (256 colours, alpha kept, fast octree, no dithering) and the
+smaller ones 32-bit DIBs: 32-bit DIBs alone made each file 381 KB, 747 KB of resources in the exe,
+a size antivirus engines weigh as a packed loader. Needs Pillow (the plain icon above does not).
+
+The wonder-wheel ICO holds 32-bit DIBs (with the 1-bit AND mask) below 256 px and a PNG at 256 px, the usual
 layout that Windows' resource compilers and Explorer accept.
 """
 import math
@@ -167,8 +175,39 @@ def ico(images):
     return out + b"".join(blobs)
 
 
+WR_SIZES = (256, 128, 64, 48, 40, 32, 24, 20, 16)
+WR_PNG_MIN = 40  # from this size up the entries are PNGs, below it DIBs
+
+
+def wr_icons(root):
+    """assets/icon/wr-tile.ico and wr-bare.ico from their 1024 px PNGs (needs Pillow)."""
+    import io
+    from PIL import Image
+    for name in ("wr-tile", "wr-bare"):
+        src = Image.open(os.path.join(root, "assets", "icon", name + "-1024.png")).convert("RGBA")
+        images = []
+        for s in WR_SIZES:
+            im = src.resize((s, s), Image.LANCZOS)
+            if s >= WR_PNG_MIN:
+                buf = io.BytesIO()
+                im.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE) \
+                    .save(buf, "PNG", optimize=True)
+                images.append((s, buf.getvalue()))
+            else:
+                raw = im.tobytes()
+                px = [tuple(raw[i:i + 4]) for i in range(0, len(raw), 4)]
+                images.append((s, dib([px[y * s:(y + 1) * s] for y in range(s)])))
+        path = os.path.join(root, "assets", "icon", name + ".ico")
+        with open(path, "wb") as f:
+            f.write(ico(images))
+        print(f"assets/icon/{name}.ico: {sum(len(d) for _, d in images)} bytes of images")
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if "--wr" in sys.argv:
+        wr_icons(root)
+        return
     png_dir = sys.argv[sys.argv.index("--png-dir") + 1] if "--png-dir" in sys.argv else None
     out_dir = os.path.join(root, "assets", "icon")
     os.makedirs(out_dir, exist_ok=True)

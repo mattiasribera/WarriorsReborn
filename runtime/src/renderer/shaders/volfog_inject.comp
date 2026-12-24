@@ -8,7 +8,7 @@
 // phase (volfog_phase_g, a lamp's towards VOLFOG_RAIN_G in the rain u.mist.z) x, for a lamp,
 // volfog_lamp_light (a defined cone below it down to the ground, little above), x its polar wall map's visibility
 // (u.wall.w); a fire thickens the air round it (its smoke); the rain scatters more of the lights
-// (volfog_rain_scatter; not the extinction). Written: rgb the scattered
+// (volfog_rain_scatter; not the extinction); the interior smoke (u.mist.w) adds a hanging layer of its own. Written: rgb the scattered
 // light per view unit, a the extinction; blended with the previous frame's volume at the froxel
 // centre's reprojected position (u.jit.w; VOLFOG_HISTORY), where it lies inside the previous grid.
 #include "volfog_common.glsl"
@@ -45,6 +45,19 @@ const float RAIN_LIT = 1.5;       // VOLFOG_RAIN_LIT
 const float RAIN_G = 0.55;        // VOLFOG_RAIN_G
 const float SMOKE = 1.5;          // a fire's smoke: x(1 + SMOKE) at its centre, radius SMOKE_R
 const float SMOKE_R = 1.5;
+// --interior-smoke (interior_smoke.h; u.mist.w: its scattering per view unit under the ceiling, 0 none):
+// tobacco haze hanging in a room, ISMOKE_FLOOR of it at the floor rising between ISMOKE_LOW and
+// ISMOKE_HIGH over the ground (ismoke_layer), in slow curling wisps: a noise whose lookup is bent by a
+// coarser, slower one (a domain warp: the drift turns round lazy eddies). Lit by the lights like the air
+// (their beams stand out) plus ISMOKE_AMBIENT, a dim warm grey: the room's light caught in the haze.
+const float ISMOKE_FLOOR = 0.35;
+const float ISMOKE_LOW = 1.0;
+const float ISMOKE_HIGH = 2.6;
+const vec3 ISMOKE_AMBIENT = vec3(0.05, 0.046, 0.039);
+// The smoke scatters the lights' beams ISMOKE_BEAM times more than its density alone: the beams are what
+// the user asked to see, and the hideout hall's level lights (reach 4-5 m, narrow cones) measured barely
+// above the veil at x2 (beam-vs-wall contrast 33 -> 34.5 of 255) and clearly at x14 (33 -> 46).
+const float ISMOKE_BEAM = 14.0;
 
 float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float vnoise(vec3 p) {
@@ -113,6 +126,17 @@ void main() {
         float m = u.range.w * u.mist.y * exp(-max(h, -MIST_LOW) / MIST_HEIGHT);
         dens += m * (1.0 + MIST_NOISE * (2.0 * vnoise(W * vec3(0.45, 0.45, 0.9) + vec3(0.21, -0.12, 0.0) * u.up.w) - 1.0));
     }
+    float smoke = 0.0;
+    if (u.mist.w > 0.0) {
+        float t = u.up.w;
+        vec3 q = W * vec3(0.32, 0.32, 0.55) + vec3(0.045, -0.03, 0.012) * t;
+        float warp = vnoise(q * 0.45 + vec3(0.0, 0.0, 0.03) * t);
+        q += vec3(1.6, -1.2, 0.5) * (2.0 * warp - 1.0);
+        float n = 0.7 * vnoise(q) + 0.3 * vnoise(q * 2.3 + vec3(7.1, 3.3, 1.7));
+        float layer = ISMOKE_FLOOR + (1.0 - ISMOKE_FLOOR) * smoothstep(ISMOKE_LOW, ISMOKE_HIGH, h);
+        smoke = u.mist.w * layer * (0.3 + 1.4 * smoothstep(0.25, 0.75, n));
+        dens += smoke;
+    }
     float rain = u.mist.z;
     float keep = u.fog.x > 0.5 ? sqrt(fog_factor(z)) : 1.0;
     vec3 sum = vec3(0.0);
@@ -133,7 +157,7 @@ void main() {
         if (walls) w *= visible(uint(i), vf_world(u.lpos[i].xyz), W, u.jit.x);
         sum += u.lcol[i].rgb * w;
     }
-    vec4 cur = vec4(sum * (dens * keep * smoothstep(NEAR_FADE.x, NEAR_FADE.y, z)), dens / ALBEDO);
+    vec4 cur = vec4(sum * ((dens + ISMOKE_BEAM * smoke) * keep * smoothstep(NEAR_FADE.x, NEAR_FADE.y, z)) + ISMOKE_AMBIENT * (smoke * keep), dens / ALBEDO);
     if (u.jit.w > 0.5) {
         // The history at this froxel's centre, not at this frame's sample: the texel holds the
         // froxel's average, and a read at the jittered sample blended in a share of the neighbours

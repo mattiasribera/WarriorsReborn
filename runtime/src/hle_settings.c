@@ -60,6 +60,9 @@ static void set_neon(const char *v) {
     const float f = (float)atof(v);
     hle_d3d_neon_glow.strength = f > 0 ? f : NEON_GLOW_STRENGTH_DEFAULT;
 }
+static void set_lamp_flicker(const char *v) { hle_d3d_lamp.flicker = sm_truthy(v); }
+static void set_wet_chars(const char *v) { hle_d3d_sheen.wet = sm_truthy(v); }
+static void set_fight_sweat(const char *v) { hle_d3d_sheen.sweat = sm_truthy(v); }
 static int can_upscale(const char *v) { return strcmp(v, "off") && hle_d3d_live_upscale_ok(); }
 static void set_upscale(const char *v) { hle_d3d_live_upscale_mode(v); }
 static int can_dynres(const char *v) { (void)v; return hle_d3d_live_upscale_ok(); }
@@ -75,6 +78,9 @@ static const SaLive live_table[] = {
     {"taa_sharpness", can_taa, set_taa_sharpness},
     {"parallax", can_parallax, set_parallax},
     {"neon_glow_strength", can_neon, set_neon},
+    {"lamp_flicker", NULL, set_lamp_flicker},
+    {"wet_chars", NULL, set_wet_chars},
+    {"fight_sweat", NULL, set_fight_sweat},
     {"taa_upscale", can_upscale, set_upscale},
     {"dynres", can_dynres, set_dynres},
     {"saturation", NULL, set_saturation},

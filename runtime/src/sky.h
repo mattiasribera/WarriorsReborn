@@ -9,11 +9,12 @@
 #include "renderer.h"
 
 typedef struct {
-    int on;   /* --sky-hd / --no-sky-hd */
+    int on;     /* --sky-hd / --no-sky-hd */
+    int city;   /* --skyline-3d / --no-skyline-3d: the 3D skyline in place of the flat backdrop (needs on) */
 } SkyConfig;
-#define SKY_DEFAULTS {0}
-/* Parses one option (val: the next argument or NULL). Returns the arguments consumed (1), 0 when
- * opt is not a sky option. */
+#define SKY_DEFAULTS {0, 0}
+/* Parses one option (val: the next argument or NULL): --sky-hd, --no-sky-hd, --skyline-3d,
+ * --no-skyline-3d. Returns the arguments consumed (1), 0 when opt is not a sky option. */
 int sky_arg(SkyConfig *c, const char *opt, const char *val);
 
 /* One operation of a frame, as the classifier sees it. Draws carry their fixed-function state:
@@ -121,4 +122,40 @@ int sky_build(const SkyPalette *pal, const float view[16], const float proj[16],
 #define SKY_HAZE_MAX 0.6f
 #define SKY_HAZE_DIST 500.0f
 void sky_skyline_build(const SkyPalette *pal, uint32_t shade, float rain, float seconds, RSkyline *out);
+
+/* --skyline-3d: where the 3D skyline (src/skyline3d.h's design space) stands in a level, read from the
+ * title's skyline backdrop draw (each vertex's world position in tex[2].xyz): the centre of its
+ * extent across (x, y) at the height of its lowest point (centre[2], the ground), its radius (the
+ * larger half extent across) and its height (highest minus lowest point). Returns 1, or 0 for fewer
+ * than 3 vertices or a radius under SKY_CITY_MIN_RADIUS (out unchanged). */
+#define SKY_CITY_MIN_RADIUS 20.0f
+typedef struct {
+    float centre[3];
+    float radius, height;
+} SkyCityAnchor;
+int sky_city_anchor(const RVertex *v, uint32_t n, SkyCityAnchor *out);
+
+/* The frame's 3D skyline for renderer_skyline3d.
+ *   placement: design metres x scale_u across (radius / SKY3D_REF_RADIUS: layer 0 just outside the
+ *              backdrop) and x scale_v up (scale_u x the backdrop's height ratio over the design's,
+ *              SKY_CITY_UP_MIN..MAX), from the anchor's centre;
+ *   clip:      placement x view x proj (the skyline draw's D3D matrices, row vectors) with proj's
+ *              depth terms replaced by a range of its own, SKY_CITY_NEAR world units to
+ *              SKY_CITY_FAR_MUL x scale_u x SKY3D_OUTER_RADIUS (beyond the far ring wherever the
+ *              camera stands in the level), so the whole city fits and sorts;
+ *   colours:   facade = the palette's silhouette, glow and haze = its horizon (ramp[0]), all times
+ *              shade (the dome's lit colour), as the flat skyline's haze;
+ *   haze:      SKY_CITY_HAZE_MAX (up to SKY_CITY_HAZE_RAIN in the rain), reached over
+ *              SKY_CITY_HAZE_DIST x scale_u world units;
+ *   windows:   1 - 0.4 x rain (0-1); seconds: the title's clock.
+ * Returns 1 and out, 0 without a usable perspective projection (out unchanged). */
+#define SKY_CITY_UP_MIN 0.7f
+#define SKY_CITY_UP_MAX 2.0f
+#define SKY_CITY_NEAR 1.0f
+#define SKY_CITY_FAR_MUL 2.5f
+#define SKY_CITY_HAZE_MAX 0.7f
+#define SKY_CITY_HAZE_RAIN 0.9f
+#define SKY_CITY_HAZE_DIST 1500.0f
+int sky_city_build(const SkyCityAnchor *a, const SkyPalette *pal, uint32_t shade, const float view[16], const float proj[16], float rain, float seconds,
+                   RSkyline3d *out);
 #endif

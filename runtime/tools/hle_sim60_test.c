@@ -154,6 +154,148 @@ static void shake_samples(const uint8_t *image) {
     munmap(m, G_HI - G_LO);
 }
 
+/* Follow camera smoothing (FUN_0003b450): the caves for the factors computed in code, run at their
+ * guest addresses as the patched function reaches them. The wrapper builds the function's frame
+ * (esp as at the site), enters the site by jmp and a stand-in at the cave's return address hands
+ * the values back and returns to C through the saved esp at 0x582100. */
+enum { CAM_SAVED_ESP = 0x582100u };
+/* Distance branch: f (the factor pushed for the scale) at [esp+fo], the height factor g at [esp+go]. */
+static void cam_mid(uint32_t site, uint32_t f, uint32_t g, uint32_t fo, uint32_t go, uint32_t *rf, uint32_t *rg) {
+    uint32_t outf, outg;
+    __asm__ volatile("call 1f\n\tjmp 3f\n"
+                     "1:\tmovl %%esp, 0x582100\n\tsubl $0x80, %%esp\n"
+                     "\tmovl %[f], (%%esp,%[fo])\n\tmovl %[g], (%%esp,%[go])\n\tjmp *%%edi\n"
+                     "3:"
+                     : "=a"(outg), "=d"(outf)
+                     : "D"(site), [f] "r"(f), [g] "r"(g), [fo] "r"(fo), [go] "r"(go)
+                     : "ecx", "xmm0", "xmm1", "memory", "cc");
+    *rf = outf;
+    *rg = outg;
+}
+/* Far branch: the x87 top of stack holds the factor; the cave stores it at [esp+o], squares it
+ * away (sqrt) and loads it into ecx for the push. */
+static uint32_t cam_far(uint32_t site, float v) {
+    uint32_t r;
+    __asm__ volatile("flds %[v]\n\tcall 1f\n\tjmp 3f\n"
+                     "1:\tmovl %%esp, 0x582100\n\tsubl $0x80, %%esp\n"
+                     "\tjmp *%%edi\n"
+                     "3:"
+                     : "=c"(r)
+                     : "D"(site), [v] "m"(v)
+                     : "eax", "edx", "xmm0", "xmm1", "st", "memory", "cc");
+    return r;
+}
+static float bits_f(uint32_t b) { float v; memcpy(&v, &b, 4); return v; }
+static uint32_t f_bits(float v) { uint32_t b; memcpy(&b, &v, 4); return b; }
+enum { K_ONE_VA = 0x40ffc8 };
+/* Follow camera position gain (FUN_0004e2e0, 0x50a44 and 0x50b5f): the patched sites run at their
+ * guest addresses; stand-ins at the return points hand xmm0 (A) or xmm1 (B) back to C. */
+static uint32_t cam_gain_a(float g) {
+    static uint8_t obj[0x400];
+    memcpy(obj + 0x374, &g, 4);
+    uint32_t r;
+    __asm__ volatile("movl %%ebp, 0x582104\n\tmovl %[o], %%ebp\n\tcall 1f\n\tjmp 3f\n"
+                     "1:\tmovl %%esp, 0x582100\n\tsubl $0x80, %%esp\n\tjmp *%%edi\n"
+                     "3:\tmovl 0x582104, %%ebp"
+                     : "=a"(r)
+                     : "D"(0x50a44), [o] "r"(obj)
+                     : "ecx", "edx", "xmm0", "xmm3", "memory", "cc");
+    return r;
+}
+static uint32_t cam_gain_b(float g) {
+    uint32_t r;
+    __asm__ volatile("movd %[g], %%xmm1\n\tmovl %%ebp, 0x582104\n\tcall 1f\n\tjmp 3f\n"
+                     "1:\tmovl %%esp, 0x582100\n\tsubl $0x80, %%esp\n\tjmp *%%edi\n"
+                     "3:\tmovl 0x582104, %%ebp"
+                     : "=a"(r)
+                     : "D"(0x50b5f), [g] "r"(f_bits(g))
+                     : "ecx", "edx", "xmm0", "xmm1", "xmm3", "memory", "cc");
+    return r;
+}
+static void camera_gain_samples(const uint8_t *image) {
+    void *m = mmap((void *)(uintptr_t)G_LO, G_HI - G_LO, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void *s = mmap((void *)(uintptr_t)0x582000u, 0x1000, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void *c = mmap((void *)(uintptr_t)0x5d4000u, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (m != (void *)(uintptr_t)G_LO || s != (void *)(uintptr_t)0x582000u || c != (void *)(uintptr_t)0x5d4000u) {
+        CHECK(0, "camera gain: guest ranges mappable");
+        if (m != MAP_FAILED) munmap(m, G_HI - G_LO);
+        if (s != MAP_FAILED) munmap(s, 0x1000);
+        if (c != MAP_FAILED) munmap(c, 0x1000);
+        return;
+    }
+    memcpy(G(G_LO), image + G_LO, G_HI - G_LO);
+    memcpy(G(0x5d4000u), image + 0x5d4000u, 0x1000);
+    /* movd eax,xmm0 / xmm1; mov esp,[0x582100]; ret at the return points 0x50a4c and 0x50b65 */
+    static const uint8_t back_a[] = {0x66, 0x0f, 0x7e, 0xc0, 0x8b, 0x25, 0x00, 0x21, 0x58, 0x00, 0xc3};
+    static const uint8_t back_b[] = {0x66, 0x0f, 0x7e, 0xc8, 0x8b, 0x25, 0x00, 0x21, 0x58, 0x00, 0xc3};
+    memcpy(G(0x50a4c), back_a, sizeof back_a);
+    memcpy(G(0x50b65), back_b, sizeof back_b);
+    /* 1.0 as the title holds it (the caves read 0x40ffc8; the image is a planted copy) */
+    memcpy(G(K_ONE_VA), (const uint8_t[]){0x00, 0x00, 0x80, 0x3f}, 4);
+    static const float in[] = {0.22f, 0.8f, 0.05f, 0.35f, 0.27f, 1.0f, 0.0f, 1.5f};
+    static const float want[] = {0.1170f, 0.5528f, 0.0253f, 0.1938f, 0.1456f, 1.0f, 0.0f, 1.0f};
+    int a_ok = 1, b_ok = 1;
+    for (int i = 0; i < 8; i++) {
+        float ra = bits_f(cam_gain_a(in[i])), rb = bits_f(cam_gain_b(in[i]));
+        if (getenv("CAMGAIN_DEBUG")) fprintf(stderr, "g %g: A %g B %g (want %g)\n", in[i], ra, rb, want[i]);
+        a_ok &= fabsf(ra - want[i]) < 1e-3f && !isnan(ra);
+        b_ok &= fabsf(rb - want[i]) < 1e-3f && !isnan(rb);
+        /* two 60 Hz updates leave the residual one 30 Hz update did: (1 - g')^2 = 1 - g */
+        if (in[i] >= 0.0f && in[i] <= 1.0f) a_ok &= fabsf((1 - ra) * (1 - ra) - (1 - in[i])) < 1e-5f;
+    }
+    CHECK(a_ok, "camera position gain A (0x50a44): g becomes 1 - sqrt(1 - g), (1 - g')^2 = 1 - g, no NaN above 1");
+    CHECK(b_ok, "camera position gain B (0x50b5f, z after max(g, 0.35)): the same conversion, xmm0 reloaded from [esp+0x30]");
+    munmap(c, 0x1000);
+    munmap(s, 0x1000);
+    munmap(m, G_HI - G_LO);
+}
+static void camera_samples(const uint8_t *image) {
+    void *m = mmap((void *)(uintptr_t)G_LO, G_HI - G_LO, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void *s = mmap((void *)(uintptr_t)0x582000u, 0x1000, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void *c = mmap((void *)(uintptr_t)0x5d4000u, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (m != (void *)(uintptr_t)G_LO || s != (void *)(uintptr_t)0x582000u || c != (void *)(uintptr_t)0x5d4000u) {
+        CHECK(0, "camera: guest ranges mappable");
+        if (m != MAP_FAILED) munmap(m, G_HI - G_LO);
+        if (s != MAP_FAILED) munmap(s, 0x1000);
+        if (c != MAP_FAILED) munmap(c, 0x1000);
+        return;
+    }
+    memcpy(G(G_LO), image + G_LO, G_HI - G_LO);
+    memcpy(G(0x5d4000u), image + 0x5d4000u, 0x1000);
+    /* stand-ins at the return addresses: mov eax,[esp+gslot]; mov esp,[0x582100]; ret (distance)
+     * and mov eax,ecx; mov esp,[0x582100]; ret (far) */
+    static const uint8_t back[] = {0x8b, 0x25, 0x00, 0x21, 0x58, 0x00, 0xc3};
+    memcpy(G(0x3b585), (const uint8_t[]){0x8b, 0x44, 0x24, 0x0c}, 4); memcpy(G(0x3b589), back, 7);
+    memcpy(G(0x3b892), (const uint8_t[]){0x8b, 0x44, 0x24, 0x4c}, 4); memcpy(G(0x3b896), back, 7);
+    memcpy(G(0x3b646), (const uint8_t[]){0x89, 0xc8}, 2); memcpy(G(0x3b648), back, 7);
+    memcpy(G(0x3b94d), (const uint8_t[]){0x89, 0xc8}, 2); memcpy(G(0x3b94f), back, 7);
+    static const float in[] = {0.64f, 0.36f, 1.0f, 0.25f, 0.8f, 0.9f, 0.0f, -0.5f, -0.1f};
+    static const float want[] = {0.8f, 0.6f, 1.0f, 0.5f, 0.894427f, 0.948683f, 0.0f, 0.0f, 0.0f};
+    int mid_ok = 1, far_ok = 1;
+    for (int i = 0; i + 1 < 9; i += 2) {
+        uint32_t rf, rg;
+        cam_mid(0x3b580, f_bits(in[i]), f_bits(in[i + 1]), 0x40, 0x08, &rf, &rg);
+        mid_ok &= fabsf(bits_f(rf) - want[i]) < 1e-6f && fabsf(bits_f(rg) - want[i + 1]) < 1e-6f;
+        cam_mid(0x3b88d, f_bits(in[i]), f_bits(in[i + 1]), 0x44, 0x48, &rf, &rg);
+        mid_ok &= fabsf(bits_f(rf) - want[i]) < 1e-6f && fabsf(bits_f(rg) - want[i + 1]) < 1e-6f;
+    }
+    for (int i = 0; i < 9; i++) {
+        far_ok &= fabsf(bits_f(cam_far(0x3b63e, in[i])) - want[i]) < 1e-6f;
+        far_ok &= fabsf(bits_f(cam_far(0x3b945, in[i])) - want[i]) < 1e-6f;
+    }
+    CHECK(mid_ok, "camera distance caves (both targets): f and g become sqrt, negative values 0 (0.64/0.36 -> 0.8/0.6, 1/0.25 -> 1/0.5)");
+    CHECK(far_ok, "camera far caves (both targets): the x87 factor becomes sqrt, negative values 0 (0.49 -> 0.7 as 0.64 -> 0.8)");
+    munmap(c, 0x1000);
+    munmap(s, 0x1000);
+    munmap(m, G_HI - G_LO);
+}
+
 /* Pose sample time of the anim sampler FUN_000180e0 (cursor +0x18 seconds x 30 at 0x18104,
  * result in xmm0, continuing at 0x18114) for one cursor, run as the patched image does. A clip
  * header holds the event list (+0x1c + u16 +0x10 + u16 +0x12 + u32 +0x14, u16 count +0x1a,
@@ -571,6 +713,13 @@ int main(void) {
         memcpy(img + p->va, p->orig, p->len);
     }
     CHECK(ok && !overlap && !nochange, "title table well formed (%d overlaps, %d no-ops)", overlap, nochange);
+    /* The default path (no --sim60): the full title table, disabled, writes nothing to the image. */
+    {
+        static uint8_t keep[IMG_SIZE];
+        memcpy(keep, img, IMG_SIZE);
+        n = sim60_apply(sim60_table, sim60_count, 0, (intptr_t)(uintptr_t)img, report, sizeof report);
+        CHECK(n == 0 && !memcmp(keep, img, IMG_SIZE), "title table disabled (no --sim60): the image is untouched (n=%d)", n);
+    }
     n = sim60_apply(sim60_table, sim60_count, 1, (intptr_t)(uintptr_t)img, report, sizeof report);
     CHECK(n == sim60_count && strstr(report, "skipped: none"), "title table applies to a planted image (%d): %s", n, report);
     int all = 1;
@@ -820,7 +969,7 @@ int main(void) {
     }
     CHECK(end_kept, "clip ends: no entry touches the end-frame rounding (0x26f1cd, 0x158bd): clips end on the 30 Hz tick");
     /* Camera shake (FUN_00037330): per second as at 30 Hz. Two 60 Hz rises leave 0.35 of the gap
-     * (one 30 Hz rise, x0.65), two fades x0.6, and the timer step is capped at 0.5 per update. */
+     * (one 30 Hz rise, x0.65), two fades x0.6, and the timer drops by the (halved) camera rate x min(dt x 60, 1) = 1. */
     {
         float rise = rdf(img + 0x10f94), fade = rdf(img + 0x10f90);
         CHECK(!memcmp(img + 0x373e4, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x373e8) == 0x10f94 &&
@@ -830,12 +979,81 @@ int main(void) {
         CHECK(!memcmp(img + 0x37413, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x37417) == 0x10f90 &&
                   fabsf(fade * fade - 0.6f) < 1e-6f,
               "shake fade: mulss reads 0x10f90 = %.7f, c^2 = %.7f (30 Hz: x0.6)", fade, fade * fade);
-        CHECK(!memcmp(img + 0x37507, (const uint8_t[]){0xf3, 0x0f, 0x10, 0x0d}, 4) && rd32(img + 0x3750b) == 0x410174,
-              "shake timer: dt x 54 capped at 0.5 (0x410174), was 1.0 (0x40ffc8): 30 steps a second at 1/60 and 1/120");
+        CHECK(!memcmp(img + 0x374ff, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x37503) == 0x41bb84,
+              "shake timer: dt x 60 (the title's 60.0 at 0x41bb84, was 54 at 0x41b814); the cap load at 0x37507 is not in the table");
+        {
+            int cap_untouched = 1;
+            for (int i = 0; i < sim60_count; i++)
+                if (sim60_table[i].va <= 0x3750bu && sim60_table[i].va + sim60_table[i].len > 0x37507u) cap_untouched = 0;
+            CHECK(cap_untouched, "shake timer: the 1.0 cap (0x37507) is the title's: no entry lowers it");
+        }
+        /* Per second: the title's rate +0x190 is the camera step (1/30 at 30 Hz, 1/60 with --sim60),
+         * and the timer drops by rate x min(dt x k, 1) per update. A 0.15 timer must last 0.15 s. */
+        {
+            float t30 = 0.15f, t60 = 0.15f;
+            int n30 = 0, n60 = 0;
+            while (t30 > 0.0f) { t30 -= (1.0f / 30.0f) * fminf((1.0f / 30.0f) * 54.0f, 1.0f); n30++; }
+            while (t60 > 0.0f) { t60 -= (1.0f / 60.0f) * fminf((1.0f / 60.0f) * 60.0f, 1.0f); n60++; }
+            CHECK(fabsf(n30 / 30.0f - n60 / 60.0f) < 0.02f, "shake timer: 0.15 runs out after %d/30 s at 30 Hz and %d/60 s at 60 Hz", n30, n60);
+        }
         CHECK(jmp_target(img, 0x37629) == 0x10fa0 && gates_parity(img, 0x10fa0) &&
                   !memcmp(img + 0x10fa7, (const uint8_t[]){0x75, 0x0a, 0xb9, 0x18, 0x6f, 0x5a, 0x00}, 7) &&
                   jmp_target(img, 0x10fae) == 0x3762e && rd32(img + 0x10fb7) == 0x40ffc8 && jmp_target(img, 0x10fbb) == 0x3772c,
               "shake jitter: the first random draw jumps to the parity cave, odd steps go to the offset add (0x3772c)");
+    }
+
+    /* Follow camera smoothing (FUN_0003b450, once per world update, no dt): every residual factor s
+     * becomes sqrt(s), so two 60 Hz updates leave the fraction one 30 Hz update did. */
+    {
+        const uint8_t push[] = {0x68};
+        CHECK(!memcmp(img + 0x3b6b1, push, 1) && !memcmp(img + 0x3b9af, push, 1) &&
+                  rd32(img + 0x3b6b2) == 0x3f3504f3u && rd32(img + 0x3b9b0) == 0x3f3504f3u &&
+                  fabsf(rdf(img + 0x3b6b2) * rdf(img + 0x3b6b2) - 0.5f) < 1e-6f,
+              "camera 1/2 (both targets): pushed factor %.7f, squared %.7f (30 Hz: 0.5)", rdf(img + 0x3b6b2),
+              rdf(img + 0x3b6b2) * rdf(img + 0x3b6b2));
+        CHECK(!memcmp(img + 0x3b72f, push, 1) && !memcmp(img + 0x3ba2a, push, 1) &&
+                  rd32(img + 0x3b730) == 0x3f000000u && rd32(img + 0x3ba2b) == 0x3f000000u &&
+                  rdf(img + 0x3b730) * rdf(img + 0x3b730) == 0.25f,
+              "camera 1/4 (both targets): pushed factor %.7f, squared %.7f (30 Hz: 0.25)", rdf(img + 0x3b730),
+              rdf(img + 0x3b730) * rdf(img + 0x3b730));
+        /* The height factor reads the title's 0.5 (0x410174) instead of its 0.25 (0x41b1c0): shared
+         * constants stay as they are. */
+        CHECK(!memcmp(img + 0x3b718, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x3b71c) == 0x410174u &&
+                  !memcmp(img + 0x3ba09, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) && rd32(img + 0x3ba0d) == 0x410174u &&
+                  0.5f * 0.5f == 0.25f,
+              "camera height factor (both targets): mulss reads 0.5 at 0x410174, 0.5^2 = the shipped 0.25 (0x41b1c0 untouched)");
+        CHECK(jmp_target(img, 0x3b580) == 0x5d4e20 && jmp_target(img, 0x3b88d) == 0x5d4e40 &&
+                  jmp_target(img, 0x3b63e) == 0x5d4e60 && jmp_target(img, 0x3b945) == 0x5d4e80 &&
+                  !memcmp(img + 0x3b643, (const uint8_t[]){0x90, 0x90, 0x90}, 3) &&
+                  !memcmp(img + 0x3b94a, (const uint8_t[]){0x90, 0x90, 0x90}, 3),
+              "camera computed factors: the pushes (0x3b580, 0x3b88d) and the x87 stores (0x3b63e, 0x3b945) jump to the caves");
+        CHECK(call_target(img, 0x5d4e24) == 0x5d4e0c && call_target(img, 0x5d4e2d) == 0x5d4e0c &&
+                  jmp_target(img, 0x5d4e37) == 0x3b585 && call_target(img, 0x5d4e44) == 0x5d4e0c &&
+                  call_target(img, 0x5d4e4d) == 0x5d4e0c && jmp_target(img, 0x5d4e57) == 0x3b892 &&
+                  call_target(img, 0x5d4e68) == 0x5d4e0c && jmp_target(img, 0x5d4e71) == 0x3b646 &&
+                  call_target(img, 0x5d4e88) == 0x5d4e0c && jmp_target(img, 0x5d4e91) == 0x3b94d &&
+                  !memcmp(img + 0x5d4e0c, (const uint8_t[]){0xf3, 0x0f, 0x10, 0x01, 0x0f, 0x57, 0xc9, 0xf3, 0x0f, 0x5f, 0xc1,
+                                                            0xf3, 0x0f, 0x51, 0xc0, 0xf3, 0x0f, 0x11, 0x01, 0xc3}, 20),
+              "camera caves: every one calls the sqrt helper (0x5d4e0c) and returns to its push (0x3b585, 0x3b892, 0x3b646, 0x3b94d)");
+    }
+
+    /* Follow camera used in gameplay (vtable 0x41c098): position gains converted where read, the
+     * vertical look-at gains and the ring relax factor read their own sqrt forms. */
+    {
+        CHECK(jmp_target(img, 0x50a44) == 0x5d4f48 && !memcmp(img + 0x50a49, (const uint8_t[]){0x90, 0x90, 0x90}, 3) &&
+                  call_target(img, 0x50b5f) == 0x5d4bd8 && img[0x50b64] == 0x90,
+              "follow gain: the two reads of [camera+0x374] (0x50a44, 0x50b5f) go to the caves");
+        CHECK(call_target(img, 0x5d4f58) == 0x5d4f30 && jmp_target(img, 0x5d4f5d) == 0x50a4c &&
+                  call_target(img, 0x5d4be4) == 0x5d4f30 && rd32(img + 0x5d4f30 + 15) == 0x40ffc8u,
+              "follow gain caves: both call the shared tail (0x5d4f30), A returns to 0x50a4c, the tail loads 1.0 (0x40ffc8)");
+        CHECK(rd32(img + 0x4f94b + 4) == 0x5d4bf4u && rd32(img + 0x4f977 + 4) == 0x5d4bf8u && rd32(img + 0x4f98d + 4) == 0x5d4bfcu &&
+                  fabsf((1 - rdf(img + 0x5d4bf4)) * (1 - rdf(img + 0x5d4bf4)) - 0.7f) < 1e-6f &&
+                  fabsf((1 - rdf(img + 0x5d4bf8)) * (1 - rdf(img + 0x5d4bf8)) - 0.595f) < 1e-6f &&
+                  fabsf((1 - rdf(img + 0x5d4bfc)) * (1 - rdf(img + 0x5d4bfc)) - 0.52f) < 1e-6f,
+              "follow look-at: f 0.3 / 0.405 / 0.48 read 0.1633 / 0.2286 / 0.2789, (1 - f')^2 = the 30 Hz residual");
+        CHECK(rd32(img + 0x50745 + 4) == 0x44c078u && fabsf(rdf(img + 0x44c078) * rdf(img + 0x44c078) - 0.01f) < 1e-6f &&
+                  rd32(img + 0x50745) == 0x0d100ff3u,
+              "follow ring relax: the load at 0x50745 reads 0.1 (0x44c078), 0.1^2 = the shipped 0.01 (0x41040c itself untouched)");
     }
 
 #if defined(__linux__) && defined(__i386__)
@@ -853,9 +1071,41 @@ int main(void) {
     else CHECK(0, "root key: the root rotation sample at 0x182ef does not jump to the key check (0x5d4dc0)");
     if (jmp_target(img, 0x37629) == 0x10fa0) shake_samples(img);
     else CHECK(0, "shake: the jitter draw does not jump to the cave (0x10fa0)");
+    if (jmp_target(img, 0x3b580) == 0x5d4e20) camera_samples(img);
+    else CHECK(0, "camera: the distance factor does not jump to its cave (0x5d4e20)");
+    if (jmp_target(img, 0x50a44) == 0x5d4f48) camera_gain_samples(img);
+    else CHECK(0, "follow gain: the position gain read at 0x50a44 does not jump to its cave");
     if (jmp_target(img, 0x26ef0f) == 0x5d4b00) camcut_samples(img);
     else CHECK(0, "scene cut: the position fraction of the scene tracks does not jump to the cut check");
 #endif
+
+    /* --camera-shake SCALE: parsing, 1 writes nothing, any other scale patches the final offset
+     * multiplier load of the shake (0x376c7) through a cave that runs mulss with the scale. */
+    {
+        float sc = 1.0f;
+        char *a1[] = {"--camera-shake", "0.4"}, *a2[] = {"--camera-shake", "3"}, *a3[] = {"--camera-shake"}, *a4[] = {"--sim60"};
+        int k = 0;
+        CHECK(camshake_parse_arg(2, a1, &k, &sc) == 1 && k == 1 && sc == 0.4f, "--camera-shake 0.4 parsed (%g)", sc);
+        k = 0; sc = 1.0f;
+        CHECK(camshake_parse_arg(2, a2, &k, &sc) == -1 && sc == 1.0f, "--camera-shake 3 is out of range");
+        CHECK(camshake_parse_arg(1, a3, &k, &sc) == -1, "--camera-shake without a value is refused");
+        CHECK(camshake_parse_arg(1, a4, &k, &sc) == 0, "other options are not --camera-shake");
+        memset(img, 0, sizeof img);
+        static const uint8_t orig[6] = {0xf3, 0x0f, 0x10, 0x44, 0x24, 0x0c};
+        memcpy(img + 0x376c7, orig, 6);
+        static uint8_t keep[IMG_SIZE];
+        memcpy(keep, img, sizeof img);
+        int nn = camshake_apply(1.0f, (intptr_t)(uintptr_t)img, report, sizeof report);
+        CHECK(nn == 0 && !memcmp(keep, img, sizeof img), "scale 1: nothing written (default is byte identical)");
+        nn = camshake_apply(0.5f, (intptr_t)(uintptr_t)img, report, sizeof report);
+        CHECK(nn == 3 && jmp_target(img, 0x376c7) == 0x10fd0 && img[0x376cc] == 0x90, "scale 0.5: the load jumps to the cave (%d)", nn);
+        CHECK(!memcmp(img + 0x10fd0, orig, 6) && !memcmp(img + 0x10fd6, (const uint8_t[]){0xf3, 0x0f, 0x59, 0x05}, 4) &&
+              rd32(img + 0x10fda) == 0x10fc0 && jmp_target(img, 0x10fde) == 0x376cd && rdf(img + 0x10fc0) == 0.5f,
+              "scale 0.5: cave = the replaced load, mulss [0x10fc0] (0.5), back to 0x376cd");
+        nn = camshake_apply(0.5f, (intptr_t)(uintptr_t)img, report, sizeof report);
+        CHECK(nn == 0 && strstr(report, "not applied"), "applied twice: signature mismatch, nothing written");
+        memset(img, 0, sizeof img);
+    }
 
     printf(failures ? "%d FAILED\n" : "ALL OK\n", failures);
     return failures ? 1 : 0;

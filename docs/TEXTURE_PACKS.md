@@ -456,7 +456,13 @@ skin, about 12 GB for all of them) and stops if the run would leave less than `-
 hair share of the head (scalp, beard, brows, stubble), `has_hair` and warnings. `--masters DIR`
 keeps per-skin previews (hair mask, flow, materials). A full run over the ~500 skins takes several
 hours (about 3.5 h with 4 jobs on a 16-thread desktop); `--select` builds only the characters you
-name (a model name or a skin hash), a few minutes each.
+name (a model name or a skin hash), a few minutes each. `--no-hair` skips the hair data (`_h`, only
+`--char-hair` reads it) and builds just the lighting maps `_n` and `_s`: much faster and smaller,
+and all the "Realistic lighting" option needs. Every character, men and women, gang members, cops
+and civilians, gets maps this way; a character without a map (a skin the folder lacks) keeps the
+renderer's own colour-based skin / leather / cloth values under `--char-pbr`, so it is shaded
+like the others, only without its own map detail. Bare legs (skirts, shorts) are labelled skin and the trousers denim (the single-skin tool's `--legs` picks
+another material); the `char-maps` folder wins over `char-maps-all` when both exist.
 
 ## Legal
 

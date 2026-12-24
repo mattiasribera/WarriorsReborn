@@ -20,6 +20,8 @@
 #include "hle_sim60.h"
 #include "hle_huspeed.h"
 #include "combat_debug.h"
+#include "hle_fightfx.h"
+#include "hle_hitimpact.h"
 #include "refresh_match.h"
 #include "rateprobe.h"
 #include "hle_warp.h"
@@ -130,8 +132,8 @@ static void usage(void) {
             "             [--renderer vulkan|none] [--no-hle-input] [--input-script FRAME:[pN/]CONTROLS[:FRAMES],...] [--stats] [--load-profile] [--tri-check]\n"
             "             [--record-renderer FILE] [--record-renderer-frames S:N] [--renderer-traffic S:N] [--mem-map-every N]\n"
             "             [--render-process off|loopback|helper-io|helper] [--render64-helper PATH] [--render64-frames K] [--render64-pad-poll-us N] [--renderer-cache on|off|check] [--renderer-hashes FILE] [--renderer-check-queries]\n"
-            "             [--input-config FILE] [--button-icons xbox|kbm|auto|ps-black|ps-white|ps-color] [--pad-icons xbox|ps-black|ps-white|ps-color] [--no-sharp-fonts] [--no-rumble] [--pad-mappings FILE] [--pad-slot N=GUID[#K]]... [--spawn-scale N] [--fx-scale N] [--big-heap] [--no-rate-fixes] [--spray-time PCT] [--skip-intro] [--draw-distance N] [--prop-detail N] [--fog-breathing] [--no-text-fixes] [--no-script-fixes] [--no-frame-lock] [--sim60] [--smart-allies] [--enemy-tactics] [--ai-debug] [--combat-debug] [--rate-probe FILE[:MS]] [--rate-probe-range ADDR:SIZE|@PTR[+OFF]:SIZE]... [--poke ADDR:HEX[/EXPECT]]... [--warp MISSION[:CHECKPOINT]] [--goto PLACE|list] [--goto-allow-save] [--lua FILE] [--lua-exec CODE] [--lua-at FRAME] [--lua-retry] [--lua-pipe PATH] [--dev-console] [--mods DIR] [--mod ID[,ID]]... [--no-mods] [--mods-trace] [--audio sdl|null] [--audio-lead-ms N] [--audio-dump FILE.wav] [--audio-log N] [--audio-levels] [--sound-pack DIR] [--resampler linear|sinc] [--dialogue-volume DB] [--music-volume DB] [--sfx-volume DB] [--sfx-3d-volume DB] [--no-xact-controls] [--no-rolloff-curves] [--no-xbox-headroom] [--reverb|--no-reverb] [--doppler|--no-doppler] [--rear-cue|--no-rear-cue] [--audio-hrtf] [--no-steam-audio] [--no-audio-reverb-geo] [--no-audio-pathing] [--no-audio-air] [--no-audio-occlusion] [--patch-fs] [--win-thread-probe] [--control PATH] [--control-idle SEC] [--fast-boot]\n"
-            "             [--resolution WxH | --render-scale N] [--supersample N] [--sharpen N] [--fsr off|ultra|quality|balanced|performance] [--fsr-sharpness F] [--taa] [--taa-sharpness F] [--taa-upscale off|native|ultra|quality|balanced|performance|RATIO] [--upscaler taa|fsr3] [--dynres TARGET_MS|auto] [--dynres-min RATIO] [--vrs off|auto|quality|performance] [--bench] [--bench-out FILE] [--anim-interp] [--fps-overlay] [--fps-overlay-corner tl|tr|bl|br] [--fps-overlay-items fps,ms,cpu,gpu] [--no-pipeline-cache] [--sync-pipelines] [--no-dynamic-state] [--bloom] [--bloom-strength F] [--bloom-threshold F] [--filmic] [--filmic-strength F] [--filmic-grain F] [--filmic-vignette F] [--filmic-lut FILE.cube] [--saturation F] [--hdr off|auto|on] [--hdr-peak NITS] [--hdr-paper-white NITS] [--auto-exposure] [--auto-exposure-strength F] [--cutscene-dof] [--cutscene-dof-strength F] [--cutscene-dof-speaker 0|1] [--rain-hd] [--rain-hd-density F] [--no-rain-hd-splash] [--no-rain-hd-wet] [--rain-hd-wet-strength F] [--no-rain-hd-cover] [--sky-hd] [--sharp-faces] [--sharp-faces-over-pack] [--neon-glow] [--neon-glow-strength F] [--neon-glow-bloom F] [--neon-glow-flicker F] [--ssao] [--ssao-strength F] [--ssao-radius F] [--ssao-mode classic|gtao] [--gtao-quality low|medium|high] [--ssgi off|low|medium|high] [--ssgi-strength F] [--lamp-lights] [--lamp-lights-strength F] [--light-walls 0|1] [--level-lights] [--level-lights-max N] [--light-shafts] [--light-shafts-strength F] [--light-shafts-cheap] [--volfog] [--volfog-quality low|medium|high] [--volfog-strength F] [--char-lighting] [--char-pbr] [--char-pbr-strength F] [--char-hair] [--char-hair-shells N] [--char-hair-length F] [--hair] [--hair-strength F] [--skin] [--skin-strength F] [--eyes] [--eyes-strength F] [--cloth] [--cloth-strength F] [--no-hat-fix] [--no-hat-subdiv] [--world-lighting] [--world-lighting-strength F] [--title-shadow-full] [--fire-light] [--fire-light-strength F] [--lamp-shadows] [--lamp-shadows-strength F] [--lamp-shadows-min-angle DEG] [--lamp-shadows-walls 0|1] [--rt-shadows] [--wall-doors 0|1] [--world-shadows] [--world-shadows-strength F] [--world-shadows-size N] [--world-shadows-range M] [--contact-shadows] [--contact-shadows-strength F] [--rain-hd-puddles] [--wet-light-streaks] [--wet-light-streaks-strength F] [--wet-light-streaks-cap N] [--materials] [--materials-strength F] [--damp-streets] [--damp-streets-strength F] [--neon-reflections] [--neon-reflections-strength F] [--reflections classic|sssr] [--reflections-quality low|medium|high] [--reflections-glass F] [--reflections-res half|full] [--soft-particles] [--soft-particles-distance F] [--normal-maps] [--normal-strength F] [--specular-strength F] [--normal-baked F] [--dry-highlights] [--dry-highlights-strength F] [--parallax] [--parallax-depth F] [--msaa N] [--aniso N] [--widescreen] [--no-movie-hd] [--no-gamma-ramp] [--no-cinema-bars] [--fullscreen] [--no-refresh-match] [--frame-gen] [--frame-gen-of] [--taa-lite auto|on|off] [--fsr3-masks on|off]\n"
+            "             [--input-config FILE] [--button-icons xbox|kbm|auto|ps-black|ps-white|ps-color] [--pad-icons xbox|ps-black|ps-white|ps-color] [--no-sharp-fonts] [--no-rumble] [--pad-mappings FILE] [--pad-slot N=GUID[#K]]... [--spawn-scale N] [--fx-scale N] [--big-heap] [--no-rate-fixes] [--spray-time PCT] [--skip-intro] [--draw-distance N] [--prop-detail N] [--fog-breathing] [--no-text-fixes] [--no-script-fixes] [--no-frame-lock] [--sim60] [--camera-shake N] [--smart-allies] [--enemy-tactics] [--ai-debug] [--combat-debug] [--rate-probe FILE[:MS]] [--rate-probe-range ADDR:SIZE|@PTR[+OFF]:SIZE]... [--poke ADDR:HEX[/EXPECT]]... [--warp MISSION[:CHECKPOINT]] [--goto PLACE|list] [--goto-allow-save] [--lua FILE] [--lua-exec CODE] [--lua-at FRAME] [--lua-retry] [--lua-pipe PATH] [--dev-console] [--mods DIR] [--mod ID[,ID]]... [--no-mods] [--mods-trace] [--audio sdl|null] [--audio-lead-ms N] [--audio-dump FILE.wav] [--audio-log N] [--audio-levels] [--sound-pack DIR] [--resampler linear|sinc] [--dialogue-volume DB] [--music-volume DB] [--sfx-volume DB] [--sfx-3d-volume DB] [--no-xact-controls] [--no-rolloff-curves] [--no-xbox-headroom] [--reverb|--no-reverb] [--doppler|--no-doppler] [--rear-cue|--no-rear-cue] [--audio-hrtf] [--no-steam-audio] [--no-audio-reverb-geo] [--no-audio-pathing] [--no-audio-air] [--no-audio-occlusion] [--patch-fs] [--win-thread-probe] [--control PATH] [--control-idle SEC] [--fast-boot]\n"
+            "             [--resolution WxH | --render-scale N] [--supersample N] [--sharpen N] [--fsr off|ultra|quality|balanced|performance] [--fsr-sharpness F] [--taa] [--taa-sharpness F] [--taa-upscale off|native|ultra|quality|balanced|performance|RATIO] [--upscaler taa|fsr3] [--dynres TARGET_MS|auto] [--dynres-min RATIO] [--vrs off|auto|quality|performance] [--bench] [--bench-out FILE] [--anim-interp] [--fps-overlay] [--fps-overlay-corner tl|tr|bl|br] [--fps-overlay-items fps,ms,cpu,gpu] [--no-pipeline-cache] [--sync-pipelines] [--no-dynamic-state] [--bloom] [--bloom-strength F] [--bloom-threshold F] [--filmic] [--filmic-strength F] [--filmic-grain F] [--filmic-vignette F] [--filmic-lut FILE.cube] [--saturation F] [--hdr off|auto|on] [--hdr-peak NITS] [--hdr-paper-white NITS] [--auto-exposure] [--auto-exposure-strength F] [--cutscene-dof] [--cutscene-dof-strength F] [--cutscene-dof-speaker 0|1] [--motion-blur[=F]] [--motion-blur-strength F] [--rain-hd] [--rain-hd-density F] [--no-rain-hd-splash] [--no-rain-hd-wet] [--rain-hd-wet-strength F] [--no-rain-hd-cover] [--sky-hd] [--skyline-3d] [--sharp-faces] [--sharp-faces-over-pack] [--neon-glow] [--neon-glow-strength F] [--neon-glow-bloom F] [--neon-glow-flicker F] [--ssao] [--ssao-strength F] [--ssao-radius F] [--ssao-mode classic|gtao] [--gtao-quality low|medium|high] [--ssgi off|low|medium|high] [--ssgi-strength F] [--lamp-lights] [--lamp-lights-strength F] [--light-walls 0|1] [--lamp-flicker] [--level-lights] [--level-lights-max N] [--light-shafts] [--light-shafts-strength F] [--light-shafts-cheap] [--volfog] [--volfog-quality low|medium|high] [--volfog-strength F] [--interior-smoke] [--char-lighting] [--char-pbr] [--char-pbr-strength F] [--char-hair] [--char-hair-shells N] [--char-hair-length F] [--hair] [--hair-strength F] [--skin] [--skin-strength F] [--eyes] [--eyes-strength F] [--cloth] [--cloth-strength F] [--no-hat-fix] [--no-hat-subdiv] [--world-lighting] [--world-lighting-strength F] [--title-shadow-full] [--fire-light] [--fire-light-strength F] [--fight-fx] [--wet-chars] [--fight-sweat] [--lens-flares] [--lens-flares-strength F] [--hit-impact] [--rain-water] [--wet-footprints] [--fire-smoke] [--fire-smoke-density F] [--fresh-paint] [--fresh-paint-dry SEC] [--broken-glass] [--lamp-shadows] [--lamp-shadows-strength F] [--lamp-shadows-min-angle DEG] [--lamp-shadows-walls 0|1] [--rt-shadows] [--rt-world-shadows on|off] [--rt-reflections] [--wall-doors 0|1] [--world-shadows] [--world-shadows-strength F] [--world-shadows-size N] [--world-shadows-range M] [--shadow-pcss] [--shadow-pcss-size F] [--contact-shadows] [--contact-shadows-strength F] [--rain-hd-puddles] [--wet-light-streaks] [--wet-light-streaks-strength F] [--wet-light-streaks-cap N] [--materials] [--materials-strength F] [--damp-streets] [--damp-streets-strength F] [--neon-reflections] [--neon-reflections-strength F] [--reflections classic|sssr] [--reflections-quality low|medium|high] [--reflections-glass F] [--reflections-res half|full] [--soft-particles] [--soft-particles-distance F] [--normal-maps] [--normal-strength F] [--specular-strength F] [--normal-baked F] [--dry-highlights] [--dry-highlights-strength F] [--parallax] [--parallax-depth F] [--msaa N] [--aniso N] [--widescreen] [--no-movie-hd] [--no-gamma-ramp] [--no-cinema-bars] [--fullscreen] [--no-refresh-match] [--frame-gen] [--frame-gen-of] [--taa-lite auto|on|off] [--fsr3-masks on|off] [--vsh-native on|off]\n"
             "             [--language en|es|fr|de|it]\n"
             "             [--present auto|mailbox|fifo|immediate|readback] [--frames-in-flight N] [--dump-textures DIR] [--texture-pack DIR]... [--mesh-pack DIR] [--mesh-pack-lod DIST|on|off] [--mesh-log]\n"
             "             [--no-render-targets] [--no-frame-blur] [--shadow-scale N] [--shadow-soft] [--shadow-range] [--shadow-range-dist F] [--hud-hd] [--hud-hd-height F] [--hud-hd-opacity F] [--hud-hd-frost N] [--hud-hd-glass] [--hud-hd-track-opacity F] [--hud-hd-fill-opacity F] [--hud-hd-vivid F] [--hud-glass] [--hud-glass-blur N] [--hud-glass-opacity F] [--hud-glass-tint AARRGGBB]\n"
@@ -141,7 +143,8 @@ static void usage(void) {
             "  --patch-fs: rewrite the title's fs:[KPCR] accesses as on Windows (Linux: for testing)\n"
             "  --trace: log every kernel call, file open and HLE call (default: summaries, warnings and faults)\n"
             "  --tri-check: log draws with NaN/infinite or exploded post-transform vertices (spike triangles;\n"
-            "           also XB_TRI_CHECK=1); a diagnostic for logs, off by default\n"
+            "           also XB_TRI_CHECK=1), GPU-computed ones over the device's vertices (also with\n"
+            "           --render-process helper); a diagnostic for logs, off by default\n"
             "  --load-profile: one [load] line per level entered: time from the load request to the level's first\n"
             "           frame, split into guest frame time, file reads (archives, audio, movies), texture creation,\n"
             "           pipeline builds, texture pack loader reads and process CPU; pack index times at start\n"
@@ -327,6 +330,12 @@ static void usage(void) {
             "           sharp, the other people are a little soft (never as soft as the background), and the focus\n"
             "           is pulled over about half a second when another one answers; in silence, or with 0, the\n"
             "           characters' range above\n"
+            "  --motion-blur: per-pixel motion blur of the 3D scene along each pixel's own motion since the last\n"
+            "           frame: the camera's (from the depth) and, with --taa, the characters' own; 0.2-0.5 ms at\n"
+            "           1080p; a still scene is untouched, the blur is at most 3%% of the frame height, a fast\n"
+            "           near object does not smear a still background, and the HUD, text and cutscene bars stay\n"
+            "           sharp; --motion-blur=F or --motion-blur-strength F (0.1-2, default 1: half a frame's\n"
+            "           motion); --no-motion-blur turns it off again\n"
             "  --rain-hd: while it rains, the title's flat rain layers are replaced by thin falling streaks at several\n"
             "           depths (hidden behind nearer walls and people, near ones larger and faster), with the title's\n"
             "           slant, speed and colour, and drops splash and ripple on the ground; --rain-hd-density F: streaks\n"
@@ -377,6 +386,10 @@ static void usage(void) {
             "           a city band along the horizon that does not repeat, sharp stars, slowly drifting clouds (overcast\n"
             "           while it rains) and a moon opposite the shadows; the distant skyline gets varied lit windows and\n"
             "           haze; --no-sky-hd turns it off again\n"
+            "  --skyline-3d: with --sky-hd, the flat skyline backdrop is replaced by a 3D New York skyline: four rings\n"
+            "           of buildings at growing distance (setbacks, water towers, a few landmark towers with red beacons,\n"
+            "           a bridge) that shift with the camera's movement, with lit windows (a few flickering) and haze\n"
+            "           in the level's own night colours; ignored without --sky-hd; --no-skyline-3d turns it off (default off)\n"
             "  --sharp-faces: character skins (faces and bodies) are upscaled 2x from the game's own textures when\n"
             "           first drawn (DXT1 deblock, edge-clamped bicubic, mild sharpening; on a worker thread), so faces\n"
             "           read sharper in close-ups and cutscenes; a texture pack's version of a skin wins;\n"
@@ -396,6 +409,10 @@ static void usage(void) {
             "  --lamp-lights: lamps, fire and neon light the ground, walls and people near them (their halos become\n"
             "           point lights; the opaque world only); --lamp-lights-strength F: how much (0.1-3, default 1);\n"
             "           --no-lamp-lights turns it off again\n"
+            "  --lamp-flicker: a few street lamps (about 1 in 8, the same ones every time) flicker now and then: a\n"
+            "           brief dip, rarely a short stutter, never a full blackout; their light, shadows, shafts, fog and\n"
+            "           halo dim together (with any of --lamp-lights, --level-lights, --char-lighting, --world-lighting,\n"
+            "           --lamp-shadows, --light-shafts, --volfog); --no-lamp-flicker turns it off again\n"
             "  --light-walls 0|1: walls and closed doors (from the level's collision on the disc) stop the light of\n"
             "           --lamp-lights, --level-lights, --fire-light, --char-lighting and --world-lighting, so no floor\n"
             "           behind a wall is lit by a lamp on its other side, and the streaks of --wet-light-streaks and\n"
@@ -415,6 +432,10 @@ static void usage(void) {
             "           damp streets, thinner indoors; walls stop it; the game's own fog is kept; replaces --light-shafts;\n"
             "           --volfog-quality low|medium|high: grid size and lights per frame (default medium);\n"
             "           --volfog-strength F: how thick the air is (0.1-3, default 1); --no-volfog turns it off\n"
+            "  --interior-smoke: with --volfog, cigarette smoke indoors (bars, hideouts): a thin haze hanging in\n"
+            "           the room, thicker under the ceiling and drifting slowly, that shows the lamps' beams; eased\n"
+            "           in and out at doorways; outdoors and while it rains nothing changes;\n"
+            "           --no-interior-smoke turns it off again (default off)\n"
             "  --char-lighting: the lamp lights light the characters per pixel, following their shape (smooth\n"
             "           normals; works without --lamp-lights too, then only the characters are lit);\n"
             "           --no-char-lighting turns it off again\n"
@@ -472,6 +493,42 @@ static void usage(void) {
             "           near them (the nearest 8 fires; through --world-lighting and --char-lighting, or --lamp-lights;\n"
             "           alone it does nothing); --fire-light-strength F: how much (0.1-3, default 1); --no-fire-light\n"
             "           turns it off again\n"
+            "  --fight-fx: fight details: sparks where a blow lands, a puff of dust where someone falls to the\n"
+            "           ground and HD blood (glossy drops from a hurting blow that leave small wet pools on the\n"
+            "           ground for a few seconds); drawn over the original effects, which stay as they are;\n"
+            "           --no-fight-fx turns it off again (default off)\n"
+            "  --rain-water: with --rain-hd, rain water that runs and drips: streams along the kerbs and the foot of\n"
+            "           walls (with --rain-hd-puddles) and drops falling from the edges of awnings, ledges and cornices\n"
+            "           that splash on the ground (the level's collision; the nearest 48 edges within 16 m);\n"
+            "           --no-rain-water turns it off again (default off)\n"
+            "  --wet-footprints: with --rain-hd and --rain-hd-puddles, characters who walk through a puddle leave\n"
+            "           darker, glossier footprints for the next steps, fading over about 16 s (128 at most);\n"
+            "           --no-wet-footprints turns it off again (default off)\n"
+            "  --wet-chars: characters get wet in the rain: their clothes turn darker and their hair and skin\n"
+            "           glisten, soaking in over a few seconds outdoors in the rain and drying slowly under cover or\n"
+            "           indoors (needs --char-lighting; --skin and --hair tell skin and hair from clothes);\n"
+            "           --no-wet-chars turns it off again (default off)\n"
+            "  --fight-sweat: sweat in fights: each fighter's skin gains a sheen the longer the fight goes on,\n"
+            "           fading after it (needs --char-lighting and --skin); --no-fight-sweat turns it off again\n"
+            "           (default off)\n"
+            "  --lens-flares: cinematic lens flares: long horizontal (anamorphic) streaks, slightly blue, from\n"
+            "           the strong lights in view (street lamps, neon, fires); --lens-flares-strength F: how\n"
+            "           strong (0.1-3, default 1, subtle); --no-lens-flares turns it off again (default off)\n"
+            "  --hit-impact: strong blows (combo finishers, heavy hits) give the image an instant of colour\n"
+            "           separation (chromatic aberration) and a slight jolt, 0.2 s; the jolt follows\n"
+            "           --camera-shake (0: none); --no-hit-impact turns it off again (default off)\n"
+            "  --fire-smoke: smoke rises from the burning fires (barrels and other flames), lit warm by the flames\n"
+            "           underneath and fading to grey as it rises, with a short burst of smoke where flames flare up\n"
+            "           (the nearest 8 fires within 45 m; soft against the scene; works alone);\n"
+            "           --fire-smoke-density F: how thick (0.25-2, default 1); --no-fire-smoke turns it off again\n"
+            "  --fresh-paint: a graffiti tag you spray looks freshly painted: wet and glossy (the street lamps glint\n"
+            "           in it), a few drips run down from its lower edge, and it dries back to the usual look (only\n"
+            "           tags sprayed this session; works alone); --fresh-paint-dry SEC: game seconds from the end of\n"
+            "           spraying to dry (30-300, default 90); --no-fresh-paint turns it off again (default off)\n"
+            "  --broken-glass: broken bottle glass on the street ground (sidewalks, kerbs, the foot of walls,\n"
+            "           from the level's collision on the disc) that glints under the street lamps as the camera moves,\n"
+            "           and fresh glass where a bottle breaks (kept for the level; works alone);\n"
+            "           --no-broken-glass turns it off again (default off)\n"
             "  --lamp-shadows: characters near a lit street lamp or burning barrel cast a ground shadow pointing away\n"
             "           from it, fading with distance, on top of the original shadow (the 8 lights nearest the camera;\n"
             "           the lamps of --lamp-lights and the fires of --fire-light; works alone too);\n"
@@ -485,6 +542,15 @@ static void usage(void) {
             "           --render-process helper (the 64-bit renderer) and a GPU with Vulkan ray queries (RTX, RX 6000+,\n"
             "           Arc); otherwise the shadows stay as they are and the log's [rt-shadows] line says why;\n"
             "           --no-rt-shadows turns it off again (default off)\n"
+            "  --rt-world-shadows on|off: with --rt-shadows, buildings and static scenery are ray traced too: they\n"
+            "           block the --lamp-shadows lights (contact shadows from street lamps) and, with --world-shadows,\n"
+            "           the sun or moon (rays instead of its shadow map); kept per level, built only when the\n"
+            "           seen scenery changes; needs what --rt-shadows needs, otherwise nothing changes (default off)\n"
+            "  --rt-reflections: with --rt-shadows and --reflections sssr, the wet ground (--rain-hd, --damp-streets)\n"
+            "           and the glass, shop windows and car paint (--reflections-glass) reflect what their screen-space\n"
+            "           rays miss (off screen, behind the camera, hidden) by Vulkan ray queries against the characters\n"
+            "           and the buildings; needs what --rt-shadows needs, otherwise the reflections stay as they are\n"
+            "           and the log's [rt-reflections] line says why; --no-rt-reflections turns it off (default off)\n"
             "  --wall-doors 0|1: a door the game opens stops blocking the lamp shadows and the light of --light-walls\n"
             "           while it is open (read from the game's collision each frame; default 1; 0: every door counts\n"
             "           as closed)\n"
@@ -496,6 +562,11 @@ static void usage(void) {
             "           --world-shadows-size N: map texels a side (512, 1024, 2048 or 4096; default 2048);\n"
             "           --world-shadows-range M: metres of the view it covers (15-120, default 45); --no-world-shadows\n"
             "           turns it off again\n"
+            "  --shadow-pcss: contact-hardening soft shadows for --world-shadows and --lamp-shadows: sharp where the\n"
+            "           caster touches the ground, softer the farther it is (a bounded blocker search and a variable-radius\n"
+            "           filter, steady under --taa); no effect without one of them, and --rt-shadows keeps its own soft\n"
+            "           edge; --shadow-pcss-size F or --shadow-pcss=F: the light's size (0.25-4, default 1);\n"
+            "           --no-shadow-pcss turns it off again (default off: frames exactly as without it)\n"
             "  --contact-shadows: the ground right under and around people and props darkens a little, so they\n"
             "           stand on it (never on the people themselves, effects or the HUD); --contact-shadows-strength F:\n"
             "           how much (0.1-2, default 0.6); --no-contact-shadows turns it off again\n"
@@ -509,6 +580,8 @@ static void usage(void) {
             "           (1-3, default 2; 1 = wait for each frame after presenting it; readback always waits)\n"
             "  --no-direct-geometry: vertices through a host copy uploaded at the end of each frame (default:\n"
             "           written straight into the frame's geometry buffer; same picture, less CPU)\n"
+            "  --vsh-native on|off: GPU skinning runs each vertex program (characters, world, objects) as its own translated compute\n"
+            "           shader (default on; same output, faster) or, off, through the general interpreter shader\n"
             "  --fullscreen: desktop fullscreen (F11 or Alt+Enter toggles)\n"
             "  --refresh-match, --no-refresh-match: in --fullscreen on a display whose rate is not a multiple of 60\n"
             "           (144, 165 Hz), switch it to its highest multiple of 60 at the desktop size (exclusive fullscreen,\n"
@@ -601,6 +674,7 @@ static void usage(void) {
             "                    applied with the rate fixes)\n"
             "  --skip-intro: start at the title screen without the boot movies (logo, plogo, l1_in); level\n"
             "      movies and the title's attract loop still play (default off; --no-skip-intro)\n"
+            "  --camera-shake N: scale of the camera shake (sprint, landings, hits, finishers), 0..2 (default 1 = as shipped)\n"
             "  --draw-distance N: far plane and fog end up to N times the title's (1..4, default 1 = as shipped)\n"
             "  --prop-detail N: small props drawn up to N times as far before they are culled (1..8, default 1)\n"
             "  --fog-breathing: keep the title's far-plane pull-in after slow frames (default: steady fog)\n"
@@ -937,11 +1011,12 @@ int main(int argc, char **argv) {
     int big_heap = 0;
     int smart_allies = 0;
     int enemy_tactics = 0;
-    int audio_log = -1, spawn_scale = 1, rate_fixes = 1, skip_intro = 0, text_fixes = 1, script_fixes = 1, sim60 = 0, combat_debug = 0, spray_time = RATEFIX_SPRAY_DEFAULT;
+    float camera_shake = 1.0f;
+    int audio_log = -1, spawn_scale = 1, rate_fixes = 1, skip_intro = 0, text_fixes = 1, script_fixes = 1, sim60 = 0, cam_r = 0, combat_debug = 0, spray_time = RATEFIX_SPRAY_DEFAULT;
     const char *audio_backend = "sdl", *audio_dump = NULL;
     float sfx_3d_db = 0, class_db[HLE_AUDIO_NCLASSES] = {0};
     int doppler = 1, rear_cue = 1, audio_hrtf = 0, audio_air = 1, audio_occl = 1, steam_audio = 1, reverb_geo = 1, audio_pathing = 1;
-    int xact_controls = 1, glass_args, bloom_args, filmic_args, hdr_args, ae_args, dof_args, rain_args, ssao_args, contact_args, lamp_args, level_args, lshadow_args, wshadow_args, shaft_args, vf_args, streak_args, mat_args, damp_args, nrefl_args, sssr_args, world_args, fire_args, soft_args, range_args, rp;
+    int xact_controls = 1, glass_args, bloom_args, filmic_args, hdr_args, ae_args, dof_args, mb_args, rain_args, ssao_args, contact_args, lamp_args, level_args, lshadow_args, wshadow_args, pcss_args, shaft_args, vf_args, streak_args, mat_args, damp_args, nrefl_args, sssr_args, world_args, fire_args, smoke_args, cfx_args, paint_args, soft_args, range_args, rp;
     RateProbeOptions rate_probe = {.interval_ms = RATEPROBE_DEFAULT_INTERVAL_MS};
     WarpTarget warp = {0};
     GotoPlan goto_plan = {0};
@@ -1004,6 +1079,9 @@ int main(int argc, char **argv) {
         else if (ratefix_parse_arg(argv[i], &rate_fixes)) {}
         else if (skipintro_parse_arg(argv[i], &skip_intro)) {}
         else if (sim60_parse_arg(argv[i], &sim60)) {}
+        else if ((cam_r = camshake_parse_arg(argc, argv, &i, &camera_shake))) {
+            if (cam_r < 0) { fprintf(stderr, "--camera-shake: 0 to 2 (1 = as shipped)\n"); return 2; }
+        }
         else if (allies_parse_arg(argv[i], &smart_allies)) {}
         else if (tactics_parse_arg(argv[i], &enemy_tactics)) {}         else if (combat_debug_parse_arg(argv[i], &combat_debug)) {}
         else if ((warp_r = warp_parse_arg(argc, argv, &i, &warp, &warp_on, warp_err, sizeof warp_err))) {
@@ -1075,6 +1153,13 @@ int main(int argc, char **argv) {
                 return 2;
             }
             i += dof_args - 1;
+        }
+        else if ((mb_args = motion_blur_arg(&hle_d3d_motion_blur, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (mb_args < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (strength 0.1-2)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += mb_args - 1;
         }
         else if ((ae_args = auto_exposure_arg(&hle_d3d_auto_exposure, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
             if (ae_args < 0) {
@@ -1162,6 +1247,13 @@ int main(int argc, char **argv) {
         }
         else if (hat_arg(&hle_d3d_hats, argv[i])) {}
         else if (gpu_skin_arg(&hle_d3d_gpu_skin, argv[i])) {}
+        else if ((rp = gpu_skin_native_arg(&hle_d3d_gpu_skin, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (rp < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (on or off)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += rp - 1;
+        }
         else if ((world_args = world_light_arg(&hle_d3d_world_light, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
             if (world_args < 0) {
                 fprintf(stderr, "%s: invalid value '%s' (strength 0.1-3)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
@@ -1176,6 +1268,32 @@ int main(int argc, char **argv) {
             }
             i += fire_args - 1;
         }
+        else if (fight_fx_arg(&hle_fightfx, argv[i])) {}
+        else if ((paint_args = fresh_paint_arg(&hle_d3d_paint, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (paint_args < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (seconds 30-300)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += paint_args - 1;
+        }
+        else if (rain_water_arg(&hle_d3d_rain_water, argv[i])) {}
+        else if (broken_glass_arg(&hle_d3d_bglass, argv[i])) {}
+        else if (interior_smoke_arg(&hle_d3d_ismoke, argv[i])) {}
+        else if (char_sheen_arg(&hle_d3d_sheen, argv[i])) {}
+        else if ((cfx_args = cam_fx_arg(&hle_d3d_camfx, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (cfx_args < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (strength 0.1-3)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += cfx_args - 1;
+        }
+        else if ((smoke_args = fire_smoke_arg(&hle_d3d_smoke, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (smoke_args < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (density 0.25-2)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += smoke_args - 1;
+        }
         else if (!strcmp(argv[i], "--direct-geometry")) hle_d3d_direct_geometry = 1;
         else if (!strcmp(argv[i], "--no-direct-geometry")) hle_d3d_direct_geometry = 0;
         else if ((wshadow_args = world_shadow_arg(&hle_d3d_world_shadow, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
@@ -1186,8 +1304,21 @@ int main(int argc, char **argv) {
             }
             i += wshadow_args - 1;
         }
-        else if (rt_shadows_arg(&hle_d3d_rt_shadows, argv[i]))
-            ;   /* --rt-shadows / --no-rt-shadows */
+        else if ((pcss_args = shadow_pcss_arg(&hle_d3d_shadow_pcss, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            if (pcss_args < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (light size 0.25-4)\n", argv[i], i + 1 < argc && !strncmp(argv[i], "--shadow-pcss-size", 18) ? argv[i + 1] : "");
+                return 2;
+            }
+            i += pcss_args - 1;
+        }
+        else if ((rp = rt_shadows_arg(&hle_d3d_rt_shadows, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
+            /* --rt-shadows / --no-rt-shadows, --rt-reflections / --no-rt-reflections, --rt-world-shadows on|off */
+            if (rp < 0) {
+                fprintf(stderr, "%s: invalid value '%s' (on or off)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
+                return 2;
+            }
+            i += rp - 1;
+        }
         else if ((lshadow_args = lamp_shadow_arg(&hle_d3d_lamp_shadow, argv[i], i + 1 < argc ? argv[i + 1] : NULL)) != 0) {
             if (lshadow_args < 0) {
                 fprintf(stderr, "%s: invalid value '%s' (strength 0.1-1, min angle 0-60, walls and doors 0 or 1)\n", argv[i], i + 1 < argc ? argv[i + 1] : "");
@@ -1621,6 +1752,25 @@ int main(int argc, char **argv) {
                     hle_d3d_pad_icons && hle_d3d_button_icons != HLE_ICONS_KBM ? kbm_ps_style_name(hle_d3d_pad_icons) : "",
                     input_pad_icons_moved() ? ", controller icons follow the button remap" : "");
     }
+    if (hle_d3d_bglass.on) {   /* --broken-glass: the cues of a bottle breaking, by name (src/broken_glass.h) */
+        SndName *names = NULL;
+        const int nn = sndpack_names_load(disc, &names);
+        uint32_t idx[BG_BOTTLE_CUES];
+        int found = 0;
+        for (int k = 0; k < BG_BOTTLE_CUES && nn > 0; k++) {
+            const uint32_t crc = sndpack_crc32(bg_bottle_cues[k]);
+            for (int i = 0; i < nn; i++)
+                if (names[i].crc == crc) {
+                    idx[found++] = names[i].cue;
+                    break;
+                }
+        }
+        free(names);
+        hle_d3d_bglass_cues(idx, found);
+        hle_audio_cue_hook = hle_d3d_bglass_cue;
+        printf("[broken-glass] on: glass on the street ground; %d of %d bottle-breaking sounds found (fresh glass where a bottle breaks)\n", found,
+               BG_BOTTLE_CUES);
+    }
     if (sound_pack) {   /* DIR/<cue name>.wav replaces that cue's wave (src/sndpack.h) */
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1654,8 +1804,11 @@ int main(int argc, char **argv) {
     if (hle_aidbg_active) hle_d3d_swap_hook = hle_aidbg_swap, hle_aidbg_install();
     /* Experimental: the world updates on every 1/60 s step with a halved time step (hle_sim60.h). */
     int sim60_active = hle_sim60_install(sim60);
+    hle_camshake_install(camera_shake);
     huspeed_sim60 = sim60_active;   /* ModSpeed: a released cap recovers per second, not per update */
     combat_debug_install(combat_debug);
+    hle_fightfx_install();   /* after --combat-debug: with it, its handlers pass the events on */
+    hle_hitimpact_install(hle_d3d_camfx.hit_impact, camera_shake);   /* the title's SetShake: no other hook there */
     /* Diagnostic: game-time snapshots for the rate diff between both world rates (rateprobe.h). */
     if (rate_probe.path[0]) rate_probe_start(&x, &rate_probe, sim60_active);
     /* Start a chosen mission when a profile is loaded; saving off for the session (hle_warp.h). */

@@ -59,6 +59,11 @@ int cd_move_update(CdMove *m, int move, uint32_t step, int on, CdMoveReport *out
 int combat_debug_parse_arg(const char *arg, int *enabled);
 int combat_debug_install(int enabled);
 extern int combat_debug_on;
+/* Listeners of the hooked contact and damage entries (set by --fight-fx, hle_fightfx.c, which would
+ * otherwise hook the same entries): the contact record and whether a held weapon made it; the
+ * damaged human and the amount. Called from the title's threads; NULL = none. */
+extern void (*combat_debug_contact_cb)(uint32_t contact, int weapon);
+extern void (*combat_debug_damage_cb)(uint32_t target, int amount);
 
 /* Volumes for the 3D view, captured at the frame's Swap (combat_debug_snapshot). */
 enum { CD_VOL_HURT, CD_VOL_STRIKE, CD_VOL_WEAPON, CD_VOL_HIT };

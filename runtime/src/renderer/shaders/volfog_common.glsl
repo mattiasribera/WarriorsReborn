@@ -16,7 +16,7 @@ layout(std140, set = 0, binding = 2) uniform Volfog {
     vec4 wall;      // the wall map: x0, y0, 1 / cell, 1 = walls stop the lights
     vec4 wallz;     // z0, zstep, cell, -
     vec4 depth;     // depth_a, depth_b, output width, height
-    vec4 mist;      // the ground's height along up from the camera, the mist's share at the ground (0 none), rain level, -
+    vec4 mist;      // the ground's height along up from the camera, the mist's share at the ground (0 none), rain level, the interior smoke (0 none)
     vec4 lpos[VF_MAX];   // view position, reach
     vec4 lcol[VF_MAX];   // colour x intensity x gain, kind (0 lamp, 1 fire, 2 neon)
 } u;

@@ -3,10 +3,19 @@
 #include <math.h>
 #include <string.h>
 
-int rt_shadows_arg(RtShadowConfig *c, const char *opt) {
+int rt_shadows_arg(RtShadowConfig *c, const char *opt, const char *val) {
     if (!strcmp(opt, "--rt-shadows") || !strcmp(opt, "--no-rt-shadows")) {
         c->on = opt[2] == 'r';
         return 1;
+    }
+    if (!strcmp(opt, "--rt-reflections") || !strcmp(opt, "--no-rt-reflections")) {
+        c->refl = opt[2] == 'r';
+        return 1;
+    }
+    if (!strcmp(opt, "--rt-world-shadows")) {
+        if (!val || (strcmp(val, "on") && strcmp(val, "off"))) return -1;
+        c->world = !strcmp(val, "on");
+        return 2;
     }
     return 0;
 }

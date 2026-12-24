@@ -55,14 +55,6 @@ void add_glyph_pack(std::vector<std::string> &argv, const std::string &dir);
 void add_bench_args(std::vector<std::string> &argv, const std::string &report);
 std::string bench_report_name(const std::string &profile, const std::string &stamp);
 
-/* --no-gpu-vertex-programs for a profile left at gpu_vertex_programs = auto on a T0 card (gpu.tier;
- * integrated graphics are always T0) with FSR off: at full resolution their GPU already limits the
- * frame rate, so the world's vertex programs stay on the CPU. With FSR on the card draws fewer
- * pixels and the GPU path wins (an Intel integrated GPU: 10-15 ms of CPU per frame saved), so nothing is added.
- * Nothing either when argv already has either flag (the profile's on/off or a typed one) or for
- * any other tier (the runtime default, on). */
-void add_auto_gpu_vertex_programs(std::vector<std::string> &argv, const Profile &p, const GpuDetection &gpu);
-
 /* True for the PlayStation button-icon styles (ps-black, ps-white, ps-color). With a glyph packs
  * folder they come from its pack (glyph_pack_dir); without one the runtime paints them itself from
  * the player's own game files (--button-icons ps-*). */

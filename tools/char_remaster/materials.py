@@ -235,7 +235,8 @@ def mouth_island(mouthy, near_mouth, dark, bright_grey):
 
 
 def classify(layout, albedo, legs="denim"):
-    """H x W uint8 material ids (packing.MATERIALS) of an albedo (H x W x 3 float 0..1, the layout's size)."""
+    """H x W uint8 material ids (packing.MATERIALS) of an albedo (H x W x 3 float 0..1, the layout's size).
+    legs: the trousers' material (denim, cotton or leather); bare legs (skirts, shorts) are skin whatever it is."""
     lay = layout
     p = _avg3(albedo.astype(np.float32))
     hue, sat, val = hsv(p)
@@ -311,6 +312,12 @@ def classify(layout, albedo, legs="denim"):
 
     # legs: trousers (denim by default), boots and a near-black belt are leather
     m[legs_m] = ID[legs]
+    # bare legs (skirts, shorts) are skin: a mostly skin-like leg region, not a few tan texels
+    bare = legs_m & (skin_body >= 0.5)
+    bare &= imageops.masked_blur(bare.astype(np.float32), lay.isl, r_skin) > 0.6
+    m[bare] = ID["skin"]
+    if bare.sum() > 0.3 * legs_m.sum():   # what is not bare on those legs is mostly boots and shoes
+        m[legs_m & ~bare & (val < 0.22)] = ID["leather"]
     m[legs_m & lay.joint_mask(FOOT_JOINTS)] = ID["leather"]
     m[legs_m & lay.joint_mask(["bip_sw_pelvis"]) & (val < 0.12)] = ID["leather"]
 

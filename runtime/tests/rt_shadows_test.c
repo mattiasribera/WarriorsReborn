@@ -14,10 +14,259 @@ static int near(float a, float b, float e) { return fabsf(a - b) <= e; }
 static void test_options(void) {
     RtShadowConfig c = RT_SHADOWS_DEFAULTS;
     CHECK(!c.on && c.live, "off by default (live switch on: it only matters with --rt-shadows)");
-    CHECK(rt_shadows_arg(&c, "--lamp-shadows") == 0 && !c.on, "other options are not consumed");
-    CHECK(rt_shadows_arg(&c, "--rt-shadows") == 1 && c.on, "--rt-shadows turns it on");
-    CHECK(rt_shadows_arg(&c, "--no-rt-shadows") == 1 && !c.on, "--no-rt-shadows turns it off");
-    CHECK(rt_shadows_arg(&c, "--rt-shadowsx") == 0 && !c.on, "a longer option is not ours");
+    CHECK(rt_shadows_arg(&c, "--lamp-shadows", "on") == 0 && !c.on, "other options are not consumed");
+    CHECK(rt_shadows_arg(&c, "--rt-shadows", "on") == 1 && c.on, "--rt-shadows turns it on (and takes no value)");
+    CHECK(rt_shadows_arg(&c, "--no-rt-shadows", NULL) == 1 && !c.on, "--no-rt-shadows turns it off");
+    CHECK(rt_shadows_arg(&c, "--rt-shadowsx", NULL) == 0 && !c.on, "a longer option is not ours");
+}
+
+/* --rt-world-shadows on|off: off by default, a value is required. */
+static void test_world_options(void) {
+    RtShadowConfig c = RT_SHADOWS_DEFAULTS;
+    CHECK(!c.world && c.world_live, "world off by default (its live switch on)");
+    CHECK(rt_shadows_arg(&c, "--rt-world-shadows", "on") == 2 && c.world, "--rt-world-shadows on: two arguments, on");
+    CHECK(rt_shadows_arg(&c, "--rt-world-shadows", "off") == 2 && !c.world, "--rt-world-shadows off");
+    CHECK(rt_shadows_arg(&c, "--rt-world-shadows", "yes") < 0 && !c.world, "another value is refused");
+    CHECK(rt_shadows_arg(&c, "--rt-world-shadows", NULL) < 0, "a missing value is refused");
+    CHECK(rt_shadows_arg(&c, "--rt-world-shadowsx", "on") == 0, "a longer option is not ours");
+    CHECK(!c.on, "--rt-world-shadows alone does not turn --rt-shadows on");
+}
+
+/* The world rays' gate: the option, both live switches, ray tracing in the renderer and a camera. */
+static void test_world_gate(void) {
+    RtShadowConfig c = RT_SHADOWS_DEFAULTS;
+    c.world = 1;
+    CHECK(!rt_world_frame(&c, 1, 1), "without --rt-shadows: nothing");
+    c.on = 1;
+    CHECK(rt_world_frame(&c, 1, 1), "--rt-shadows --rt-world-shadows on, renderer, camera: world rays");
+    CHECK(!rt_world_frame(&c, 0, 1), "renderer without ray tracing (in-process, no ray query): nothing");
+    CHECK(!rt_world_frame(&c, 1, 0), "no camera: nothing");
+    c.world_live = 0;
+    CHECK(!rt_world_frame(&c, 1, 1), "xbctl opt rt-world-shadows 0: nothing");
+    c.world_live = 1;
+    c.live = 0;
+    CHECK(!rt_world_frame(&c, 1, 1), "xbctl opt rt-shadows 0: nothing either");
+    c.live = 1;
+    c.world = 0;
+    CHECK(!rt_world_frame(&c, 1, 1), "--rt-world-shadows off: nothing");
+    char line[256];
+    CHECK(!strcmp(rt_world_line(line, sizeof line, 1, RT_ON),
+                  "[rt-shadows] world: on: buildings and scenery cast ray-traced sun and lamp shadows"), "on line: %s", line);
+    CHECK(!strcmp(rt_world_line(line, sizeof line, 1, RT_OFF_32BIT), "[rt-shadows] world: off: --rt-shadows is off; the world shadows stay as they are"),
+          "off line: %s", line);
+    CHECK(rt_world_line(line, sizeof line, 0, RT_ON) == NULL, "not asked: no line");
+}
+
+/* --rt-reflections / --no-rt-reflections (S6): off by default, no value, independent of the others. */
+static void test_refl_options(void) {
+    RtShadowConfig c = RT_SHADOWS_DEFAULTS;
+    CHECK(!c.refl && c.refl_live, "reflections off by default (their live switch on)");
+    CHECK(rt_shadows_arg(&c, "--rt-reflections", NULL) == 1 && c.refl, "--rt-reflections turns them on (one argument)");
+    CHECK(rt_shadows_arg(&c, "--no-rt-reflections", "on") == 1 && !c.refl, "--no-rt-reflections turns them off (the next argument is not taken)");
+    CHECK(rt_shadows_arg(&c, "--rt-reflectionsx", NULL) == 0, "a longer option is not ours");
+    CHECK(rt_shadows_arg(&c, "--rt-reflections", NULL) == 1 && !c.on && !c.world, "--rt-reflections alone turns neither the shadows nor the world on");
+}
+
+/* The game sends the characters and the world for the reflections when: --rt-shadows and
+ * --rt-reflections with both live switches, the renderer traces, the frame reflects (wet ground or
+ * glass) and a camera. */
+static void test_refl_gate(void) {
+    RtShadowConfig c = RT_SHADOWS_DEFAULTS;
+    c.refl = 1;
+    CHECK(!rt_refl_frame(&c, 1, 1, 1), "without --rt-shadows: nothing");
+    c.on = 1;
+    CHECK(rt_refl_frame(&c, 1, 1, 1), "--rt-shadows --rt-reflections, renderer, reflecting frame, camera: rays");
+    CHECK(!rt_refl_frame(&c, 0, 1, 1), "renderer without ray tracing (in-process, no ray query): nothing");
+    CHECK(!rt_refl_frame(&c, 1, 0, 1), "a frame without wet ground or glass: nothing");
+    CHECK(!rt_refl_frame(&c, 1, 1, 0), "no camera: nothing");
+    c.refl_live = 0;
+    CHECK(!rt_refl_frame(&c, 1, 1, 1), "xbctl opt rt-reflections 0: nothing");
+    c.refl_live = 1;
+    c.live = 0;
+    CHECK(!rt_refl_frame(&c, 1, 1, 1), "xbctl opt rt-shadows 0: nothing either");
+    c.live = 1;
+    c.refl = 0;
+    CHECK(!rt_refl_frame(&c, 1, 1, 1), "--no-rt-reflections: nothing");
+    /* the world joins the structure for the reflections even without --rt-world-shadows, but only
+     * --rt-world-shadows lets the shadows' rays test it */
+    CHECK(rt_world_wanted(1, 0) && rt_world_wanted(0, 1) && rt_world_wanted(1, 1) && !rt_world_wanted(0, 0), "world kept for shadows or reflections");
+    CHECK(rt_world_shadow_rays(1, 1) && !rt_world_shadow_rays(1, 0) && !rt_world_shadow_rays(0, 1), "world shadow rays: in the structure and asked for");
+}
+
+/* The renderer's decision and its one log line: unchanged look (and why) without ray queries. */
+static void test_refl_decide(void) {
+    CHECK(rt_refl_decide(0, RT_ON, 1, 1, 1) == RT_REFL_NOT_ASKED, "not asked: off");
+    CHECK(rt_refl_decide(1, RT_ON, 1, 1, 1) == RT_REFL_ON, "everything there: on");
+    CHECK(rt_refl_decide(1, RT_OFF_32BIT, 1, 1, 1) == RT_REFL_OFF_RT, "in-process renderer: off");
+    CHECK(rt_refl_decide(1, RT_OFF_RAY_QUERY, 1, 1, 1) == RT_REFL_OFF_RT, "no ray query (Iris Xe, older AMD): off");
+    CHECK(rt_refl_decide(1, RT_OFF_NOT_ASKED, 1, 1, 1) == RT_REFL_OFF_RT, "without --rt-shadows: off");
+    CHECK(rt_refl_decide(1, RT_ON, 1, 0, 1) == RT_REFL_OFF_WET, "no wet ground pass: off");
+    CHECK(rt_refl_decide(1, RT_ON, 0, 1, 1) == RT_REFL_OFF_SSSR, "classic reflections: off");
+    CHECK(rt_refl_decide(1, RT_ON, 1, 1, 0) == RT_REFL_OFF_SETUP, "the pipeline could not be made: off");
+    CHECK(rt_refl_decide(1, RT_OFF_32BIT, 0, 0, 0) == RT_REFL_OFF_RT, "ray tracing is the first reason");
+    char line[320];
+    CHECK(rt_refl_line(line, sizeof line, RT_REFL_NOT_ASKED, RT_ON, "x") == NULL, "not asked: no line");
+    rt_refl_line(line, sizeof line, RT_REFL_ON, RT_ON, "NVIDIA GeForce RTX 2060");
+    CHECK(!strcmp(line, "[rt-reflections] on: ray-query reflections of the world and the characters in wet ground and glass on NVIDIA GeForce RTX 2060"),
+          "on line: %s", line);
+    rt_refl_line(line, sizeof line, RT_REFL_OFF_RT, RT_OFF_32BIT, "x");
+    CHECK(!strncmp(line, "[rt-reflections] off: ", 22) && strstr(line, "--render-process helper") && strstr(line, "screen-space reflections stay"),
+          "32-bit line: %s", line);
+    rt_refl_line(line, sizeof line, RT_REFL_OFF_RT, RT_OFF_RAY_QUERY, "x");
+    CHECK(strstr(line, "VK_KHR_ray_query") != NULL, "no ray query line names it: %s", line);
+    rt_refl_line(line, sizeof line, RT_REFL_OFF_RT, RT_OFF_NOT_ASKED, "x");
+    CHECK(strstr(line, "--rt-shadows") != NULL, "without --rt-shadows the line says so: %s", line);
+    rt_refl_line(line, sizeof line, RT_REFL_OFF_SSSR, RT_ON, "x");
+    CHECK(strstr(line, "--reflections sssr") != NULL, "classic: names the option: %s", line);
+    rt_refl_line(line, sizeof line, RT_REFL_OFF_WET, RT_ON, "x");
+    CHECK(strstr(line, "--rain-hd") != NULL && strstr(line, "--damp-streets") != NULL, "no wet pass: names what makes one: %s", line);
+    rt_refl_line(line, 10, RT_REFL_ON, RT_ON, "x");
+    CHECK(strlen(line) == 9, "truncated, terminated");
+}
+
+/* The hybrid: the screen-space hit where it is trusted, the ray's hit for the rest; and the ray's
+ * fade with distance and roughness. */
+static void test_refl_blend(void) {
+    const float s[3] = {1, 0, 0}, r[3] = {0, 0, 1};
+    float o[3];
+    float a = rt_refl_blend(s, 1.0f, r, 1.0f, o);
+    CHECK(near(a, 1, 1e-6f) && near(o[0], 1, 1e-6f) && near(o[2], 0, 1e-6f), "a sure screen hit wins: %f (%f %f %f)", a, o[0], o[1], o[2]);
+    a = rt_refl_blend(s, 0.0f, r, 1.0f, o);
+    CHECK(near(a, 1, 1e-6f) && near(o[0], 0, 1e-6f) && near(o[2], 1, 1e-6f), "a screen miss takes the ray's: %f", a);
+    a = rt_refl_blend(s, 0.0f, r, 0.0f, o);
+    CHECK(a == 0 && o[0] == 0 && o[1] == 0 && o[2] == 0, "both miss: nothing");
+    a = rt_refl_blend(s, 0.5f, r, 1.0f, o);
+    CHECK(near(a, 1, 1e-6f) && near(o[0], 0.5f, 1e-6f) && near(o[2], 0.5f, 1e-6f), "half and half: %f %f", o[0], o[2]);
+    a = rt_refl_blend(s, 0.5f, r, 0.5f, o);
+    CHECK(near(a, 0.75f, 1e-6f) && near(o[0] * a, 0.5f, 1e-6f) && near(o[2] * a, 0.25f, 1e-6f), "weights: a %f", a);
+    /* fade */
+    CHECK(near(rt_refl_fade(0, RT_REFL_REACH, 0), 1, 1e-6f), "at the surface: whole");
+    CHECK(rt_refl_fade(RT_REFL_REACH, RT_REFL_REACH, 0) == 0, "at the reach: gone");
+    CHECK(rt_refl_fade(RT_REFL_REACH * 0.5f, RT_REFL_REACH, 0) > 0.99f, "half the reach on a mirror: whole");
+    CHECK(rt_refl_fade(10, RT_REFL_REACH, 0.3f) < rt_refl_fade(10, RT_REFL_REACH, 0.02f), "rougher fades sooner");
+    CHECK(rt_refl_fade(20, RT_REFL_REACH, 0.1f) < rt_refl_fade(5, RT_REFL_REACH, 0.1f), "farther fades more");
+    /* a hit counts as seen on screen when the screen's depth there is the hit's (within its tolerance) */
+    CHECK(rt_refl_seen(10.0f, 10.1f) && !rt_refl_seen(10.0f, 6.0f) && !rt_refl_seen(10.0f, 14.0f), "seen: the same depth only");
+    CHECK(rt_refl_seen(40.0f, 41.5f), "farther: a wider tolerance");
+}
+
+/* A box of 12 triangles over 8 vertices at offset o (its first index is vertex 0, its last vertex 7). */
+static const uint32_t box_idx[36] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 0, 3, 7, 0, 7, 4};
+static void box(float o[3], float pos[24]) {
+    for (int k = 0; k < 8; k++) {
+        pos[3 * k] = o[0] + ((k & 1) ^ ((k >> 1) & 1) ? 1.0f : 0.0f);
+        pos[3 * k + 1] = o[1] + ((k >> 1) & 1 ? 1.0f : 0.0f);
+        pos[3 * k + 2] = o[2] + (k >> 2 ? 1.0f : 0.0f);
+    }
+}
+/* One frame's sighting of the box at o: what the cache says, joining it when asked. */
+static int see_box(RtWorldCache *c, float o[3]) {
+    float pos[24];
+    box(o, pos);
+    const uint64_t key = rt_world_key(box_idx, 36);
+    const int r = rt_world_seen(c, key, pos, pos + 21, 12);
+    if (r == RT_WORLD_JOIN) CHECK(rt_world_join(c, key, pos, pos + 21, pos, 8, box_idx, 36) == 0, "the join fits");
+    return r;
+}
+
+/* The world structure's cache: a static mesh joins after RT_WORLD_STABLE frames at the same place
+ * and stays (not rebuilt every frame); a level change empties it; a mesh fully in view but no
+ * longer drawn leaves; the triangle budget refuses what does not fit; rebuilds are spaced. */
+static void camera(float m[4][4]);
+static void test_world_cache(void) {
+    float m[4][4];
+    camera(m);   /* at (2, -5, 1.6) looking along +y */
+    RtWorldCache c;
+    rt_world_init(&c, 1000);
+    CHECK(rt_world_level(&c, 7) == 1 && !rt_world_should_build(&c), "the first level: empty, nothing to build");
+    CHECK(rt_world_key(box_idx, 36) == rt_world_key(box_idx, 36) && rt_world_key(box_idx, 36) != rt_world_key(box_idx, 33),
+          "the key follows the indices");
+    float a[3] = {1, 10, 0};
+    for (int f = 1; f < RT_WORLD_STABLE; f++) {
+        CHECK(see_box(&c, a) == RT_WORLD_WAIT, "frame %d: a candidate waits", f);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(see_box(&c, a) == RT_WORLD_JOIN, "frame %d: it joins", RT_WORLD_STABLE);
+    rt_world_end_frame(&c, m);
+    CHECK(c.tris == 12 && c.nv == 8 && c.members == 1, "one member of 12 triangles: %u %u %u", c.tris, c.nv, c.members);
+    CHECK(rt_world_should_build(&c), "a new member: build");
+    float pos[24];
+    uint32_t idx[36];
+    CHECK(rt_world_gather(&c, pos, idx) == 12 && idx[35] == 4 && near(pos[0], 1, 1e-6f) && near(pos[1], 10, 1e-6f), "the gathered geometry");
+    rt_world_built(&c, 1);
+    CHECK(!rt_world_should_build(&c), "built: nothing to do");
+    /* drawn again with clip -> world noise: the same member, no rebuild */
+    for (int f = 0; f < 3 * RT_WORLD_GONE; f++) {
+        float n[3] = {a[0] + 0.01f * (f & 1), a[1] - 0.01f, a[2]};
+        CHECK(see_box(&c, n) == RT_WORLD_KNOWN, "frame %d: known (noise)", f);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(!rt_world_should_build(&c) && c.members == 1, "a static mesh is not rebuilt");
+    /* the same mesh elsewhere is another one: it waits, joins, and the rebuild waits RT_WORLD_REBUILD_GAP frames after the last */
+    float b[3] = {6, 12, 0};
+    rt_world_built(&c, 1);
+    int joined_at = -1, build_at = -1;
+    for (int f = 0; f < RT_WORLD_STABLE + RT_WORLD_REBUILD_GAP + 2; f++) {
+        CHECK(see_box(&c, a) == RT_WORLD_KNOWN, "frame %d: the first box stays known", f);
+        if (see_box(&c, b) == RT_WORLD_JOIN) joined_at = f;
+        if (build_at < 0 && rt_world_should_build(&c)) build_at = f;
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(joined_at == RT_WORLD_STABLE - 1 && c.members == 2, "the copy joined at %d", joined_at);
+    CHECK(build_at == RT_WORLD_REBUILD_GAP, "its rebuild waited for the gap: %d", build_at);
+    rt_world_built(&c, 1);
+    /* the second box is no longer drawn: fully in view, it leaves after RT_WORLD_GONE frames */
+    int gone_at = -1;
+    for (int f = 0; f < RT_WORLD_GONE + 2; f++) {
+        see_box(&c, a);
+        rt_world_end_frame(&c, m);
+        if (gone_at < 0 && c.members == 1) gone_at = f;
+    }
+    CHECK(gone_at == RT_WORLD_GONE - 1 && c.tris == 12, "gone after %d frames in view without a draw", gone_at);
+    /* out of view (behind the camera), a member stays however long it is not drawn */
+    float behind[3] = {2, -20, 0};
+    for (int f = 0; f < RT_WORLD_STABLE; f++) {
+        see_box(&c, a);
+        see_box(&c, behind);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(c.members == 2, "the box behind the camera joined");
+    for (int f = 0; f < 5 * RT_WORLD_GONE; f++) {
+        see_box(&c, a);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(c.members == 2, "out of view: kept (it still casts into the view)");
+    /* a failed build: no more builds on this level, the cache keeps its members */
+    rt_world_built(&c, 0);
+    float d[3] = {-3, 15, 0};
+    for (int f = 0; f < RT_WORLD_STABLE + RT_WORLD_REBUILD_GAP; f++) {
+        see_box(&c, d);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(c.failed && !rt_world_should_build(&c), "after a failed build: no retry on this level");
+    /* a level change empties it and allows builds again */
+    CHECK(rt_world_level(&c, 7) == 0 && c.members == 3, "the same level: kept");
+    CHECK(rt_world_level(&c, 8) == 1 && c.members == 0 && c.tris == 0 && !c.failed, "a new level: emptied");
+    CHECK(see_box(&c, a) == RT_WORLD_WAIT, "a former member waits again");
+    rt_world_free(&c);
+    /* the budget: a mesh past the triangle cap is refused and counted */
+    rt_world_init(&c, 20);
+    rt_world_level(&c, 1);
+    for (int f = 0; f < RT_WORLD_STABLE; f++) {
+        see_box(&c, a);
+        rt_world_end_frame(&c, m);
+    }
+    float pos2[24];
+    box(b, pos2);
+    const uint64_t key = rt_world_key(box_idx, 36);
+    int r = RT_WORLD_WAIT;
+    for (int f = 0; f < RT_WORLD_STABLE && r == RT_WORLD_WAIT; f++) {
+        r = rt_world_seen(&c, key, pos2, pos2 + 21, 12);
+        rt_world_end_frame(&c, m);
+    }
+    CHECK(r == RT_WORLD_FULL && c.members == 1 && c.refused == 1, "over the budget: refused (%d, %u members)", r, c.members);
+    CHECK(rt_world_join(&c, key, pos2, pos2 + 21, pos2, 8, box_idx, 36) < 0 && c.members == 1, "a join past the budget is refused");
+    rt_world_free(&c);
 }
 
 static RtCaps all_caps(void) {
@@ -229,6 +478,13 @@ static void test_jitter(void) {
 
 int main(void) {
     test_options();
+    test_world_options();
+    test_world_gate();
+    test_world_cache();
+    test_refl_options();
+    test_refl_gate();
+    test_refl_decide();
+    test_refl_blend();
     test_decide();
     test_frame_gate();
     test_lamps();

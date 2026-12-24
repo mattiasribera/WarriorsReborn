@@ -21,6 +21,7 @@
 #include <sched.h>
 #include <pwd.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
@@ -349,6 +350,41 @@ void thread_join(Thread &t) {
 
 void thread_yield() { SwitchToThread(); }
 
+void sleep_ms(unsigned ms) { Sleep(ms); }
+
+bool shift_key_held() { return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0; }
+
+std::string game_lock_name() { return "Local\\WarriorsRebornGame"; }
+
+bool game_lock_taken(const std::string &name) {
+    if (name.empty()) return false;
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, wide(name).c_str());
+    if (h) CloseHandle(h);
+    return h != nullptr;
+}
+
+bool game_lock_acquire(GameLock &l, const std::string &name) {
+    if (name.empty() || l.handle) return false;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};   /* inherited by the next child_spawn */
+    HANDLE h = CreateMutexW(&sa, FALSE, wide(name).c_str());
+    if (!h) return false;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        return false;
+    }
+    l.handle = h;
+    return true;
+}
+
+void game_lock_keep_private(GameLock &l) {
+    if (l.handle) SetHandleInformation((HANDLE)l.handle, HANDLE_FLAG_INHERIT, 0);
+}
+
+void game_lock_release(GameLock &l) {
+    if (l.handle) CloseHandle((HANDLE)l.handle);
+    l.handle = nullptr;
+}
+
 #else
 static const char SEP = '/';
 
@@ -634,6 +670,47 @@ void thread_join(Thread &t) {
 }
 
 void thread_yield() { sched_yield(); }
+
+void sleep_ms(unsigned ms) { usleep(ms * 1000u); }
+
+/* No window yet, so no keyboard to ask: --show-launcher opens the launcher on Linux. */
+bool shift_key_held() { return false; }
+
+std::string game_lock_name() {
+    std::string dir = user_data_dir();
+    if (dir.empty() || !make_dirs(dir)) return "";
+    return path_join(dir, "game.lock");
+}
+
+bool game_lock_taken(const std::string &name) {
+    if (name.empty()) return false;
+    int fd = open(name.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    const bool taken = flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    close(fd);   /* also lets go of the lock when it was free */
+    return taken;
+}
+
+bool game_lock_acquire(GameLock &l, const std::string &name) {
+    if (name.empty() || l.fd >= 0) return false;
+    int fd = open(name.c_str(), O_RDWR | O_CREAT, 0644);   /* no O_CLOEXEC: the next child_spawn inherits it */
+    if (fd < 0) return false;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return false;
+    }
+    l.fd = fd;
+    return true;
+}
+
+void game_lock_keep_private(GameLock &l) {
+    if (l.fd >= 0) fcntl(l.fd, F_SETFD, FD_CLOEXEC);
+}
+
+void game_lock_release(GameLock &l) {
+    if (l.fd >= 0) close(l.fd);
+    l.fd = -1;
+}
 
 static const char ZENITY[] = "/usr/bin/zenity";
 

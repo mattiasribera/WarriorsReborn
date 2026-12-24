@@ -137,6 +137,7 @@ std::vector<std::string> build_argv(const Profile &p) {
     if (p.dynres && p.taa_upscale != "off") a.push_back("--dynres"), a.push_back("auto");   /* it varies the temporal upscaling's size */
     if (p.vrs) a.push_back("--vrs"), a.push_back("auto");   /* off on GPUs without it */
     if (p.saturation >= 0 && p.saturation != 1) a.push_back("--saturation"), a.push_back(format_float(p.saturation));
+    if (p.camera_shake >= 0 && p.camera_shake != 1) a.push_back("--camera-shake"), a.push_back(format_float(p.camera_shake));
     opt_str(a, "--hdr", p.hdr, "off");
     if (p.hdr != "off" && p.hdr_peak > 0 && p.hdr_peak != 1000) opt_int(a, "--hdr-peak", p.hdr_peak, 0);
     if (p.hdr != "off" && p.hdr_paper_white > 0 && p.hdr_paper_white != 200) opt_int(a, "--hdr-paper-white", p.hdr_paper_white, 0);
@@ -150,6 +151,8 @@ std::vector<std::string> build_argv(const Profile &p) {
     opt_flag(a, "--rain-hd", p.rain_hd);
     if (p.rain_hd) opt_flag(a, "--rain-hd-puddles", p.rain_puddles);
     if (p.rain_hd) opt_flag(a, "--wet-light-streaks", p.wet_light_streaks);
+    if (p.rain_hd) opt_flag(a, "--rain-water", p.rain_water);
+    if (p.rain_hd && p.rain_puddles) opt_flag(a, "--wet-footprints", p.wet_footprints);
     if (p.rain_hd) opt_flag(a, "--materials", p.materials);
     opt_flag(a, "--damp-streets", p.damp_streets);
     if ((p.rain_hd || p.damp_streets) && p.reflections == "sssr") opt_str(a, "--reflections", p.reflections, "classic");   /* classic: the default, unknown: left out */
@@ -164,6 +167,7 @@ std::vector<std::string> build_argv(const Profile &p) {
     opt_flag(a, "--contact-shadows", p.contact_shadows);
     opt_flag(a, "--lamp-lights", p.lamp_lights);
     if (p.lamp_lights) opt_float(a, "--lamp-lights-strength", p.lamp_lights_strength);
+    opt_flag(a, "--lamp-flicker", p.lamp_flicker);
     opt_flag(a, "--neon-glow", p.neon_glow);
     if (p.neon_glow) opt_float(a, "--neon-glow-strength", p.neon_glow_strength);
     if (p.neon_glow) opt_flag(a, "--neon-reflections", p.neon_reflections);
@@ -172,6 +176,8 @@ std::vector<std::string> build_argv(const Profile &p) {
     if (p.char_lighting) opt_flag(a, "--skin", p.skin); /* likewise */
     if (p.char_lighting) opt_flag(a, "--eyes", p.eyes); /* likewise */
     if (p.char_lighting) opt_flag(a, "--cloth", p.cloth); /* likewise */
+    if (p.char_lighting) opt_flag(a, "--wet-chars", p.wet_chars); /* likewise */
+    if (p.char_lighting && p.skin) opt_flag(a, "--fight-sweat", p.fight_sweat); /* likewise, on the skin texels */
     if (p.char_lighting && p.char_pbr) {   /* its maps pack and --normal-maps: add_char_maps_pack at launch */
         a.push_back("--char-pbr");
         if (p.char_hair) a.insert(a.end(), {"--char-hair", "--char-hair-shells", CHAR_HAIR_SHELLS});
@@ -181,6 +187,12 @@ std::vector<std::string> build_argv(const Profile &p) {
     opt_flag(a, "--dry-highlights", p.dry_highlights);
     opt_flag(a, "--parallax", p.parallax);
     opt_flag(a, "--fire-light", p.fire_light);
+    opt_flag(a, "--fight-fx", p.fight_fx);
+    opt_flag(a, "--hit-impact", p.hit_impact);
+    opt_flag(a, "--lens-flares", p.lens_flares);
+    opt_flag(a, "--fire-smoke", p.fire_smoke);
+    opt_flag(a, "--fresh-paint", p.fresh_paint);
+    opt_flag(a, "--broken-glass", p.broken_glass);
     opt_flag(a, "--level-lights", p.level_lights);
     if (p.level_lights && p.level_lights_cheap) {
         a.push_back("--level-lights-max");
@@ -188,11 +200,17 @@ std::vector<std::string> build_argv(const Profile &p) {
     }
     opt_flag(a, "--lamp-shadows", p.lamp_shadows);
     if (p.lamp_shadows && p.render64) opt_flag(a, "--rt-shadows", p.rt_shadows); /* rays replace their march, 64-bit helper only */
+    if (rt_reflections_used(p)) a.push_back("--rt-reflections"); /* the wet ground's and the glass's SSSR rays continue as ray queries */
+    if (p.lamp_shadows && p.render64 && p.rt_shadows && p.rt_world_shadows) {
+        a.push_back("--rt-world-shadows"); /* buildings and scenery join the rays */
+        a.push_back("on");
+    }
     opt_flag(a, "--world-shadows", p.world_shadows);
     if (p.world_shadows && p.world_shadows_low) {
         a.push_back("--world-shadows-size");
         a.push_back("1024");
     }
+    if (p.lamp_shadows || p.world_shadows) opt_flag(a, "--shadow-pcss", p.shadow_pcss);   /* the soft edge of those two */
     opt_flag(a, "--light-shafts", p.light_shafts);
     if (p.light_shafts) opt_flag(a, "--light-shafts-cheap", p.light_shafts_cheap);
     opt_flag(a, "--volfog", p.volfog);
@@ -200,6 +218,7 @@ std::vector<std::string> build_argv(const Profile &p) {
         a.push_back("--volfog-quality");
         a.push_back(p.volfog_quality == "low" || p.volfog_quality == "medium" ? p.volfog_quality : "high");
     }
+    if (p.volfog) opt_flag(a, "--interior-smoke", p.interior_smoke);
     opt_flag(a, "--soft-particles", p.soft_particles);
     opt_flag(a, "--fps-overlay", p.fps_overlay);
     if (p.fps_overlay && fps_overlay_mask(p) != (FPS_OVERLAY_FPS | FPS_OVERLAY_MS)) {   /* fps + ms: the runtime's default */
@@ -215,7 +234,9 @@ std::vector<std::string> build_argv(const Profile &p) {
     opt_flag(a, "--filmic", p.filmic);
     opt_flag(a, "--auto-exposure", p.auto_exposure);
     opt_flag(a, "--cutscene-dof", p.cutscene_dof);
+    opt_flag(a, "--motion-blur", p.motion_blur);
     opt_flag(a, "--sky-hd", p.sky_hd);
+    opt_flag(a, "--skyline-3d", p.sky_hd && p.skyline_3d);   /* needs the enhanced sky */
     opt_flag(a, "--no-sharp-fonts", !p.sharp_fonts);
     opt_flag(a, "--sharp-faces", p.sharp_faces);
     opt_flag(a, "--sharp-faces-over-pack", p.sharp_faces_over_pack && sharp_faces_over_pack_offered(p));
@@ -365,13 +386,6 @@ void add_glyph_pack(std::vector<std::string> &argv, const std::string &dir) {
         }
     if (packs >= RUNTIME_MAX_TEXTURE_PACKS) return;
     argv.insert(argv.begin() + (long)first, {"--texture-pack", dir}); /* first: the first match wins */
-}
-
-void add_auto_gpu_vertex_programs(std::vector<std::string> &argv, const Profile &p, const GpuDetection &gpu) {
-    if (p.gpu_vertex_programs == "on" || p.gpu_vertex_programs == "off" || gpu.tier != "t0" || p.fsr != "off" || p.taa_upscale != "off") return;
-    for (const std::string &x : argv)
-        if (x == "--gpu-vertex-programs" || x == "--no-gpu-vertex-programs") return;
-    argv.push_back("--no-gpu-vertex-programs");
 }
 
 std::vector<std::string> pad_slot_args(const std::vector<ControllerPref> &controllers) {

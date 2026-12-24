@@ -18,6 +18,9 @@ const float EXT_MIX = 0.05;   // VOLFOG_EXTINCTION_MIX
 // kept: up to S_KNEE exactly as before, above it K + (S_CAP - K) x (1 - e^(-(S - K) / (S_CAP - K))), so a
 // dense, bright glow tends to S_CAP instead of white and the air never veils the frame.
 const float S_KNEE = 0.15, S_CAP = 0.3;   // VOLFOG_ADD_KNEE, VOLFOG_ADD_CAP
+// --interior-smoke (u.mist.w, its density; 0 none: the caps as before): indoors the beams in the haze
+// are the point, so the knee and cap rise with the smoke (at 0.06 per unit: 0.3 and 0.54).
+const vec2 SMOKE_CAP_GAIN = vec2(2.5, 4.0);   // knee, cap per unit of smoke density
 
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
@@ -33,6 +36,7 @@ void main() {
     float m = max(v.r, max(v.g, v.b));
     if (m < 1.0 / 1024.0 && t > 0.998) discard;
     vec3 add = v.rgb;
-    if (m > S_KNEE) add *= (S_KNEE + (S_CAP - S_KNEE) * (1.0 - exp(-(m - S_KNEE) / (S_CAP - S_KNEE)))) / m;
+    float knee = S_KNEE + SMOKE_CAP_GAIN.x * u.mist.w, cap = S_CAP + SMOKE_CAP_GAIN.y * u.mist.w;
+    if (m > knee) add *= (knee + (cap - knee) * (1.0 - exp(-(m - knee) / (cap - knee)))) / m;
     o = vec4(add + (ign(vec2(p)) - 0.5) / 255.0, t);
 }

@@ -301,6 +301,7 @@ There are 20, in the repository and in the release zip.
 | `91-own-crate` | `own-crate` | "A crate of our own" / "Una caja propia": the example of a mod's [own assets](#your-own-assets). A 0.6 m wooden crate stands in the hideout beside where the hub starts (x -184.2, y 95.0), solid to walk into, and knocks when placed and when the player walks into it. Its mesh is `own/crate.glb` (made by `tools/mod_examples/make_crate_glb.py`, Python standard library, deterministic: the same bytes on every run), drawn instead of a sheet of paper (`dyn_s_paper_list`) at the one point `crate.lua` gives its placed group; its wood texture is painted by `assets.ini` (`canvas` + two `place = wood` fills), its collision is the .glb's `collision` box (`[collision]`, level95) and the knock is synthesised (`[sound knock]`, two `synth` lines). Nothing in it comes from the game. Needs mods version 1.7. |
 | `92-radar-colors` | `radar-colors` | "Gang colours on the radar" / "Colores de pandilla en el radar": enemy dots take their gang's colour, transit cops are bright green and riot cops dark grey, through `ModRadarColor`. See [Gang colours on the radar](#gang-colours-on-the-radar-92-radar-colors-id-radar-colors). |
 | `93-new-bloods` | `new-bloods` | "New Bloods: Jones, Malcolm and Lynx" / "Nuevos Warriors: Jones, Malcolm y Lynx": the three Warriors the game names but never shows hang out in the hideout in place of the repeated New Bloods and walk the Coney streets with the roaming Warriors. Cutscenes are not changed. See [New Bloods](#new-bloods-93-new-bloods-id-new-bloods). |
+| `94-conquest` | `conquest` | "Territory conquest" / "Conquista de territorio" (milestone 0, spike): a walk-up prompt on the Coney streets next to the hideout door loads Tremont (`level2`) and a prompt where you start there loads the hub again; the visit is counted per save profile (`ModSave` `visits.2`). See [Territory conquest](#territory-conquest-94-conquest-id-conquest). |
 | `95-jukebox` | `jukebox` | "Jukebox" / "Radio": a walk-up prompt a few steps south of the hideout's boom box opens an album-style list of the game's radio songs with the cover art read from your own game; each song plays as soon as the selection rests on it, A keeps it on the radio while you stay in the hideout (remembered with `ModSave`), "Shuffle" plays them all at random, "The game's radio" gives the game's own back. See [Jukebox](#jukebox-95-jukebox-id-jukebox). |
 | `96-cowboy-hat` | `cowboy-hat` | "Cowboy keeps his hat" / "Cowboy no pierde su sombrero": Cowboy's hat stays on his head in every fight (in the original game it flies off when he takes a beating). `boot` only, through the game's own `HuSetKeepHat`. |
 | `97-no-combo-slowmo` | `no-combo-slowmo` | "No combo slow motion" / "Sin cámara lenta en combos": in single player the fight combos that slow the whole fight down (X+A, A, A and others, most of all with Rage on) play at full speed, as in co-op. `boot` only, through `ModComboSlowMo` (min_runtime 1.10). |
@@ -1659,6 +1660,26 @@ function MyMod.Poll()
   elseif state == "chosen" and i == 1 then ModMusicPlay(nil) end
 end
 ```
+
+## Territory conquest (`94-conquest`, id `conquest`)
+
+"Territory conquest" / "Conquista de territorio". Milestone 0 of a mode that links the free-roam hub with
+the district levels: only the way there and back, no turf rules yet. Off by default; `saves = no`.
+
+- **Why not one merged world.** Every level is its own Lua state and only one is resident; free roam
+  exists only in `level95`. A district is entered by loading its level, the way the hideout's Rumble
+  menu and `75-sparring` do: `SetCheckPoint(1)` (the hub's checkpoint) and `MenuLoadLevel("levelNN")`.
+- **Go.** `coney.lua` (`after.level95_coney`) adds a walk-up prompt 4 m from the hideout door
+  (`FlagPos(fClubenter[1])`): "Conquest: Tremont / press (Y) to go to Tremont" ("Conquista: Tremont /
+  pulsa (Y) para ir a Tremont"). Pressing it calls `Conquest.Go(2)`: `ModKeep("zone", "2")`, then the load
+  of `level2`.
+- **Back.** `turf.lua` (`after.level2`) adds the second prompt where the player starts ("Back to Coney" /
+  "Volver a Coney"); it calls `SetCheckPoint(1)` and `MenuLoadLevel("level95")`, not `runNextMission` (that
+  is the story's "mission finished" path). In the hub, `Conquest.Arrived()` reads `ModKept("zone")`,
+  counts the visit with `ModSave("visits.2")` and forgets the zone.
+- `level2` is story mission 5 (`--warp 5`, "Look around Tremont for Orphans"), chapter 1 (`level2_clinic`):
+  it is not a free-roam state, the mission's own objectives run. Files: `conquest.lua` (`boot`: table,
+  texts, `Go`, `Leave`, `Arrived`), `coney.lua`, `turf.lua`.
 
 ## Jukebox (`95-jukebox`, id `jukebox`)
 

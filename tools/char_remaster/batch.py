@@ -2,7 +2,7 @@
 locally from the player's own files.
 
   python3 -m char_remaster batch --models extracted/models --pack <data>/texpack-v4 \\
-      --pack-out <data>/char-maps-all [--size 2048] [--jobs 4] [--select HASH|MODEL,...] [--masters DIR]
+      --pack-out <data>/char-maps-all [--size 2048] [--jobs 4] [--select HASH|MODEL,...] [--no-hair] [--masters DIR]
 
 The skins come from tools/model_extract's skin index (<models>/skins/index.json: every character
 model's .glb and the runtime hash of each skin it wears). One job per skin hash (a skin worn by
@@ -100,7 +100,8 @@ def _work(args):
     try:
         masters = os.path.join(opts["masters"], job["hash"]) if opts["masters"] else None
         st = cli.build_skin(job["glb"], job["albedo"], job["hash"], opts["out"], masters=masters,
-                            contract="pbr", size=opts["size"], pngraw=opts["pngraw"], seed=opts["seed"])
+                            contract="pbr", size=opts["size"], pngraw=opts["pngraw"], seed=opts["seed"],
+                            with_hair=opts["hair"])
         hs = st.get("hair", {})
         rec.update(status="built", size=st["size"], hair_percent=hs.get("hair_percent", 0.0),
                    has_hair=hs.get("has_hair", False), scalp=hs.get("scalp", 0.0), beard=hs.get("beard", 0.0),
@@ -136,6 +137,8 @@ def build_parser():
     p.add_argument("--force", action="store_true", help="rebuild up-to-date skins")
     p.add_argument("--keep-free-gb", type=int, default=30, help="stop if the output would leave less free (default 30)")
     p.add_argument("--dry-run", action="store_true", help="plan and check disk space only")
+    p.add_argument("--no-hair", action="store_true",
+                   help="skip the hair data (_h): the lighting maps (_n, _s) only, about twice as fast, ~40%% smaller")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--pngraw", help="pngraw helper path (default runtime/build/pngraw)")
     return p
@@ -159,7 +162,7 @@ def main(argv=None):
     src = _sources()
     todo = []
     for j in jobs:
-        outs = [os.path.join(args.pack_out, "%s_%s.png" % (j["hash"], s)) for s in SUFFIXES]
+        outs = [os.path.join(args.pack_out, "%s_%s.png" % (j["hash"], s)) for s in SUFFIXES[:2 if args.no_hair else 3]]
         if not args.force and up_to_date(outs, [j["albedo"], j["glb"]] + src):
             records.setdefault(j["hash"], {"hash": j["hash"], "model": j["model"]})["status"] = "skipped"
             continue
@@ -175,7 +178,8 @@ def main(argv=None):
     if args.dry_run:
         return 0
     open(os.path.join(args.pack_out, "specular-pbr"), "a").close()
-    opts = {"out": args.pack_out, "masters": args.masters, "size": args.size, "pngraw": args.pngraw, "seed": args.seed}
+    opts = {"out": args.pack_out, "masters": args.masters, "size": args.size, "pngraw": args.pngraw, "seed": args.seed,
+            "hair": not args.no_hair}
     t0 = time.time()
     done = 0
     ctx = multiprocessing.get_context("spawn")

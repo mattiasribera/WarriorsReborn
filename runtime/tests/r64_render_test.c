@@ -11,12 +11,18 @@
  *      read back (--renderer-hashes) are the in-process ones;
  *   2b. temporal upscaling configured: renderer_taa_upscale (a LATE query) asked right after renderer_init, before
  *      any frame was acknowledged, answers as in-process (--dynres starts there: hle_d3d.c dynres_start);
+ *   2c. --tri-check over the device's vertices: GPU-skinned draws, one of them with an
+ *      exploded vertex, through the interpreter and a translated pipeline: in-process the renderer's vertex check sees
+ *      the spike; through the helper the helper checks its device's vertices and the hits come back in its acks
+ *      (tri_check_remote) with the same tag, path and worst vertex;
  *   4. the helper killed mid-stream: one FAULT line, every later call returns at once, the helper is reaped.
  * Exits 77 (skip) when this machine has no Vulkan device or the helper cannot start (no x86_64 SDL2). */
 #define _GNU_SOURCE
 #include "../src/render_rec.h"
 #include "../src/render_ipc.h"
 #include "../src/render_wire.h"
+#include "../src/gpu_skin.h"
+#include "../src/tri_check.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +109,113 @@ static int frame(int f, uint32_t *out, uint32_t *handles) {
     }
     return out ? renderer_end(out, W * 4) : renderer_present();
 }
+/* 2c: two GPU-skinned draws of a TC_GRID x TC_GRID grid through "mov oPos, v0", tagged before each draw; the second
+ * one has vertex TC_SPIKE TC_SPIKE_Y up (a spike out of the mesh). The first half of the frames runs through the
+ * interpreter, the second through a translated pipeline (RendererConfig.no_vsh_native, one renderer_init each). */
+#define TC_GRID 6
+#define TC_NV (TC_GRID * TC_GRID)
+#define TC_FRAMES 4
+#define TC_SPIKE 14
+#define TC_SPIKE_Y 1e7f
+#define TC_TAG_GOOD 0x10001u
+#define TC_TAG_BAD 0x10002u
+static void configure_skin(int native) {
+    RendererConfig c;
+    memset(&c, 0, sizeof c);
+    c.samples = 1;
+    c.frames_in_flight = 2;
+    c.no_pipeline_cache = 1;
+    c.gpu_skin = 1;
+    c.no_vsh_native = !native;
+    renderer_configure(&c);
+}
+static int skin_frame(uint32_t *out) {
+    static VshProgram p;
+    static uint32_t words[VSH_MAX_INSTRUCTIONS][4];
+    static float consts[VSH_NCONST][4], data[2][TC_NV][4];
+    static uint32_t idx[(TC_GRID - 1) * (TC_GRID - 1) * 6];
+    static const GeomLayout L = {{{0, 0, GEOM_FLOAT4, 0}}, 1, {16, 0, 0, 0}};
+    memset(&p, 0, sizeof p);
+    VshIns *x = &p.ins[p.n++];   /* mov oPos, v0 */
+    x->mac = 1;
+    x->a.mux = 2;
+    for (int k = 0; k < 4; k++) x->a.swz[k] = (uint8_t)k;
+    x->o_reg = 1, x->o_addr = 0, x->o_mask = 15;
+    gsk_pack_program(&p, words);
+    uint32_t ni = 0;
+    for (int i = 0; i < TC_NV; i++)
+        for (int d = 0; d < 2; d++) {
+            data[d][i][0] = -0.5f + 0.2f * (float)(i % TC_GRID);
+            data[d][i][1] = -0.5f + 0.2f * (float)(i / TC_GRID);
+            data[d][i][2] = 0.5f;
+            data[d][i][3] = 1.0f;
+        }
+    data[1][TC_SPIKE][1] = TC_SPIKE_Y;
+    for (uint32_t j = 0; j + 1 < TC_GRID; j++)
+        for (uint32_t i = 0; i + 1 < TC_GRID; i++) {
+            const uint32_t a = j * TC_GRID + i, q[6] = {a, a + 1, a + TC_GRID, a + 1, a + TC_GRID + 1, a + TC_GRID};
+            memcpy(idx + ni, q, sizeof q);
+            ni += 6;
+        }
+    const RViewport full = {0, 0, W, H, 0, 1};
+    renderer_set_vertex_check_frame(1);
+    renderer_begin(NULL, 0);
+    renderer_clear(RENDERER_CLEAR_COLOR | RENDERER_CLEAR_DEPTH, 0, 1.0f);
+    for (int d = 0; d < 2; d++) {
+        GskJob j;
+        memset(&j, 0, sizeof j);
+        gsk_job_layout(&j, &L);
+        j.nins = p.n;
+        j.nv = TC_NV;
+        j.stride[0] = 16;
+        j.fog_mode = GSK_FOG_OFF;
+        for (int k = 0; k < 8; k++) j.tscale[k] = 1.0f;
+        renderer_set_draw_tag(d ? TC_TAG_BAD : TC_TAG_GOOD);
+        /* its result is not checked: through the helper the draw does not wait for it (render_rec.c skin_ask: -1) */
+        renderer_draw_skinned(&full, 0, &j, (const uint32_t (*)[4])words, (const float (*)[4])consts, (const uint8_t *)data[d], sizeof data[d], idx,
+                              ni, NULL);
+    }
+    return renderer_end(out, W * 4);
+}
+/* The in-process vertex check (as hle_d3d.c's tri_check_device) and the helper's hits as the game side gets them. */
+static TriCheckBatch tc_in, tc_remote;
+static void tc_check(const RVertex *v, const uint32_t *ix, const RVertexCheckDraw *d, uint32_t n) {
+    for (uint32_t k = 0; k < n; k++)
+        tri_check_batch_add(&tc_in, &v[d[k].first].x, sizeof(RVertex) / sizeof(float), d[k].nv, ix + d[k].first_index, d[k].ni, d[k].tag, d[k].native);
+}
+static void tc_sink(const TriCheckBatch *b) { tri_check_batch_merge(&tc_remote, b); }
+/* TC_FRAMES skin frames, half through each path, with the vertex check on; 0 without GPU skinning (in-process). */
+static int skin_passes(const char *where, uint32_t *out) {
+    for (int native = 0; native < 2; native++) {
+        configure_skin(native);
+        if (renderer_init(W, H) || !renderer_skin_on()) {
+            printf("%s: no GPU skinning (%s)\n", where, renderer_error());
+            renderer_shutdown();
+            return 0;
+        }
+        renderer_set_vertex_check(tc_check);   /* through the helper: any non-NULL check turns the helper's on */
+        for (int f = 0; f < TC_FRAMES / 2; f++)
+            CHECK(skin_frame(out) == 0, "%s: skin frame %d (%s) rendered", where, f + 1, native ? "translated pipeline" : "interpreter");
+        renderer_set_vertex_check(NULL);
+        renderer_shutdown();
+    }
+    return 1;
+}
+/* The batch of TC_FRAMES skin frames: every draw checked, the spike draw (and only it) hit once per frame, half of them native. */
+static int tc_expected(const TriCheckBatch *b, const char *where) {
+    uint32_t bad_tags = 0, native = 0, at_spike = 0;
+    for (uint32_t i = 0; i < b->n; i++) {
+        bad_tags += b->hit[i].tag == TC_TAG_BAD;
+        native += b->hit[i].native != 0;
+        at_spike += b->hit[i].r.worst == TC_SPIKE && b->hit[i].worst[1] > TC_SPIKE_Y / 2;
+    }
+    const int ok = b->checked == 2 * TC_FRAMES && b->hits == TC_FRAMES && b->n == TC_FRAMES && bad_tags == TC_FRAMES && native == TC_FRAMES / 2 &&
+                   at_spike == TC_FRAMES;
+    CHECK(ok, "%s: --tri-check over the device's vertices: %u draws checked (want %d), %u hits (want %d), %u with the spike's tag, %u native "
+              "(want %d), %u at the spike vertex", where, b->checked, 2 * TC_FRAMES, b->hits, TC_FRAMES, bad_tags, native, TC_FRAMES / 2, at_spike);
+    return ok;
+}
+
 static uint64_t read_hash(const char *path, uint32_t want_frame) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -140,6 +253,10 @@ int main(int argc, char **argv) {
     if (!renderer_init(W, H)) ref_up = renderer_taa_upscale(&ref_uw, &ref_uh);
     CHECK(ref_up >= 0, "in-process temporal upscaling: %d, render %dx%d", ref_up, ref_uw, ref_uh);
     renderer_shutdown();
+    /* 2c in-process: the renderer's vertex check of the GPU-skinned draws */
+    const int skin = skin_passes("in-process", got);
+    if (skin) tc_expected(&tc_in, "in-process");
+    else printf("skip 2c: no GPU skinning on this device\n");
 
     /* the helper, as src/r64_input.c starts it for --render-process helper */
     setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -237,6 +354,24 @@ int main(int argc, char **argv) {
     CHECK(worst < 500, "renderer_present does not wait for the frame (slowest %.2f ms)", worst);
     renderer_shutdown();
     dev = renderer_device_name();   /* a round trip: every frame before it is acknowledged */
+
+    /* 2c. --tri-check through the helper: its device's vertices checked there, the hits in its acks (after 3: the
+     * presented frames' numbers in the hashes file stay 5..8) */
+    if (skin) {
+        tri_check_remote = tc_sink;
+        CHECK(skin_passes("helper", got), "GPU skinning in the helper");
+        CHECK(tc_in.checked == 2 * TC_FRAMES, "the helper's checks did not run in this process (%u in-process checks)", tc_in.checked);
+        if (tc_expected(&tc_remote, "helper"))
+            for (uint32_t i = 0; i < tc_remote.n; i++) {
+                const TriCheckHit *a = &tc_remote.hit[i], *b = &tc_in.hit[i];
+                CHECK(a->tag == b->tag && a->native == b->native && a->r.worst == b->r.worst && a->r.outliers == b->r.outliers &&
+                      a->r.nonfinite == b->r.nonfinite && a->r.tris == b->r.tris && !memcmp(a->worst, b->worst, sizeof a->worst) &&
+                      !memcmp(a->r.lo, b->r.lo, sizeof a->r.lo) && !memcmp(a->r.hi, b->r.hi, sizeof a->r.hi),
+                      "hit %u through the helper is the in-process one (tag %x, native %u, worst %u at %g, %u triangles)", i, a->tag, a->native,
+                      a->r.worst, a->worst[1], a->r.tris);
+            }
+        tri_check_remote = NULL;
+    }
 
     /* 4. the helper killed: FAULT, no waiting */
     kill((pid_t)pid, SIGKILL);

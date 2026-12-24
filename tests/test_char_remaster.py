@@ -161,3 +161,68 @@ class Raster(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StubLayout:
+    """The parts of materials.Layout that classify reads, for a 64 x 64 atlas of one island: face rows
+    0-19, torso 20-39, legs 40-63."""
+
+    def __init__(self):
+        self.w = self.h = 64
+        self.isl = np.zeros((64, 64), dtype=np.int32)
+        self.facial = np.zeros((64, 64), dtype=bool)
+        rows = np.arange(64)[:, None] * np.ones((1, 64), dtype=np.int32)
+        self.names = ["face", "hair", "torso", "legs", "arms", "hands"]
+        self.regions = {"face": rows < 20, "hair": rows < 0, "torso": (rows >= 20) & (rows < 40),
+                        "legs": rows >= 40, "arms": rows < 0, "hands": rows < 0}
+
+    def region_mask(self, name):
+        return self.regions[name]
+
+    def joint_mask(self, names):
+        return np.zeros((64, 64), dtype=bool)
+
+    def features_box(self):
+        return None
+
+    def near_mouth(self):
+        return np.zeros((64, 64), dtype=bool)
+
+
+def legs_albedo(legs_rgb, bare_rows=0):
+    """Skin-coloured head and torso, legs of one colour; the first `bare_rows` leg rows are bare skin."""
+    skin = (0.78, 0.55, 0.42)
+    a = np.empty((64, 64, 3), dtype=np.float32)
+    a[:40] = skin
+    a[40:] = legs_rgb
+    a[40:40 + bare_rows] = skin
+    return a
+
+
+@unittest.skipIf(np is None, "numpy missing")
+class LegsMaterial(unittest.TestCase):
+    def setUp(self):
+        from char_remaster import materials
+        self.materials, self.ID = materials, packing.MATERIAL_ID
+
+    def legs(self, albedo, **kw):
+        m = self.materials.classify(StubLayout(), albedo, **kw)
+        return m[44:56, 8:56]    # leg rows clear of the 3 x 3 blur at the borders
+
+    def test_trousers_are_denim_by_default_and_the_option_forces_another_material(self):
+        albedo = legs_albedo((0.15, 0.25, 0.55))
+        self.assertEqual(list(np.unique(self.legs(albedo))), [self.ID["denim"]])
+        self.assertEqual(list(np.unique(self.legs(albedo, legs="cotton"))), [self.ID["cotton"]])
+
+    def test_bare_legs_stay_skin_whatever_the_trousers_material(self):
+        albedo = legs_albedo((0.15, 0.25, 0.55), bare_rows=14)   # rows 40-53 bare; dark boots below
+        albedo[58:] = (0.05, 0.05, 0.05)
+        m = self.materials.classify(StubLayout(), albedo, legs="cotton")
+        self.assertTrue((m[44:51, 8:56] == self.ID["skin"]).all())
+        self.assertTrue((m[60:62, 8:56] == self.ID["leather"]).all())
+
+    def test_a_few_tan_texels_among_trousers_are_not_bare_legs(self):
+        albedo = legs_albedo((0.15, 0.25, 0.55))
+        albedo[48:50, 30:32] = (0.78, 0.55, 0.42)    # a skin-coloured speck
+        m = self.materials.classify(StubLayout(), albedo)
+        self.assertTrue((m[44:56, 8:56] == self.ID["denim"]).all())

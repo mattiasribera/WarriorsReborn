@@ -4,7 +4,7 @@ the output goes to the player's data folder).
 
   python3 -m char_remaster --glb extracted/models/characters/<model>.glb \\
       --albedo <pack>/<hash>.png --out <data>/char-maps \\
-      [--masters DIR] [--contract pbr|legacy] [--strength 0.6] [--legs denim] [--dds --encoder PATH]
+      [--masters DIR] [--contract pbr|legacy] [--strength 0.6] [--legs denim|cotton|leather] [--dds --encoder PATH]
 
 (run from tools/, or with tools/ on PYTHONPATH; needs numpy.)
 
@@ -72,7 +72,7 @@ def build_parser():
     p.add_argument("--masters", help="directory for the masters and debug previews")
     p.add_argument("--contract", choices=packing.CONTRACTS, default="pbr", help="_s channel layout (default pbr)")
     p.add_argument("--strength", type=float, default=0.6, help="detail normal strength (default 0.6)")
-    p.add_argument("--legs", choices=("denim", "cotton", "leather"), default="denim", help="trousers material (default denim)")
+    p.add_argument("--legs", choices=("denim", "cotton", "leather"), default="denim", help="trousers material (default denim); bare legs stay skin")
     p.add_argument("--seed", type=int, default=0, help="procedural relief seed")
     p.add_argument("--dds", action="store_true", help="also write BC7 .dds maps (needs bc7enc)")
     p.add_argument("--encoder", help="bc7enc path (default $TEXPACK_BC_ENCODER or bc7enc on PATH)")

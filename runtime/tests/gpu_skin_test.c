@@ -18,6 +18,13 @@ static void test_options(void) {
     CHECK(c.world, "world vertex programs on the GPU by default");
     CHECK(gpu_skin_arg(&c, "--no-gpu-vertex-programs") == 1 && !c.world && c.on, "--no-gpu-vertex-programs turns only them off");
     CHECK(gpu_skin_arg(&c, "--gpu-vertex-programs") == 1 && c.world, "--gpu-vertex-programs turns them on");
+    /* --vsh-native on|off: the translated character programs (src/renderer/vsh_native.h) */
+    CHECK(c.native, "translated character programs on by default");
+    CHECK(gpu_skin_native_arg(&c, "--gpu-skinning", "off") == 0 && c.native, "other options are not consumed");
+    CHECK(gpu_skin_native_arg(&c, "--vsh-native", "off") == 2 && !c.native && c.on && c.world, "--vsh-native off turns only them off");
+    CHECK(gpu_skin_native_arg(&c, "--vsh-native", "on") == 2 && c.native, "--vsh-native on turns them on");
+    CHECK(gpu_skin_native_arg(&c, "--vsh-native", "maybe") == -1 && c.native, "an invalid value is refused and changes nothing");
+    CHECK(gpu_skin_native_arg(&c, "--vsh-native", NULL) == -1 && c.native, "a missing value is refused");
 }
 
 static void test_matcher(void) {
