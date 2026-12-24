@@ -256,6 +256,11 @@ Optional tools may use Pillow, NumPy, PyTorch, spandrel and Real-ESRGAN, which a
 separately under their own licences. The licence texts of bundled components are kept next to
 their sources.
 
+## Contributing
+
+Pull requests are welcome: open them against the `develop` branch (`main` holds releases).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first, especially what can never be contributed.
+
 ## Legal
 
 - **No game files are included** in this repository or in its releases: no executable, code,
